@@ -8,6 +8,8 @@ import OSLog
 import PinnaceProtocol
 
 private let log = Logger.host("VirtualDisplay")
+/// The serial that last landed as asked; see `VirtualDisplay.preferredSerial`.
+private let serialKey = "VirtualDisplaySerial"
 
 /// A virtual stage display made with CoreGraphics' private virtual display API.
 ///
@@ -80,10 +82,11 @@ public final class VirtualDisplay {
     // display set per identity, and applies its mode on every new display of that identity: another remote-desktop
     // app that reconfigured the set (UU Remote does) leaves a mode behind that beats the one applied here. The public
     // configuration API refuses to change a virtual display's mode, so take the first serial whose mode lands as
-    // asked: a serial an app left a configuration on is recognizable at once by its bounds.
+    // asked: a serial an app left a configuration on is recognizable at once by its bounds. The serial that worked
+    // last time goes first, so a serial with a saved configuration doesn't cost every new session its trial.
     var chosen: CGVirtualDisplay?
     var fallback: CGVirtualDisplay?
-    for serial in UInt32(1)...4 {
+    for serial in Self.serialOrder(preferring: Self.preferredSerial()) {
       descriptor.serialNum = serial
       guard let candidate = CGVirtualDisplay(descriptor: descriptor) else { continue }
       let settings = CGVirtualDisplaySettings()
@@ -98,6 +101,7 @@ public final class VirtualDisplay {
       fallback = candidate
       if await Self.landed(candidate.displayID, width: probeWidth, height: probeHeight) {
         log.notice("Display \(candidate.displayID) made with serial \(serial)")
+        Self.remember(serial)
         chosen = candidate
         fallback = nil
         break
@@ -198,6 +202,23 @@ public final class VirtualDisplay {
       return pixelsPerPoint == 1 ? ((rounded + 1) & ~1) : rounded
     }
     return DisplaySize(width: align(rawW * scale), height: align(rawH * scale))
+  }
+
+  /// The serial that last landed as asked, when it is one of the four ColorSync allows.
+  private nonisolated static func preferredSerial() -> UInt32? {
+    let saved = UserDefaults.standard.integer(forKey: serialKey)
+    return (1...4).contains(saved) ? UInt32(saved) : nil
+  }
+
+  private nonisolated static func remember(_ serial: UInt32) {
+    UserDefaults.standard.set(Int(serial), forKey: serialKey)
+  }
+
+  /// Serial numbers 1 through 4, the preferred one first; a serial outside them changes nothing.
+  nonisolated static func serialOrder(preferring preferred: UInt32?) -> [UInt32] {
+    let all = Array(UInt32(1)...4)
+    guard let preferred, all.contains(preferred) else { return all }
+    return [preferred] + all.filter { $0 != preferred }
   }
 
   /// `size` scaled down uniformly, never up, to fit inside `bounds`; its aspect stays as asked.

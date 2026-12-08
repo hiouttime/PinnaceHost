@@ -32,3 +32,11 @@ import Testing
     #expect(fitted.width >= 2 && fitted.height >= 2)
   }
 }
+
+/// The serial that worked last time is tried first, so a serial carrying a saved configuration doesn't cost every new
+/// session its two-second trial; an unset or out-of-range value leaves the plain order.
+@Test func serialOrderStartsWithTheOneThatWorkedLastTime() {
+  #expect(VirtualDisplay.serialOrder(preferring: 2) == [2, 1, 3, 4])
+  #expect(VirtualDisplay.serialOrder(preferring: nil) == [1, 2, 3, 4])
+  #expect(VirtualDisplay.serialOrder(preferring: 9) == [1, 2, 3, 4])
+}
