@@ -37,7 +37,9 @@ const PUNCH_TIMEOUT: Duration = Duration::from_secs(12);
 /// The host starts checking when it sends its answer, the client only once the answer reached it through a mailbox,
 /// so the host waits this much longer than the client would before it gives up on the attempt.
 const ANSWER_SLACK: Duration = Duration::from_secs(5);
-const GATHER_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long gathering gets. A relay answers only after a TURN allocation, which the gatherer waits up to 5 s for; a
+/// shorter wait would send an answer without its relay candidates, leaving a relayed attempt with nothing to pair.
+const GATHER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Binding requests to a STUN server that hasn't answered go out again at these offsets from the first.
 const STUN_RESENDS: [Duration; 3] = [Duration::ZERO, Duration::from_millis(250), Duration::from_millis(600)];
 /// Two answers classify the NAT at once; with one answer, wait at most `STUN_SETTLE` for a second.
@@ -146,6 +148,18 @@ impl IceAgent {
             }
         })
         .await;
+        // Gathering ends by signalling the channel closed, so a timeout leaves whatever was gathered so far. The agent's
+        // own list is the truth then: a candidate it checks from but never signalled reaches the other side as a
+        // peer-reflexive one, and the pair reads as punched rather than local.
+        for candidate in self.agent.agent.get_local_candidates().await.unwrap_or_default() {
+            if !matches!(candidate.candidate_type(), CandidateType::Host | CandidateType::Relay) {
+                continue;
+            }
+            let line = format!("candidate:{}", candidate.marshal());
+            if !found.contains(&line) {
+                found.push(line);
+            }
+        }
         found
     }
 
