@@ -302,6 +302,12 @@ struct HostPanel: View {
           .font(.caption)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
+        if let published = model.trust?.accountPublished {
+          Text(.Panel.icloudPublished(time: published.formatted(date: .abbreviated, time: .shortened)))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
         if let issue {
           Text(issue)
             .font(.caption)

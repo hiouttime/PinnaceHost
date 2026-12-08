@@ -34,26 +34,28 @@ func webSocketFramesRoundTrip(length: Int) {
   #expect(!CodexDesktop.shows("", "Fix the build"))
 }
 
-@Test func codexItemsBecomeBlocks() throws {
+@Test func codexItemsBecomeItems() throws {
   let items = """
     [
-      {"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "Fix it"}, {"type": "image", "url": "x"}]},
+      {"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "Fix it"}, {"type": "localImage", "path": "x"}]},
       {"type": "agentMessage", "id": "a", "text": "Done.", "phase": null},
       {"type": "reasoning", "id": "r", "summary": [], "content": []},
       {"type": "commandExecution", "id": "c", "command": "ls", "cwd": "/tmp", "status": "inProgress",
        "commandActions": [], "aggregatedOutput": null, "exitCode": null},
       {"type": "fileChange", "id": "f", "status": "completed",
        "changes": [{"path": "/src/a.swift", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@"}]},
-      {"type": "webSearch", "id": "w", "query": "swift"}
+      {"type": "webSearch", "id": "w", "query": "swift"},
+      {"type": "unknownThing", "id": "z"}
     ]
     """
-  let blocks = try JSONDecoder().decode([CodexItem].self, from: Data(items.utf8)).map(\.block)
-  #expect(blocks == [
-    SurfaceBlock(id: "u", body: .input(text: "Fix it")),
-    SurfaceBlock(id: "a", body: .markdown(text: "Done.")),
-    SurfaceBlock(id: "r", body: .thought(text: "")),
-    SurfaceBlock(id: "c", body: .command(command: "ls", cwd: "/tmp", output: "", exitCode: nil, isRunning: true)),
-    SurfaceBlock(id: "f", body: .patch(files: ["a.swift"], diff: "/src/a.swift\n@@ -1 +1 @@")),
+  let decoded = try JSONDecoder().decode([CodexItem].self, from: Data(items.utf8))
+  #expect(decoded.map(\.item) == [
+    CodexItem.make("u", .user, text: "Fix it", images: ["x"]),
+    CodexItem.make("a", .assistant, text: "Done."),
+    CodexItem.make("r", .reasoning),
+    CodexItem.make("c", .command, .running, text: "ls", detail: "/tmp"),
+    CodexItem.make("f", .edit, output: "/src/a.swift\n@@ -1 +1 @@", files: ["/src/a.swift"]),
+    CodexItem.make("w", .tool, text: "swift"),
     nil,
   ])
 }

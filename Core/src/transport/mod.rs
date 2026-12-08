@@ -32,7 +32,7 @@ use crate::wire::{
 };
 
 pub use ice::{IceAgent, IceServer, Mapping};
-pub(crate) use ice::{binding_request, binding_response};
+pub(crate) use ice::binding_response;
 pub use paths::{Active, Paths};
 pub(crate) use paths::{Sink, Way};
 pub(crate) use port::{Port, Reply};

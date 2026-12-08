@@ -379,6 +379,48 @@
         }
       }
     },
+    "icloudPublished" : {
+      "comment" : "Shown under the iCloud channel once this Mac is listed on the account. The placeholder is the date and time it was last written.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last published %1$(time)@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近发布：%1$(time)@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近發布：%1$(time)@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最終公開：%1$(time)@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Последняя публикация: %1$(time)@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Son yayımlanma: %1$(time)@"
+          }
+        }
+      }
+    },
     "keyUnreadable" : {
       "comment" : "Shown in the panel when this Mac's device key can't be read from the Keychain.",
       "extractionState" : "manual",

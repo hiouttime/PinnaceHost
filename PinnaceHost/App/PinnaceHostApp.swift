@@ -1,12 +1,37 @@
+import AppKit
 import PinnaceHostKit
 import SwiftUI
 
 /// Runs the app, unless the executable was run to build the Touch Bar symbol index, which ends before any UI.
+///
+/// The newest launch wins, so opening another copy (an update, a debug build) just works: it asks every running instance
+/// to quit as Quit does, killing one that is stuck, and waits for them to be gone, so two never share port 5988,
+/// displays, or Keychain state. Until then it holds nothing, and one still waiting dies at once when an even newer one
+/// asks it to quit.
 @main
 enum Main {
   static func main() {
     if CommandLine.arguments.contains(TouchBarSymbols.indexArgument) { return TouchBarSymbols.writeIndex() }
-    PinnaceHostApp.main()
+    let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+      .map(\.processIdentifier).filter { $0 != getpid() }
+    others.forEach { kill($0, SIGTERM) }
+    // Quitting locks the Mac and uncovers it in a blink, then puts a session's windows back, seen taking 8 s; one still
+    // running after 15 s is stuck, and killing it costs at most those windows.
+    let deadline = ContinuousClock.now + .seconds(15)
+    while others.contains(where: { kill($0, 0) == 0 }) {
+      if ContinuousClock.now > deadline { others.forEach { kill($0, SIGKILL) } }
+      usleep(100_000)
+    }
+
+    signal(SIGTERM, SIG_IGN)
+    let quit = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    // From the run loop: called straight from a dispatch block, `terminate` never finishes, as the Task
+    // `applicationShouldTerminate` replies from never runs.
+    quit.setEventHandler {
+      NSApp.perform(#selector(NSApplication.terminate), with: nil, afterDelay: 0, inModes: [.common])
+    }
+    quit.resume()
+    withExtendedLifetime(quit) { PinnaceHostApp.main() }
   }
 }
 

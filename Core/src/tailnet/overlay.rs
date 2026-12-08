@@ -13,12 +13,10 @@ use crate::transport::{Inbound, PORT, Port, Reply, Sink, binding_response};
 
 use super::derp::{self, DerpEvent, DerpHandle};
 use super::ip_udp::{DecodedIpPacket, decode_ip_packet, udp_packet_len, write_udp_packet};
-use super::peer::{InboundPath, OutboundPath, remember_endpoint};
-use super::probe::{
-    GENEVE_PROTO_WG, decode_geneve, encode_geneve_header, local_lan_endpoints, source_probe_key, wrap_geneve,
-};
+use super::TailnetNode;
+use super::peer::{InboundPath, OutboundPath};
+use super::probe::{GENEVE_PROTO_WG, decode_geneve, encode_geneve_header, source_probe_key, wrap_geneve};
 use super::wireguard::{self, WgInputOutcome, initiation_sender_key, receiver_index_of_packet};
-use super::{MAX_OWN_ENDPOINTS, TailnetNode, is_private_lan_ip};
 
 /// Probes refresh a direct path this often, and a peer relay path this often, while traffic flows over them.
 const DIRECT_REFRESH: Duration = Duration::from_secs(25);
@@ -114,8 +112,9 @@ impl TailnetNode {
         Ok(())
     }
 
-    /// Binds a replacement unspecified UDP socket after iOS NECP (`ENOTCONN`) or interface invalidation, refreshing
-    /// local LAN endpoints and STUN mappings so direct Disco paths self-heal without spinning.
+    /// Binds a replacement unspecified UDP socket after iOS NECP (`ENOTCONN`) or interface invalidation. The netcheck
+    /// loop then takes the LAN endpoints of the new socket and measures the DERP regions again, which refreshes the
+    /// STUN mapping, so direct Disco paths self-heal without spinning.
     pub(super) async fn rebind_udp(&self, v6: bool) -> Option<Arc<UdpSocket>> {
         if *self.closed.borrow() {
             return None;
@@ -127,24 +126,7 @@ impl TailnetNode {
         };
         let sock = Arc::new(UdpSocket::bind(bind_addr).await.ok()?);
         self.set_udp_socket(v6, Some(Arc::clone(&sock)));
-
-        let port = |s: Option<Arc<UdpSocket>>| s?.local_addr().ok().map(|a| a.port());
-        let fresh_lan = local_lan_endpoints(port(self.udp_socket(false)), port(self.udp_socket(true)));
-        let changed = {
-            let mut st = self.lock_overlay();
-            let before = st.our_endpoints.clone();
-            st.our_endpoints.retain(|ep| !is_private_lan_ip(ep.ip()));
-            for ep in fresh_lan.into_iter().rev() {
-                let _ = remember_endpoint(&mut st.our_endpoints, ep, MAX_OWN_ENDPOINTS);
-            }
-            st.our_endpoints != before
-        };
-        if !v6 {
-            self.probe_derp_stun();
-        }
-        if changed {
-            self.map_update_notify.notify_one();
-        }
+        self.netcheck_notify.notify_one();
         Some(sock)
     }
 
@@ -216,11 +198,8 @@ impl TailnetNode {
         derp_src: Option<(u16, [u8; 32])>,
     ) {
         if let Some(src_addr) = udp_src {
-            if let Some((_, mapped)) = binding_response(pkt) {
-                let added = remember_endpoint(&mut self.lock_overlay().our_endpoints, mapped, MAX_OWN_ENDPOINTS);
-                if added {
-                    self.map_update_notify.notify_one();
-                }
+            if let Some((tx, mapped)) = binding_response(pkt) {
+                self.stun_answered(tx, mapped);
                 return;
             }
             if let Some(gp) = decode_geneve(pkt) {

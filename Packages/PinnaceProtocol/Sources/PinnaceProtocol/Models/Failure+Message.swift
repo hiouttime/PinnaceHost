@@ -1,6 +1,9 @@
 import Foundation
 import PinnaceCore
 
+/// `Result` needs its failure to be an `Error`; a Mac's failure reaches the client as a value, never thrown.
+extension Failure: @retroactive Error {}
+
 // The words for what the host sends as cases, for the host and the app alike to show in their own language. The Mac's
 // own text in a case (a reason, an app's name) goes into the sentence as it is.
 
@@ -29,6 +32,8 @@ extension Failure {
     case .threadNotFound: .Failures.threadNotFound
     case .appNotInstalled(let app): .Failures.appNotInstalled(app: app)
     case .other(let detail): .Failures.other(detail: detail)
+    case .readOnly: .Failures.readOnly
+    case .requestGone: .Failures.requestGone
     }
   }
 }

@@ -56,6 +56,23 @@ public extension Error {
   }
 }
 
+extension CKDatabase {
+  /// Saves `records`, throwing the error of any record CloudKit refused. A refused record doesn't make the call throw;
+  /// it only shows in the results, so a write that looks finished could have been dropped.
+  func saveRecords(_ records: [CKRecord]) async throws {
+    try await modifyRecords(saving: records, deleting: [], savePolicy: .allKeys)
+      .saveResults.values.forEach { _ = try $0.get() }
+  }
+
+  func saveZones(_ zones: [CKRecordZone]) async throws {
+    try await modifyRecordZones(saving: zones, deleting: []).saveResults.values.forEach { _ = try $0.get() }
+  }
+
+  func saveSubscriptions(_ subscriptions: [CKSubscription]) async throws {
+    try await modifySubscriptions(saving: subscriptions, deleting: []).saveResults.values.forEach { _ = try $0.get() }
+  }
+}
+
 /// The devices on one iCloud account that run Pinnace, kept in the account's private CloudKit database. Devices listed
 /// there trust each other without asking: only the account's owner can write to it, and only apps signed by the team
 /// that owns the container can read it.
@@ -88,10 +105,15 @@ public actor DeviceDirectory {
   }
 
   private static let zone = CKRecordZone.ID(zoneName: "Devices")
+  private static let subscriptionPrefix = "pinnace.devices"
+  private static var subscriptionID: String { "\(subscriptionPrefix).\(Bundle.main.bundleIdentifier ?? "app")" }
   private let database: CKDatabase
   private var zoneReady = false
+  private var subscribed = false
   /// This device as it was last listed, so it is written again only when something about it changed.
   private var published: Entry?
+  /// When `published` was last written, which the panels show.
+  private var publishedAt: Date?
   /// Cached zone state for incremental `recordZoneChanges(inZoneWith:since:)` fetches.
   private var changeToken: CKServerChangeToken?
   private var entriesByKey: [String: Entry] = [:]
@@ -101,8 +123,39 @@ public actor DeviceDirectory {
     database = CKContainer(identifier: containerIdentifier).privateCloudDatabase
   }
 
-  /// Publishes `own` when changed and incrementally fetches updates since the last `CKServerChangeToken`.
-  public func sync(publishing own: Entry) async throws -> [Entry] {
+  /// Posted on a phone when a silent push says the Devices zone changed; see `isDevicesNotification(_:)`.
+  public static let devicesChanged = Notification.Name("pinnace.devicesChanged")
+
+  /// Whether a remote notification dictionary came from the Devices zone subscription.
+  public nonisolated static func isDevicesNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
+    CKNotification(fromRemoteNotificationDictionary: userInfo)?.subscriptionID?.hasPrefix(subscriptionPrefix) == true
+  }
+
+  /// Asks CloudKit for a silent push whenever the Devices zone changes, so a phone lists a Mac that comes online while
+  /// the app is open, rather than at its next launch or return to the front.
+  public func subscribe() async throws {
+    let config = CKOperation.Configuration()
+    config.qualityOfService = .userInitiated
+    try await database.configuredWith(configuration: config) { db in
+      try await self.subscribeConfigured(in: db)
+    }
+  }
+
+  private func subscribeConfigured(in db: CKDatabase) async throws {
+    try await ensureZone(in: db)
+    guard !subscribed else { return }
+    let subscription = CKRecordZoneSubscription(zoneID: Self.zone, subscriptionID: Self.subscriptionID)
+    let info = CKSubscription.NotificationInfo()
+    info.shouldSendContentAvailable = true
+    subscription.notificationInfo = info
+    try await db.saveSubscriptions([subscription])
+    subscribed = true
+  }
+
+  /// Publishes `own` when changed and reads the devices on the account, with the changes since the last
+  /// `CKServerChangeToken`. Both run at once, so a launch waits for one round trip to CloudKit rather than two. Also
+  /// returns when `own` was last published, which the panels show.
+  public func sync(publishing own: Entry) async throws -> (entries: [Entry], publishedAt: Date?) {
     let config = CKOperation.Configuration()
     config.qualityOfService = .userInitiated
     return try await database.configuredWith(configuration: config) { db in
@@ -110,25 +163,34 @@ public actor DeviceDirectory {
     }
   }
 
-  private func syncConfigured(publishing own: Entry, db: CKDatabase) async throws -> [Entry] {
-    if own != published {
-      try await publish(own, to: db)
-      published = own
-    }
-    return try await fetchChanges(from: db)
+  private func syncConfigured(
+    publishing own: Entry, db: CKDatabase
+  ) async throws -> (entries: [Entry], publishedAt: Date?) {
+    async let written: Void = publishIfChanged(own, to: db)
+    async let read: Void = fetchChanges(from: db)
+    _ = try await (written, read)
+    // A read that ran before the write may not list it yet.
+    entriesByKey[own.key] = own
+    return (entriesByKey.values.sorted { $0.key < $1.key }, publishedAt)
+  }
+
+  private func publishIfChanged(_ own: Entry, to db: CKDatabase) async throws {
+    guard own != published else { return }
+    try await publish(own, to: db)
+    published = own
+    publishedAt = .now
   }
 
   private func publish(_ own: Entry, to db: CKDatabase) async throws {
     try await ensureZone(in: db)
-    let record = Self.makeRecord(for: own)
     do {
-      _ = try await db.modifyRecords(saving: [record], deleting: [], savePolicy: .allKeys)
+      try await db.saveRecords([Self.makeRecord(for: own)])
     } catch let error as CKError where error.code == .zoneNotFound {
       zoneReady = false
       changeToken = nil
       entriesByKey.removeAll()
       try await ensureZone(in: db)
-      _ = try await db.modifyRecords(saving: [Self.makeRecord(for: own)], deleting: [], savePolicy: .allKeys)
+      try await db.saveRecords([Self.makeRecord(for: own)])
     }
   }
 
@@ -143,11 +205,11 @@ public actor DeviceDirectory {
 
   private func ensureZone(in db: CKDatabase) async throws {
     guard !zoneReady else { return }
-    _ = try await db.modifyRecordZones(saving: [CKRecordZone(zoneID: Self.zone)], deleting: [])
+    try await db.saveZones([CKRecordZone(zoneID: Self.zone)])
     zoneReady = true
   }
 
-  private func fetchChanges(from db: CKDatabase) async throws -> [Entry] {
+  private func fetchChanges(from db: CKDatabase) async throws {
     do {
       try await pullZoneChanges(from: db)
     } catch let error as CKError where error.code == .changeTokenExpired {
@@ -159,9 +221,7 @@ public actor DeviceDirectory {
       published = nil
       changeToken = nil
       entriesByKey.removeAll()
-      return []
     }
-    return entriesByKey.values.sorted { $0.key < $1.key }
   }
 
   private func pullZoneChanges(from db: CKDatabase) async throws {

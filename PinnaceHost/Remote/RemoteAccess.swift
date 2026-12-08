@@ -161,10 +161,11 @@ final class RemoteAccess {
   }
 
   /// Takes the signals left for this Mac, until signed out. A phone asking to connect through D1 waits for the next
-  /// poll, so it comes every 5 s while idle; while a phone is connected, every 30 s, as a second one seldom comes.
-  /// Nothing polls while the Mac sleeps. First this Mac lists itself in the mailbox with fresh TURN credentials, for
-  /// phones signed in to the account to find and relay with, trying again each poll until it has, and again every hour,
-  /// as the credentials last 24. The same TURN servers answer relayed attempts that come by any channel.
+  /// poll, so it comes every 5 s while idle; while a phone is connected, every 30 s, as a second one seldom comes, and
+  /// within 5 s of the last session ending, as its phone is then likely looking for another way back. Nothing polls
+  /// while the Mac sleeps. First this Mac lists itself in the mailbox with fresh TURN credentials, for phones signed in
+  /// to the account to find and relay with, trying again each poll until it has, and again every hour, as the
+  /// credentials last 24. The same TURN servers answer relayed attempts that come by any channel.
   private func poll(_ account: RemoteAccount, session: CloudflareSession) async {
     var listed: ContinuousClock.Instant?
     while !Task.isCancelled {
@@ -197,8 +198,12 @@ final class RemoteAccess {
         log.error("Polling the mailbox failed: \(error.localizedDescription)")
         failure = .Remote.checkFailed(detail: error.localizedDescription)
       }
-      // The tolerance lets macOS fold this wake-up into others nearby.
-      try? await Task.sleep(for: hasSessions() ? .seconds(30) : .seconds(5), tolerance: .seconds(1))
+      // Looked at every 5 s even while connected, so the poll comes soon after the last session ends. The tolerance
+      // lets macOS fold these wake-ups into others nearby.
+      let polled = ContinuousClock.now
+      repeat {
+        try? await Task.sleep(for: .seconds(5), tolerance: .seconds(1))
+      } while !Task.isCancelled && hasSessions() && ContinuousClock.now - polled < .seconds(30)
     }
   }
 

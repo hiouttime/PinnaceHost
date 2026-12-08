@@ -110,6 +110,11 @@ extension AppLauncher {
         titles.merge(found, uniquingKeysWith: { first, _ in first })
       }
     }
+    // Apps such as WeChat and QQ keep windows ordered out that carry the app's title and show nothing; WeChat tells AX
+    // of no window at all, its main one included.
+    let restorable = WindowServer.restorable(candidates.compactMap { window in
+      window[kCGWindowIsOnscreen as String] as? Bool == true ? nil : window[kCGWindowNumber as String] as? UInt32
+    })
     return candidates.compactMap { window in
       guard let id = window[kCGWindowNumber as String] as? UInt32,
             let processIdentifier = window[kCGWindowOwnerPID as String] as? Int32,
@@ -118,8 +123,11 @@ extension AppLauncher {
               .flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) })
       else { return nil }
       let title = titles[id].flatMap { $0.isEmpty ? nil : $0 } ?? window[kCGWindowName as String] as? String ?? ""
-      // Windows on other Spaces aren't in AX, so they're kept only when Screen Recording gives their title.
-      guard titles[id] != nil || !title.isEmpty else { return nil }
+      // Windows on other Spaces aren't in AX, so they're kept only when Screen Recording gives their title, and when a
+      // person can bring them up. A hidden app's windows are all off screen, so it keeps every titled one.
+      guard titles[id] != nil
+        || !title.isEmpty && (window[kCGWindowIsOnscreen as String] as? Bool == true || restorable.contains(id) || app.isHidden)
+      else { return nil }
       return LauncherWindow(
         id: id,
         pid: processIdentifier,

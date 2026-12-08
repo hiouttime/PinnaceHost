@@ -46,8 +46,17 @@ actor CodexAppServer {
   }
 
   func respond(to id: RequestID, _ result: JSON) throws {
-    guard let connection else { return }
-    send(.text, try JSONEncoder().encode(JSON.object(["id": id.json, "result": result])), on: connection)
+    try reply(id, ["result": result])
+  }
+
+  func reject(to id: RequestID, code: Int, message: String) throws {
+    try reply(id, ["error": ["code": .int(code), "message": .string(message)]])
+  }
+
+  /// Throws when the daemon is gone, since the request it answers died with it.
+  private func reply(_ id: RequestID, _ body: [String: JSON]) throws {
+    guard let connection else { throw AgentError.actionFailed("The Codex app-server isn't connected") }
+    send(.text, try JSONEncoder().encode(JSON.object(body.merging(["id": id.json]) { $1 })), on: connection)
   }
 
   private func connected() async throws -> NWConnection {
@@ -64,7 +73,7 @@ actor CodexAppServer {
   /// Connects to the running daemon, starting it once if it isn't there.
   private func open() async throws -> NWConnection {
     if let connection = try? await handshake() { return connection }
-    guard let cli = Self.cli else { throw SurfaceError.appNotInstalled("Codex") }
+    guard let cli = Self.cli else { throw AgentError.appNotInstalled("Codex") }
     let process = Process()
     process.executableURL = cli
     process.arguments = ["app-server", "daemon", "start"]
@@ -104,7 +113,7 @@ actor CodexAppServer {
     let end = head.firstRange(of: [13, 10, 13, 10])!.upperBound
     guard String(decoding: head[..<end], as: UTF8.self).hasPrefix("HTTP/1.1 101") else {
       connection.cancel()
-      throw SurfaceError.actionFailed("Codex app-server refused the WebSocket upgrade")
+      throw AgentError.actionFailed("Codex app-server refused the WebSocket upgrade")
     }
     Task { await read(connection, WebSocketReader(buffer: Array(head[end...]))) }
     _ = try await request(
@@ -120,10 +129,16 @@ actor CodexAppServer {
     lastID += 1
     let id = lastID
     let body = try JSONEncoder().encode(JSON.object(["id": .int(id), "method": .string(method), "params": params]))
+    Task { try? await Task.sleep(for: .seconds(30)); expire(id) }
     return try await withCheckedThrowingContinuation { continuation in
       pending[id] = continuation
       send(.text, body, on: connection)
     }
+  }
+
+  /// Fails a request the daemon hasn't answered in 30 s. One it did answer is no longer pending, so this does nothing.
+  private func expire(_ id: Int) {
+    pending.removeValue(forKey: id)?.resume(throwing: AgentError.actionFailed("The Codex app-server didn't answer"))
   }
 
   private func read(_ connection: NWConnection, _ reader: WebSocketReader) async {
@@ -134,7 +149,7 @@ actor CodexAppServer {
           switch frame {
           case .message(let message): dispatch(Data(message))
           case .ping(let payload): send(.pong, Data(payload), on: connection)
-          case .close: throw SurfaceError.actionFailed("Codex app-server closed the connection")
+          case .close: throw AgentError.actionFailed("Codex app-server closed the connection")
           }
         }
         reader.buffer += try await Self.receive(connection)
@@ -157,7 +172,7 @@ actor CodexAppServer {
     case (.int(let id)?, nil):
       let continuation = pending.removeValue(forKey: id)
       if let error = envelope.error {
-        continuation?.resume(throwing: SurfaceError.actionFailed(error.message))
+        continuation?.resume(throwing: AgentError.actionFailed(error.message))
         return
       }
       continuation?.resume(returning: message)
@@ -177,7 +192,7 @@ actor CodexAppServer {
       connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, _, error in
         if let error { return continuation.resume(throwing: error) }
         guard let data, !data.isEmpty else {
-          return continuation.resume(throwing: SurfaceError.actionFailed("Codex app-server closed the connection"))
+          return continuation.resume(throwing: AgentError.actionFailed("Codex app-server closed the connection"))
         }
         continuation.resume(returning: Array(data))
       }
@@ -244,12 +259,13 @@ struct WebSocketReader {
 }
 
 /// A JSON value for request parameters, written as literals.
-enum JSON: Encodable, Sendable, ExpressibleByStringLiteral, ExpressibleByBooleanLiteral, ExpressibleByIntegerLiteral,
+enum JSON: Codable, Sendable, ExpressibleByStringLiteral, ExpressibleByBooleanLiteral, ExpressibleByIntegerLiteral,
   ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral
 {
   case null
   case bool(Bool)
   case int(Int)
+  case double(Double)
   case string(String)
   case array([JSON])
   case object([String: JSON])
@@ -260,12 +276,24 @@ enum JSON: Encodable, Sendable, ExpressibleByStringLiteral, ExpressibleByBoolean
   init(arrayLiteral elements: JSON...) { self = .array(elements) }
   init(dictionaryLiteral elements: (String, JSON)...) { self = .object(Dictionary(uniqueKeysWithValues: elements)) }
 
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    self = if container.decodeNil() { .null }
+      else if let value = try? container.decode(Bool.self) { .bool(value) }
+      else if let value = try? container.decode(Int.self) { .int(value) }
+      else if let value = try? container.decode(Double.self) { .double(value) }
+      else if let value = try? container.decode(String.self) { .string(value) }
+      else if let value = try? container.decode([JSON].self) { .array(value) }
+      else { .object(try container.decode([String: JSON].self)) }
+  }
+
   func encode(to encoder: any Encoder) throws {
     var container = encoder.singleValueContainer()
     switch self {
     case .null: try container.encodeNil()
     case .bool(let value): try container.encode(value)
     case .int(let value): try container.encode(value)
+    case .double(let value): try container.encode(value)
     case .string(let value): try container.encode(value)
     case .array(let value): try container.encode(value)
     case .object(let value): try container.encode(value)

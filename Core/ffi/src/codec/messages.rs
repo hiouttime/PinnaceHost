@@ -132,24 +132,62 @@ pub enum ControlRequest {
     PressDockMenuItem { path: String, item: Vec<Integer> },
     /// Sets the continuous value of the Touch Bar slider at `path`.
     SetTouchBarValue { pid: i32, path: Vec<Integer>, value: f64 },
-    /// Lists recent structured threads across plugins, or for `provider` alone, answered with `surfaceThreads`.
-    FetchSurfaceThreads {
+    /// Lists the threads of `provider`, or of every provider when it is nil, answered with `threads`.
+    FetchThreads {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider: Option<String>,
     },
-    /// Streams structured blocks and status changes of thread `id` from byte offset `cursor`, answered with
-    /// `surfaceUpdate`.
-    WatchSurfaceThread { provider: String, id: String, cursor: u64 },
-    /// Stops streaming updates for thread `id`.
-    UnwatchSurfaceThread { provider: String, id: String },
-    /// Performs a discrete action on thread `id` (or creates a thread when `id` is nil); only the operating session's
-    /// is heard.
-    PerformSurfaceAction {
+    /// Starts pushing thread `id` as `threadUpdate`s; the first has `reset` and every item of the thread.
+    WatchThread { provider: String, id: String },
+    /// Stops pushing thread `id`.
+    UnwatchThread { provider: String, id: String },
+    /// Creates a thread in `cwd` with no message, answered with `threadStarted`. The client sends its first prompt with
+    /// `sendPrompt` once the thread exists, so a draft that is never sent leaves no thread behind.
+    StartThread {
         provider: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        action: SurfaceAction,
+        cwd: Option<String>,
     },
+    /// Sends one prompt to thread `id`, with the settings the client chose. They stay for the thread from this turn on.
+    /// While a turn runs, the text is steered into it and the settings wait for the next turn.
+    SendPrompt {
+        provider: String,
+        id: String,
+        text: String,
+        #[serde(with = "cbor::byte_lists")]
+        images: Vec<Vec<u8>>,
+        settings: AgentSettings,
+    },
+    /// Answers the request `request` of thread `id` with `decision`. `text` is the reason for a denial, which goes to the
+    /// model as a steer. `answers` has one list per question, in the order the request gave them.
+    AnswerRequest {
+        provider: String,
+        id: String,
+        request: String,
+        decision: Decision,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        answers: Vec<Vec<String>>,
+    },
+    /// Interrupts the turn that runs in thread `id`.
+    InterruptThread { provider: String, id: String },
+    /// Renames thread `id`.
+    RenameThread { provider: String, id: String, title: String },
+    /// Lists the models of `provider`, with their reasoning efforts and service tiers, answered with `models`.
+    FetchModels { provider: String },
+    /// Forks thread `id` into a new one, answered with `threadStarted`.
+    ForkThread { provider: String, id: String },
+    /// Reverts thread `id` to before the user item `before_item`, answered with `threadUpdate` and `reset`.
+    RevertThread { provider: String, id: String, before_item: String },
+    /// Compacts the context of thread `id`; its progress arrives as a compaction item.
+    CompactThread { provider: String, id: String },
+    /// Starts a code review of thread `id`, answered with `threadStarted`.
+    StartReview { provider: String, id: String, target: AgentReviewTarget },
+    /// Asks for the image at `path` of an item of thread `id`, answered with an `agentImage` blob. Only paths that appear
+    /// in the thread's items are read.
+    FetchItemImage { provider: String, id: String, path: String },
+    /// Writes `text` to the command item `item` of thread `id` that waits for input.
+    SendTerminalInput { provider: String, id: String, item: String, text: String },
 }
 
 /// Host → client control messages, the CBOR on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.2). Pictures of
@@ -258,20 +296,22 @@ pub enum ControlResponse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<WireRect>,
     },
-    /// Recent structured threads across active plugins, answering `fetchSurfaceThreads` and pushed when thread statuses
-    /// change.
-    SurfaceThreads { threads: Vec<SurfaceThread> },
-    /// Incremental or initial structured blocks and status for thread `id`.
-    SurfaceUpdate {
+    /// The threads, answering `fetchThreads` and pushed when they change.
+    Threads { threads: Vec<AgentThread> },
+    /// A thread's current state with the items that changed. Every item replaces the one with its id, or is added;
+    /// `reset` empties the thread's items first.
+    ThreadUpdate { thread: AgentThread, reset: bool, items: Vec<AgentItem> },
+    /// A new thread exists (created, forked or reviewed), for the client to open.
+    ThreadStarted { thread: AgentThread },
+    /// The models of `provider`, answering `fetchModels`.
+    Models { provider: String, models: Vec<AgentModel> },
+    /// A request on the thread `id` of `provider` could not be done, or the provider's own request when `id` is nil.
+    ThreadError {
         provider: String,
-        id: String,
-        cursor: u64,
-        reset: bool,
-        blocks: Vec<SurfaceBlock>,
-        status: SurfaceStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        failure: Failure,
     },
-    /// A `performSurfaceAction` or `watchSurfaceThread` request could not be completed.
-    SurfaceActionFailed { failure: Failure },
 }
 
 /// How a session takes part. Only one session operates the Mac at a time; the others watch the same display.
@@ -309,12 +349,17 @@ pub enum AuthenticationFailure {
     /// The code passed too late, after the window or its attempt ended, or the phone is no longer on the Mac's iCloud
     /// account.
     Denied,
-    /// The host isn't taking pairings or passwords for now, after too many wrong ones, the last of which may be the one
-    /// just given, or the window's codes ran out (`Pairing.CodeSchedule.maxFailures`); the window is closed then.
-    TooManyAttempts,
+    /// The window's codes ran out (`Pairing.CodeSchedule.maxFailures`), and it closed: someone has to open it again at
+    /// the Mac.
+    CodesUsedUp,
     /// The host doesn't know the client and its pairing window is closed: someone has to open it at the Mac first. Sent
     /// instead of `pairingRequired`, before anything else; nothing was shown at the Mac and no password checked.
     PairingClosed,
+    /// Too many wrong login passwords in a row, the last of which may be the one just given: the host checks none
+    /// until it is relaunched. Also the answer to `requestCode` then, as the password after the code wouldn't be checked.
+    PasswordLocked,
+    /// Another device's password was still being checked: nothing was checked, and the client may try again soon.
+    PasswordBusy,
 }
 
 /// Why `ControlRequest.unlock` left the Mac locked.
@@ -366,30 +411,18 @@ pub enum Failure {
     StillOpen {},
     /// The app couldn't be opened, for the reason the Mac gives.
     OpenFailed { detail: String },
-    /// No surface plugin answers to `provider`.
+    /// No agent provider answers to `provider`.
     UnknownProvider { provider: String },
-    /// The surface thread isn't on the Mac any more.
+    /// The thread isn't on the Mac any more.
     ThreadNotFound {},
-    /// The app a surface plugin needs, by its name, isn't installed on the Mac.
+    /// The app an agent provider needs, by its name, isn't installed on the Mac.
     AppNotInstalled { app: String },
     /// Anything else, as the Mac or a plugin words it.
     Other { detail: String },
-}
-
-/// What a running surface thread is doing, for its status line. The client words it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
-#[serde(deny_unknown_fields)]
-pub enum SurfaceActivity {
-    /// The agent is working on a prompt and has said nothing yet.
-    Thinking {},
-    /// A tool returned and the agent goes on.
-    Continuing {},
-    /// The first line of the agent's reasoning, in its own words.
-    Reasoning { text: String },
-    /// The agent runs `command`, the first line of a command or a tool's name.
-    Running { command: String },
-    /// The agent changes these files, by name.
-    Editing { files: Vec<String> },
+    /// The thread can't take input from the phone: a terminal or the TUI has it, or its provider is read-only here.
+    ReadOnly {},
+    /// The request is no longer waiting: it was answered on the Mac, timed out, or the turn ended.
+    RequestGone {},
 }
 
 /// Why the client sends nothing of what `captureWanted` asks.
@@ -457,8 +490,8 @@ pub enum HostFeature {
     Audio,
     /// The Mac has the phone's camera among its own, and may send `captureWanted`.
     Camera,
-    /// Structured agent and terminal threads (`fetchSurfaceThreads`, `watchSurfaceThread`, `performSurfaceAction`).
-    Surfaces,
+    /// Agent threads (`fetchThreads`, `watchThread`, `sendPrompt` and the rest).
+    Agents,
 }
 
 /// A video codec a session may use, as `SessionOptions.videoCodecs` lists them and `sessionReady` names the one chosen.
@@ -496,10 +529,10 @@ pub struct HostInfo {
     /// and `screenUnlocked`, once the session is ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<MacUser>,
-    /// Installed structured surface providers on this host (such as `["codex"]`), or nil when none is installed.
+    /// Installed agent providers on this host (such as `["codex"]`), or nil when none is installed.
     #[uniffi(default = None)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub surface_providers: Option<Vec<String>>,
+    pub agent_providers: Option<Vec<String>>,
 }
 
 /// A client's choices for one session. The host always covers its own displays while a session runs.
@@ -727,37 +760,13 @@ pub struct TextInputState {
     pub caret: Option<CgRect>,
 }
 
-/// Lifecycle state of an agent or terminal thread (`Host/Protocol/v1.md`, section 5.3).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+/// A thread of an agent provider, as the client lists and shows it (`Host/Protocol/v1.md`, section 5.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(deny_unknown_fields)]
-pub enum SurfaceStatus {
-    Idle {},
-    Running {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        activity: Option<SurfaceActivity>,
-    },
-    AwaitingApproval {
-        id: String,
-        command: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reason: Option<String>,
-    },
-    Completed {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        detail: Option<String>,
-    },
-    Failed {
-        message: String,
-    },
-}
-
-/// Summary of one structured thread (an AI agent conversation or a block-capable terminal tab).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-#[serde(deny_unknown_fields)]
-pub struct SurfaceThread {
-    /// Plugin identifier, such as `"codex"`, `"claude"`, `"warp"`, or `"terminal"`.
+pub struct AgentThread {
+    /// The provider, such as `"codex"` or `"claude"`.
     pub provider: String,
-    /// Provider-scoped thread identifier.
+    /// The provider's own thread identifier.
     pub id: String,
     pub title: String,
     #[uniffi(default = None)]
@@ -765,71 +774,333 @@ pub struct SurfaceThread {
     pub cwd: Option<String>,
     /// Unix epoch seconds of the most recent update.
     pub updated_at: i64,
-    pub status: SurfaceStatus,
-    /// Bundle path of the owning desktop app, keyed like `LauncherApp.path` so `appIcon` blobs apply directly.
+    /// Bundle path of the desktop app that shows the thread, keyed like `LauncherApp.path` so its icon applies directly.
     #[uniffi(default = None)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_path: Option<String>,
+    /// The phone can't send input to the thread: a terminal or the TUI has it, or the provider is read-only for now.
+    pub read_only: bool,
+    pub settings: AgentSettings,
+    pub status: AgentStatus,
 }
 
-/// One structured turn item inside a thread. A later block with the same `id` replaces the earlier one in place.
+/// How a thread runs: the thread's current settings in `AgentThread`, and the client's choice in `sendPrompt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(deny_unknown_fields)]
-pub struct SurfaceBlock {
+pub struct AgentSettings {
+    /// The model's id, as `AgentModel.id` gives it.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The reasoning effort, one of the model's `efforts`; nil when the model has none.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The service tier's id, one of the model's `tiers`; nil for the standard tier.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    /// The approval policy. Only Codex threads have one.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
+}
+
+/// What a thread is doing now, and what it waits for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct AgentStatus {
+    pub state: ThreadState,
+    /// The item in progress, without its output. A running thread with no current item is thinking or between steps.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<AgentItem>,
+    /// The error when the thread `failed`; the provider's reason when it waits on something without requests.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// What the phone answers. Only while the thread is `waiting`.
+    pub requests: Vec<AgentRequest>,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AgentUsage>,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<AgentGoal>,
+}
+
+/// The context window in use: the last turn's tokens, against the model's window when it is known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct AgentUsage {
+    pub used: i64,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<i64>,
+}
+
+/// The thread's goal, shown only; the phone doesn't set one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct AgentGoal {
+    pub objective: String,
+    /// The provider's word for the goal's state, shown as it is.
+    pub status: String,
+    pub tokens_used: i64,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<i64>,
+}
+
+/// One entry of a thread: a message, a command, an edit, a tool call, a plan, a notice. A later item with the same `id`
+/// replaces the earlier one in place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct AgentItem {
+    /// The provider's own identifier for the entry.
     pub id: String,
-    pub body: SurfaceBlockBody,
+    pub kind: ItemKind,
+    pub state: ItemState,
+    /// The main text: a command, a tool's name, the words of a message, a plan, or a notice.
+    pub text: String,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Command output, a diff, or a tool's result, which can be long; the host cuts it at 64 KiB.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// The files an edit changes, by name.
+    pub files: Vec<String>,
+    /// Image paths, to fetch with `fetchItemImage`.
+    pub images: Vec<String>,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// The steps of a `todo` item.
+    pub todos: Vec<AgentTodo>,
 }
 
-/// Content variants shared across coding agents and block-based terminals.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+/// One step of a plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(deny_unknown_fields)]
-pub enum SurfaceBlockBody {
-    /// User prompt or submitted shell command line.
-    Input {
-        text: String,
-    },
-    /// Assistant prose / Markdown reply.
-    Markdown {
-        text: String,
-    },
-    /// Collapsible reasoning summary.
-    Thought {
-        text: String,
-    },
-    /// Tool execution or terminal command block.
-    Command {
-        command: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cwd: Option<String>,
-        output: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        exit_code: Option<i32>,
-        is_running: bool,
-    },
-    /// A change to files, by their names, and its unified diff text. The client words the summary.
-    Patch {
-        files: Vec<String>,
-        diff: String,
-    },
+pub struct AgentTodo {
+    pub text: String,
+    /// `pending`, `running` or `done`.
+    pub state: ItemState,
 }
 
-/// Discrete client → host action on a structured surface.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+/// Something the phone must answer before the thread goes on: an approval, a question, a form or a link.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(deny_unknown_fields)]
-pub enum SurfaceAction {
-    Send {
-        text: String,
-    },
-    Create {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cwd: Option<String>,
-        text: String,
-    },
-    Approve {
-        approval_id: String,
-        allow: bool,
-    },
-    Interrupt {},
+pub struct AgentRequest {
+    /// Made by the host, unique; the phone sends it back to answer and nothing else identifies the request.
+    pub id: String,
+    pub kind: RequestKind,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    /// One line: the command, the file's purpose, the tool's name, the plan's title, a form's heading, or a link's text.
+    pub text: String,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The files, the paths and hosts it reaches, or a link's address.
+    pub targets: Vec<String>,
+    /// The rule an `allowAlways` saves, shown to the person before they choose it.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// The buttons, never empty. Their labels follow from the kind and the decision.
+    pub decisions: Vec<Decision>,
+    /// The fields of a question or a form, in order.
+    pub questions: Vec<AgentQuestion>,
+    /// Unix epoch milliseconds when the provider resolves the request on its own; the request goes away then.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<i64>,
+}
+
+/// One field of a question or a form. Choice, text, number and bool share it; the fields that don't apply stay empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct AgentQuestion {
+    pub kind: FieldKind,
+    pub header: String,
+    pub text: String,
+    /// The choices of a `choice` field.
+    pub options: Vec<AgentChoice>,
+    /// A `choice` the person may pick several of.
+    pub multiple: bool,
+    /// A `choice` that also takes a typed answer, given as one more answer.
+    pub other: bool,
+    /// A `text` field whose input is hidden.
+    pub secret: bool,
+    /// The person must answer before submitting.
+    pub required: bool,
+    /// The value the field starts with: `"true"` or `"false"` for a bool.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// A `number` field's range.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// Other limits the phone shows and checks before submitting, such as a length or a format.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// One choice of a `choice` field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct AgentChoice {
+    pub label: String,
+    /// What the answer carries when this choice is picked.
+    pub value: String,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// A preview of the choice, shown while it is picked: the provider's own text, such as a code snippet.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// A model a provider offers, with the reasoning efforts and service tiers it supports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct AgentModel {
+    /// The value `settings.model` takes.
+    pub id: String,
+    pub name: String,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub is_default: bool,
+    /// The reasoning efforts the model supports; empty hides the effort choice.
+    pub efforts: Vec<String>,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    /// The service tiers the model supports; empty hides the speed choice.
+    pub tiers: Vec<AgentTier>,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tier: Option<String>,
+}
+
+/// A service tier, such as a faster one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTier {
+    pub id: String,
+    pub name: String,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// What a code review covers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct AgentReviewTarget {
+    pub kind: ReviewKind,
+    /// A branch name, a commit's sha, or the custom instructions; nil for `uncommitted`.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Whether a thread has a turn running, or what the last turn ended with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum ThreadState {
+    /// No turn is running, and the last one didn't fail.
+    Idle,
+    Running,
+    /// Waiting for an answer: `requests` isn't empty, or the provider waits on something the phone can't answer.
+    Waiting,
+    /// The last turn finished.
+    Done,
+    /// The last turn failed; `text` says why.
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum ItemKind {
+    User,
+    Assistant,
+    Reasoning,
+    Plan,
+    Todo,
+    Command,
+    Edit,
+    Tool,
+    /// A review mode, a hook, a model change, a warning, an automatic review, or a retry after an error.
+    Notice,
+    Compaction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum ItemState {
+    /// Waiting for an answer.
+    Pending,
+    Running,
+    Done,
+    Failed,
+    Denied,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum RequestKind {
+    Command,
+    Edit,
+    Tool,
+    /// A permission, a directory or a network access.
+    Access,
+    Question,
+    /// Confirming a plan.
+    Plan,
+    /// A form or a link from an MCP server.
+    Mcp,
+}
+
+/// An answer to a request, and the label of its button. The same value means both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum Decision {
+    Allow,
+    AllowSession,
+    AllowAlways,
+    Deny,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum FieldKind {
+    Choice,
+    Text,
+    Number,
+    Bool,
+}
+
+/// When the provider asks before it runs a command or changes a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum Approval {
+    Untrusted,
+    OnRequest,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum ReviewKind {
+    Uncommitted,
+    Branch,
+    Commit,
+    Custom,
 }
 
 #[cfg(test)]
@@ -894,6 +1165,111 @@ mod tests {
         MacUser { name: "Ada".into(), picture: Some(vec![0xFF, 0xD8, 0xFF]), computer_name: "Studio".into() }
     }
 
+    fn agent_item() -> AgentItem {
+        AgentItem {
+            id: "item_1".into(),
+            kind: ItemKind::Command,
+            state: ItemState::Running,
+            text: "swift test".into(),
+            detail: Some("/tmp/Pinnace".into()),
+            output: Some("ok".into()),
+            files: Vec::new(),
+            images: Vec::new(),
+            exit_code: Some(0),
+            todos: Vec::new(),
+        }
+    }
+
+    fn agent_thread() -> AgentThread {
+        AgentThread {
+            provider: "codex".into(),
+            id: "thr_1".into(),
+            title: "Fix build".into(),
+            cwd: Some("/tmp".into()),
+            updated_at: 1_700_000_000,
+            app_path: Some("/Applications/ChatGPT.app".into()),
+            read_only: false,
+            settings: AgentSettings {
+                model: Some("gpt-5".into()),
+                effort: Some("high".into()),
+                tier: Some("fast".into()),
+                approval: Some(Approval::OnRequest),
+            },
+            status: AgentStatus {
+                state: ThreadState::Waiting,
+                current: Some(agent_item()),
+                text: None,
+                requests: vec![
+                    AgentRequest {
+                        id: "req_1".into(),
+                        kind: RequestKind::Command,
+                        item_id: Some("item_1".into()),
+                        text: "swift test".into(),
+                        detail: Some("Runs the package tests".into()),
+                        targets: vec!["/tmp/Pinnace".into()],
+                        rule: Some("swift test".into()),
+                        decisions: vec![Decision::Allow, Decision::AllowSession, Decision::Deny, Decision::Cancel],
+                        questions: Vec::new(),
+                        deadline: Some(1_700_000_060_000),
+                    },
+                    AgentRequest {
+                        id: "req_2".into(),
+                        kind: RequestKind::Question,
+                        item_id: None,
+                        text: "Which target?".into(),
+                        detail: None,
+                        targets: Vec::new(),
+                        rule: None,
+                        decisions: vec![Decision::Allow, Decision::Cancel],
+                        questions: vec![
+                            AgentQuestion {
+                                kind: FieldKind::Choice,
+                                header: "Scope".into(),
+                                text: "Which target?".into(),
+                                options: vec![AgentChoice {
+                                    label: "App".into(),
+                                    value: "app".into(),
+                                    detail: None,
+                                    preview: Some("let x = 1".into()),
+                                }],
+                                multiple: false,
+                                other: true,
+                                secret: false,
+                                required: true,
+                                preset: None,
+                                min: None,
+                                max: None,
+                                detail: None,
+                            },
+                            AgentQuestion {
+                                kind: FieldKind::Number,
+                                header: "Retries".into(),
+                                text: "How many?".into(),
+                                options: Vec::new(),
+                                multiple: false,
+                                other: false,
+                                secret: false,
+                                required: false,
+                                preset: Some("3".into()),
+                                min: Some(1.0),
+                                max: Some(10.0),
+                                detail: None,
+                            },
+                        ],
+                        deadline: None,
+                    },
+                ],
+                usage: Some(AgentUsage { used: 52_000, window: Some(200_000) }),
+                goal: Some(AgentGoal {
+                    objective: "Green build".into(),
+                    status: "active".into(),
+                    tokens_used: 1_000,
+                    token_budget: None,
+                }),
+            },
+        }
+    }
+
     fn all_requests() -> Vec<ControlRequest> {
         vec![
             ControlRequest::RequestCode { client: ClientInfo { name: "iPhone".into(), kind: DeviceKind::Iphone } },
@@ -939,19 +1315,57 @@ mod tests {
             ControlRequest::FetchDockMenu { path: "/Applications/Safari.app".into() },
             ControlRequest::PressDockMenuItem { path: "/Applications/Safari.app".into(), item: path(&[7, 0]) },
             ControlRequest::SetTouchBarValue { pid: 501, path: path(&[0, 2]), value: 0.5 },
-            ControlRequest::FetchSurfaceThreads { provider: None },
-            ControlRequest::FetchSurfaceThreads { provider: Some("codex".into()) },
-            ControlRequest::WatchSurfaceThread { provider: "codex".into(), id: "thr_1".into(), cursor: 128 },
-            ControlRequest::UnwatchSurfaceThread { provider: "codex".into(), id: "thr_1".into() },
-            ControlRequest::PerformSurfaceAction {
+            ControlRequest::FetchThreads { provider: None },
+            ControlRequest::FetchThreads { provider: Some("codex".into()) },
+            ControlRequest::WatchThread { provider: "codex".into(), id: "thr_1".into() },
+            ControlRequest::UnwatchThread { provider: "codex".into(), id: "thr_1".into() },
+            ControlRequest::StartThread { provider: "codex".into(), cwd: None },
+            ControlRequest::StartThread { provider: "claude".into(), cwd: Some("/tmp".into()) },
+            ControlRequest::SendPrompt {
                 provider: "codex".into(),
-                id: Some("thr_1".into()),
-                action: SurfaceAction::Send { text: "fix it".into() },
+                id: "thr_1".into(),
+                text: "fix it".into(),
+                images: vec![vec![0x89, 0x50], Vec::new()],
+                settings: AgentSettings {
+                    model: Some("gpt-5".into()),
+                    effort: Some("high".into()),
+                    tier: None,
+                    approval: Some(Approval::OnRequest),
+                },
             },
-            ControlRequest::PerformSurfaceAction {
+            ControlRequest::AnswerRequest {
                 provider: "codex".into(),
-                id: None,
-                action: SurfaceAction::Interrupt {},
+                id: "thr_1".into(),
+                request: "req_1".into(),
+                decision: Decision::Deny,
+                text: Some("use the other file".into()),
+                answers: vec![vec!["yes".into()], Vec::new()],
+            },
+            ControlRequest::AnswerRequest {
+                provider: "codex".into(),
+                id: "thr_1".into(),
+                request: "req_2".into(),
+                decision: Decision::AllowAlways,
+                text: None,
+                answers: Vec::new(),
+            },
+            ControlRequest::InterruptThread { provider: "codex".into(), id: "thr_1".into() },
+            ControlRequest::RenameThread { provider: "codex".into(), id: "thr_1".into(), title: "Build".into() },
+            ControlRequest::FetchModels { provider: "codex".into() },
+            ControlRequest::ForkThread { provider: "codex".into(), id: "thr_1".into() },
+            ControlRequest::RevertThread { provider: "codex".into(), id: "thr_1".into(), before_item: "item_4".into() },
+            ControlRequest::CompactThread { provider: "codex".into(), id: "thr_1".into() },
+            ControlRequest::StartReview {
+                provider: "codex".into(),
+                id: "thr_1".into(),
+                target: AgentReviewTarget { kind: ReviewKind::Branch, text: Some("main".into()) },
+            },
+            ControlRequest::FetchItemImage { provider: "codex".into(), id: "thr_1".into(), path: "/tmp/a.png".into() },
+            ControlRequest::SendTerminalInput {
+                provider: "codex".into(),
+                id: "thr_1".into(),
+                item: "cmd_1".into(),
+                text: "y\n".into(),
             },
         ]
     }
@@ -970,10 +1384,10 @@ mod tests {
                 host: HostInfo {
                     computer_name: "Studio".into(),
                     platform: HostPlatform::Macos,
-                    features: vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TouchBar, HostFeature::TextInput, HostFeature::Unlock, HostFeature::Audio, HostFeature::Camera],
+                    features: vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TouchBar, HostFeature::TextInput, HostFeature::Unlock, HostFeature::Audio, HostFeature::Camera, HostFeature::Agents],
                     controller: Some("iPad".into()),
                     locked: Some(user()),
-                    surface_providers: Some(vec!["codex".into()]),
+                    agent_providers: Some(vec!["codex".into()]),
                 },
             },
             ControlResponse::PairingRequired {},
@@ -986,8 +1400,10 @@ mod tests {
             ControlResponse::CodeRejected { reason: CodeRejection::TooSoon },
             ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::WrongPassword },
             ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::Denied },
-            ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::TooManyAttempts },
+            ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::CodesUsedUp },
             ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::PairingClosed },
+            ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::PasswordLocked },
+            ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::PasswordBusy },
             ControlResponse::SessionReady {
                 display: size(1180, 2556),
                 video_codec: VideoCodec::Hevc,
@@ -1085,38 +1501,46 @@ mod tests {
             },
             ControlResponse::CloseButton { rect: Some(rect()) },
             ControlResponse::CloseButton { rect: None },
-            ControlResponse::SurfaceThreads {
-                threads: vec![SurfaceThread {
-                    provider: "codex".into(),
-                    id: "thr_1".into(),
-                    title: "Fix build".into(),
-                    cwd: Some("/tmp".into()),
-                    updated_at: 1_700_000_000,
-                    status: SurfaceStatus::Running { activity: Some(SurfaceActivity::Running { command: "cargo test".into() }) },
-                    app_path: Some("/Applications/ChatGPT.app".into()),
-                }],
-            },
-            ControlResponse::SurfaceUpdate {
-                provider: "codex".into(),
-                id: "thr_1".into(),
-                cursor: 512,
+            ControlResponse::Threads { threads: vec![agent_thread()] },
+            ControlResponse::ThreadUpdate {
+                thread: agent_thread(),
                 reset: false,
-                blocks: vec![
-                    SurfaceBlock { id: "b1".into(), body: SurfaceBlockBody::Input { text: "hi".into() } },
-                    SurfaceBlock {
-                        id: "b2".into(),
-                        body: SurfaceBlockBody::Command {
-                            command: "swift test".into(),
-                            cwd: None,
-                            output: "ok".into(),
-                            exit_code: Some(0),
-                            is_running: false,
-                        },
+                items: vec![
+                    agent_item(),
+                    AgentItem {
+                        id: "item_2".into(),
+                        kind: ItemKind::Todo,
+                        state: ItemState::Done,
+                        text: "Plan".into(),
+                        detail: None,
+                        output: None,
+                        files: vec!["Pinnace.swift".into()],
+                        images: vec!["/tmp/a.png".into()],
+                        exit_code: None,
+                        todos: vec![AgentTodo { text: "Write the test".into(), state: ItemState::Pending }],
                     },
                 ],
-                status: SurfaceStatus::Completed { detail: None },
             },
-            ControlResponse::SurfaceActionFailed { failure: Failure::AppNotInstalled { app: "Codex".into() } },
+            ControlResponse::ThreadStarted { thread: agent_thread() },
+            ControlResponse::Models {
+                provider: "codex".into(),
+                models: vec![AgentModel {
+                    id: "gpt-5".into(),
+                    name: "GPT-5".into(),
+                    detail: Some("Balanced".into()),
+                    is_default: true,
+                    efforts: vec!["low".into(), "high".into()],
+                    default_effort: Some("low".into()),
+                    tiers: vec![AgentTier { id: "fast".into(), name: "Fast".into(), detail: None }],
+                    default_tier: None,
+                }],
+            },
+            ControlResponse::ThreadError {
+                provider: "codex".into(),
+                id: Some("thr_1".into()),
+                failure: Failure::ReadOnly {},
+            },
+            ControlResponse::ThreadError { provider: "claude".into(), id: None, failure: Failure::RequestGone {} },
         ]
     }
 
@@ -1181,6 +1605,19 @@ mod tests {
     }
 
     #[test]
+    fn byte_lists_are_lists_of_byte_strings() {
+        let prompt = ControlRequest::SendPrompt {
+            provider: "codex".into(),
+            id: "t".into(),
+            text: String::new(),
+            images: vec![vec![0xFB, 0xFF]],
+            settings: AgentSettings { model: None, effort: None, tier: None, approval: None },
+        };
+        let bytes = prompt.encode().unwrap();
+        assert!(bytes.windows(4).any(|window| window == [0x81, 0x42, 0xFB, 0xFF]));
+    }
+
+    #[test]
     fn absent_fields_are_left_out_and_null_is_refused() {
         let focus = ControlResponse::TextInputFocus { state: None };
         assert_eq!(focus.encode().unwrap(), [0xA1, 0x18, 0x1A, 0xA0]);
@@ -1233,6 +1670,46 @@ mod tests {
         // A case's one unnamed field is keyed 0, and alone.
         assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA1, 0x01, 0x61, 0x61]).is_err());
         assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA2, 0x00, 0x61, 0x61, 0x01, 0x61, 0x61]).is_err());
+    }
+
+    #[test]
+    fn text_keeps_its_bytes_and_fields_come_in_order() {
+        // A byte order mark is part of the text, kept rather than stripped, so the text has one form.
+        let bom = [0xA1, 0x00, 0xA1, 0x00, 0xA2, 0x00, 0x63, 0xEF, 0xBB, 0xBF, 0x01, 0x00];
+        assert_eq!(
+            ControlRequest::decode(&bom).unwrap(),
+            ControlRequest::RequestCode { client: ClientInfo { name: "\u{FEFF}".into(), kind: DeviceKind::Iphone } }
+        );
+        assert!(ControlRequest::decode(&[0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x01, 0x19, 0x09, 0xFC, 0x00, 0x19, 0x04, 0x9C]).is_err());
+    }
+
+    #[test]
+    fn an_unknown_field_inside_a_model_is_refused() {
+        let mut hello = vec![0xA1, 0x00, 0xA1, 0x00, 0xA3, 0x00, 0x66];
+        hello.extend_from_slice(b"Studio");
+        hello.extend([0x01, 0x00, 0x02, 0x81, 0x00]);
+        assert_eq!(
+            ControlResponse::decode(&hello).unwrap(),
+            ControlResponse::Hello {
+                host: HostInfo {
+                    computer_name: "Studio".into(),
+                    platform: HostPlatform::Macos,
+                    features: vec![HostFeature::Launcher],
+                    controller: None,
+                    locked: None,
+                    agent_providers: None,
+                },
+            }
+        );
+        let mut unknown = hello.clone();
+        unknown[4] = 0xA4;
+        unknown.extend([0x09, 0x02]);
+        assert!(ControlResponse::decode(&unknown).is_err());
+    }
+
+    #[test]
+    fn an_array_claiming_a_million_items_that_never_come_is_refused() {
+        assert!(ControlRequest::decode(&[0xA1, 0x13, 0xA1, 0x00, 0x9A, 0x00, 0x0F, 0x42, 0x40]).is_err());
     }
 
 }

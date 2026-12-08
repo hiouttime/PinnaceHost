@@ -60,13 +60,16 @@ final class SystemAudioTap: @unchecked Sendable {
     let description = CATapDescription(stereoGlobalTapButExcludeProcesses: excluded)
     description.muteBehavior = .mutedWhenTapped
     description.isPrivate = true
-    guard AudioHardwareCreateProcessTap(description, &tap) == noErr else { throw StreamerError.audioTapUnavailable }
+    let tapped = AudioHardwareCreateProcessTap(description, &tap)
+    guard tapped == noErr else { throw Self.refused("making the tap", tapped) }
     guard var streamDescription = Self.get(tap, kAudioTapPropertyFormat, AudioStreamBasicDescription()),
           let format = AVAudioFormat(streamDescription: &streamDescription)
-    else { throw StreamerError.audioTapUnavailable }
+    else { throw Self.refused("reading the tap's format", noErr) }
     guard let output = Self.get(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, AudioObjectID(kAudioObjectUnknown)),
           let outputUID = Self.uid(of: output)
-    else { throw StreamerError.audioTapUnavailable }
+    else { throw Self.refused("finding the Mac's output", noErr) }
+    // How the output is attached, Bluetooth, USB or a virtual device, as a four-letter code; its UID would name it.
+    let transport = Self.get(output, kAudioDevicePropertyTransportType, UInt32(0)).map(Self.fourCharacters) ?? "?"
     // The tap sits in a private aggregate device on the output, the only way to read a tap.
     let aggregateDescription: [String: Any] = [
       kAudioAggregateDeviceNameKey: "Pinnace System Audio",
@@ -79,16 +82,52 @@ final class SystemAudioTap: @unchecked Sendable {
         [kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: description.uuid.uuidString],
       ],
     ]
-    guard AudioHardwareCreateAggregateDevice(aggregateDescription as CFDictionary, &aggregate) == noErr
-    else { throw StreamerError.audioTapUnavailable }
+    let aggregated = AudioHardwareCreateAggregateDevice(aggregateDescription as CFDictionary, &aggregate)
+    guard aggregated == noErr else { throw Self.refused("making the aggregate on a \(transport) output", aggregated) }
+    // `copy` reads the input's first buffers as the tap's. An output that also records, as a headset or a meeting app's
+    // virtual device does, brings its own inputs into the aggregate, which may come first: then the phone would get
+    // its microphone, or silence, in place of the Mac's sound. Not seen yet, so only told.
+    let channels = Self.inputChannels(of: aggregate)
+    if channels.count != (format.isInterleaved ? 1 : Int(format.channelCount)) {
+      log.error("The aggregate on a \(transport, privacy: .public) output reads buffers of \(channels, privacy: .public) channels, not only the tap's \(format.channelCount)")
+    }
     let queue = self.queue
     let onBuffer = self.onBuffer
     let created = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregate, nil) { _, input, _, _, _ in
       guard let copy = Self.copy(input, format) else { return }
       queue.async { onBuffer(copy) }
     }
-    guard created == noErr, AudioDeviceStart(aggregate, procID) == noErr else { throw StreamerError.audioTapUnavailable }
-    log.notice("Tapping the Mac's sound; its output is muted while the tap is up")
+    guard created == noErr else { throw Self.refused("reading the aggregate", created) }
+    let started = AudioDeviceStart(aggregate, procID)
+    guard started == noErr else { throw Self.refused("starting the aggregate on a \(transport) output", started) }
+    log.notice("Tapping the Mac's sound on a \(transport, privacy: .public) output; it is muted while the tap is up")
+  }
+
+  /// Logs which step of `open` the Mac refused, and with what status, which the phone's message can't tell.
+  private static func refused(_ step: String, _ status: OSStatus) -> StreamerError {
+    log.error("The Mac refused the tap \(step, privacy: .public): \(fourCharacters(UInt32(bitPattern: status)), privacy: .public) (\(status))")
+    return .audioTapUnavailable
+  }
+
+  /// A Core Audio code, such as a status or a transport type, as its four characters where it has them.
+  private static func fourCharacters(_ code: UInt32) -> String {
+    let bytes = withUnsafeBytes(of: code.bigEndian, Array.init)
+    return bytes.allSatisfy { (0x20...0x7E).contains($0) } ? String(decoding: bytes, as: UTF8.self) : String(code)
+  }
+
+  /// The channels of each buffer `device` reads, in the order its IO block gets them.
+  private static func inputChannels(of device: AudioObjectID) -> [UInt32] {
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyStreamConfiguration, mScope: kAudioObjectPropertyScopeInput,
+      mElement: kAudioObjectPropertyElementMain
+    )
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
+    let list = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { list.deallocate() }
+    let buffers = list.bindMemory(to: AudioBufferList.self, capacity: 1)
+    guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, buffers) == noErr else { return [] }
+    return UnsafeMutableAudioBufferListPointer(buffers).map(\.mNumberChannels)
   }
 
   private func close() {

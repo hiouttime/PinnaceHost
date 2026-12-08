@@ -13,14 +13,16 @@ final class StagePointer {
   /// Moves the pointer and holds `buttons`. Minimizing leaves the phone showing nothing, and full screen switches the
   /// Spaces of every display; hovering opens the green button's menu, which moves and tiles the window. So the pointer
   /// doesn't go onto `titleBarButtons`, given from the area's top-left, unless a drag that began elsewhere passes over
-  /// them.
-  func move(x: Double, y: Double, buttons: UInt8, in area: CGRect, avoiding titleBarButtons: [CGRect]) {
+  /// them. Returns where this let go of the left button, as a tap or a drag ends, or nil.
+  func move(x: Double, y: Double, buttons: UInt8, in area: CGRect, avoiding titleBarButtons: [CGRect]) -> CGPoint? {
     let at = location(x, y, in: area)
     let onButton = titleBarButtons.contains {
       $0.offsetBy(dx: area.minX, dy: area.minY).insetBy(dx: -2, dy: -2).contains(at)
     }
-    guard injector.isPressing || !onButton else { return }
+    guard injector.isPressing || !onButton else { return nil }
+    let leftWasHeld = injector.held & 1 != 0
     injector.move(to: at, pressed: buttons)
+    return leftWasHeld && buttons & 1 == 0 ? at : nil
   }
 
   /// Moves the pointer to a global point with nothing held, as back to where it was before the sessions.

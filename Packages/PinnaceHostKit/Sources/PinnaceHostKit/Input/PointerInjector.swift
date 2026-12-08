@@ -10,7 +10,8 @@ public struct PointerInjector {
     (1 << 2, .center, .otherMouseDown, .otherMouseUp, .otherMouseDragged),
   ]
 
-  private var held: UInt8 = 0
+  /// The buttons held: bit 0 left, bit 1 right, bit 2 middle.
+  public private(set) var held: UInt8 = 0
   private var clickCount: Int64 = 1
   private var lastDown: (location: CGPoint, time: ContinuousClock.Instant, button: CGMouseButton)?
   private var scrollResidual = CGVector.zero

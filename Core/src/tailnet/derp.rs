@@ -30,23 +30,33 @@ const MAX_FRAME_SIZE: usize = 256 * 1024;
 const CLIENT_INFO_JSON: &[u8] = br#"{"version":2,"CanAckPings":true}"#;
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(130);
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct DerpMap {
     #[serde(rename = "Regions", default)]
     pub regions: BTreeMap<u16, DerpRegion>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct DerpRegion {
     #[serde(rename = "RegionID", default)]
     pub region_id: u16,
+    /// A short name such as `tok`, for the logs.
+    #[serde(rename = "RegionCode", default)]
+    pub region_code: String,
     #[serde(rename = "Avoid", default)]
     pub avoid: bool,
     #[serde(rename = "Nodes", default)]
     pub nodes: Vec<DerpNode>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+impl DerpRegion {
+    /// Whether a node may make this region its home: the map doesn't say to avoid it, and it has a node relaying.
+    pub fn homeable(&self) -> bool {
+        !self.avoid && self.nodes.iter().any(|n| !n.stun_only)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct DerpNode {
     #[serde(rename = "HostName", default)]
     pub host_name: String,

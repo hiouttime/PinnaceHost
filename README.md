@@ -10,7 +10,7 @@ English | [简体中文](README.zh-CN.md)
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)
-![Apple silicon](https://img.shields.io/badge/Apple%20silicon-arm64-555)
+![Apple silicon | Intel](https://img.shields.io/badge/Mac-Apple%20silicon%20%7C%20Intel-555)
 ![Swift 6.2](https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-stable-B7410E?logo=rust)
 
@@ -54,7 +54,8 @@ build it too.
    and drag Pinnace Host to Applications.
 2. Open Pinnace Host and follow its setup window (see [Getting started](#getting-started)).
 
-It needs an Apple silicon Mac with macOS 15 or later. Releases are previews for now, and may still have rough edges.
+It needs a Mac with macOS 15 or later, Apple silicon or Intel. An Intel Mac streams SDR only, without HDR or full 4:4:4
+color. Releases are previews for now, and may still have rough edges.
 
 ## Getting started
 
@@ -99,11 +100,11 @@ Your devices talk to each other directly, and everything else the host uses is a
 
 ### Build from source
 
-You need Xcode 27.2 or later and Rust stable from [rustup](https://rustup.rs), with the Apple targets (the iOS ones
-because the same `PinnaceCore` package also serves the phone app):
+You need Xcode 27.2 or later and Rust stable from [rustup](https://rustup.rs), with the Apple targets (both Mac ones
+because the app is universal, the iOS ones because the same `PinnaceCore` package also serves the phone app):
 
 ```sh
-rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
 git clone https://github.com/hiouttime/PinnaceHost.git
 cd PinnaceHost
 scripts/install.sh
@@ -111,7 +112,8 @@ scripts/install.sh
 
 `install.sh` builds the Rust core and the app, puts it in `/Applications/PinnaceHost.app` and opens it. Running it
 again replaces the app in place and keeps its signature, so the permissions you granted carry over.
-`scripts/package.sh` builds a Developer ID signed, notarized DMG in `.build/` instead.
+`scripts/package.sh` builds a Developer ID signed, notarized DMG in `.build/` instead, with one universal app for
+Apple silicon and Intel Macs.
 
 To work in Xcode, run `Core/ffi/build-apple.sh` once first (and again after changing `Core/`), as the `PinnaceCore`
 package's binary and generated Swift are build output. Then open `PinnaceHost.xcodeproj`. If `xcode-select` points at

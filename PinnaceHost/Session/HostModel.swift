@@ -25,7 +25,7 @@ final class HostModel {
   /// Displays ColorSync keeps that aren't connected, once there are enough to make apps hang coming forward; else 0.
   private(set) var disconnectedDisplays = 0
   private let launcher = AppLauncher()
-  private let surfaces = SurfaceHub()
+  private let agents = AgentHub()
   private let privacyScreen = PrivacyScreen()
   private let pointer = StagePointer()
   private var keys = KeyInjector()
@@ -98,6 +98,11 @@ final class HostModel {
       ),
       tellController: { [weak self] in self?.tellController($0) }
     )
+    Task { [weak self] in
+      await self?.agents.setSender { [weak self] response in
+        Task { @MainActor [weak self] in self?.relayServer?.broadcastAdmitted(response) }
+      }
+    }
     // Accessibility and Screen Recording are asked for in the setup window, not here.
     Task.detached(priority: .utility) { TouchBarSymbols.prepare() }
     relayFailure = trust == nil ? .keyUnavailable : nil
@@ -255,8 +260,8 @@ final class HostModel {
     controller = id
     announceController()
     tellController(.closeButton(rect: windows.closeButton))
-    // The new one's keyboard follows the input focus is in.
-    frontApp.followFocus()
+    // The new one's keyboard follows the input focus is in, which it has not been told of.
+    frontApp.handOverTextInput()
   }
 
   private func announceController() {
@@ -296,7 +301,7 @@ final class HostModel {
   /// Once the last session ends, gives the Mac back at once, then puts back the windows shown, and keeps the stage
   /// `spareTime` for the phone to come back to.
   func endSession(id: UUID) async {
-    await surfaces.endSession(id)
+    await agents.endSession(id)
     guard viewers.removeValue(forKey: id) != nil else {
       startingSessions.remove(id)
       return
@@ -372,7 +377,8 @@ final class HostModel {
     case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem, .setTouchBarValue,
       .unlock, .fetchDockMenu, .pressDockMenuItem:
       guard id == controller else { return }
-    case .performSurfaceAction:
+    case .sendPrompt, .answerRequest, .interruptThread, .renameThread, .forkThread, .revertThread, .compactThread,
+      .startReview, .sendTerminalInput, .startThread:
       // Headless admitted connections act directly; in a display session only the operating phone acts.
       if viewers[id] != nil { guard id == controller else { return } }
     case .takeControl:
@@ -438,33 +444,73 @@ final class HostModel {
       await frontApp.pressTouchBarItem(at: path, in: processIdentifier, reply: reply)
     case .setTouchBarValue(let processIdentifier, let path, let value):
       await frontApp.setTouchBarValue(value, at: path, in: processIdentifier, reply: reply)
-    case .fetchSurfaceThreads(let provider):
-      let threads = await surfaces.threads(provider: provider)
-      reply(.surfaceThreads(threads: threads))
-      let iconPaths = Array(Set(threads.compactMap(\.appPath)))
+    case .fetchThreads(let provider):
+      let listed = await agents.threads(provider: provider)
+      reply(.threads(threads: listed.threads))
+      for (failedProvider, failure) in listed.failures {
+        reply(.threadError(provider: failedProvider, id: nil, failure: failure))
+      }
+      let iconPaths = Array(Set(listed.threads.compactMap(\.appPath)))
       if !iconPaths.isEmpty {
         await launcher.icons(iconPaths) { reply.blob(.appIcon(path: $0, png: $1)) }
       }
-    case .watchSurfaceThread(let provider, let threadID, _):
-      await surfaces.watch(
-        sessionID: id, provider: provider, id: threadID,
-        send: reply.control,
-        broadcastThreads: { [weak self] threads in
-          Task { @MainActor [weak self] in self?.relayServer?.broadcastAdmitted(.surfaceThreads(threads: threads)) }
-        }
-      )
-    case .unwatchSurfaceThread(let provider, let threadID):
-      await surfaces.unwatch(sessionID: id, provider: provider, id: threadID)
-    case .performSurfaceAction(let provider, let threadID, let action):
-      do {
-        try await surfaces.perform(action, provider: provider, id: threadID)
-        reply(.surfaceThreads(threads: await surfaces.threads()))
-      } catch {
-        reply(.surfaceActionFailed(failure: Failure(error)))
+    case .watchThread(let provider, let threadID):
+      await agents.watch(sessionID: id, provider: provider, id: threadID, send: reply.control)
+    case .unwatchThread(let provider, let threadID):
+      await agents.unwatch(sessionID: id, provider: provider, id: threadID)
+    case .startThread(let provider, let cwd):
+      await agentAction(provider, reply: reply) {
+        reply(.threadStarted(thread: try await $0.start(cwd: cwd)))
+      }
+    case .sendPrompt(let provider, let threadID, let text, let images, let settings):
+      await agentAction(provider, id: threadID, reply: reply) {
+        try await $0.send(threadID, text: text, images: images, settings: settings)
+      }
+    case .answerRequest(let provider, let threadID, let requestID, let decision, let text, let answers):
+      await agentAction(provider, id: threadID, reply: reply) {
+        try await $0.answer(threadID, request: requestID, decision: decision, text: text, answers: answers)
+      }
+    case .interruptThread(let provider, let threadID):
+      await agentAction(provider, id: threadID, reply: reply) { try await $0.interrupt(threadID) }
+    case .renameThread(let provider, let threadID, let title):
+      await agentAction(provider, id: threadID, reply: reply) { try await $0.rename(threadID, title: title) }
+    case .forkThread(let provider, let threadID):
+      await agentAction(provider, id: threadID, reply: reply) {
+        reply(.threadStarted(thread: try await $0.fork(threadID)))
+      }
+    case .revertThread(let provider, let threadID, let beforeItem):
+      await agentAction(provider, id: threadID, reply: reply) { try await $0.revert(threadID, beforeItem: beforeItem) }
+    case .compactThread(let provider, let threadID):
+      await agentAction(provider, id: threadID, reply: reply) { try await $0.compact(threadID) }
+    case .startReview(let provider, let threadID, let target):
+      await agentAction(provider, id: threadID, reply: reply) {
+        reply(.threadStarted(thread: try await $0.review(threadID, target: target)))
+      }
+    case .sendTerminalInput(let provider, let threadID, let item, let text):
+      await agentAction(provider, id: threadID, reply: reply) { try await $0.input(threadID, item: item, text: text) }
+    case .fetchModels(let provider):
+      await agentAction(provider, reply: reply) {
+        reply(.models(provider: provider, models: try await $0.models()))
+      }
+    case .fetchItemImage(let provider, let threadID, let path):
+      await agentAction(provider, id: threadID, reply: reply) {
+        reply.blob(.agentImage(path: path, data: try await $0.image(threadID, path: path)))
       }
     default:
       guard let response = await frontApp.menuResponse(to: request) else { return }
       reply(response)
+    }
+  }
+
+  /// Does an action on a provider's thread, or on the provider itself when `id` is nil. A failure goes to the phone as the
+  /// thread's error; the thread's own changes come through its watch.
+  private func agentAction(
+    _ provider: String, id: String? = nil, reply: Reply, _ action: (any AgentPlugin) async throws -> Void
+  ) async {
+    do {
+      try await action(try await agents.plugin(provider))
+    } catch {
+      reply(.threadError(provider: provider, id: id, failure: Failure(error)))
     }
   }
 
@@ -474,7 +520,10 @@ final class HostModel {
     switch input {
     case .event(.pointer(let x, let y, let buttons)):
       guard let area = stage?.area else { return }
-      pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons)
+      // A click doesn't always move focus in a way Accessibility tells, so each click looks again.
+      if let tap = pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons) {
+        frontApp.followFocus(tapped: tap)
+      }
     case .event(.scroll(let x, let y, let dx, let dy, let phase)):
       guard let stage else { return }
       pointer.scroll(x: x, y: y, dx: dx, dy: dy, phase: phase, on: stage)
@@ -495,13 +544,13 @@ final class HostModel {
       capabilities: { [weak self] key in
         // A device coming back, as after a dropped connection, takes over from itself without being asked.
         let operating = self?.controller.flatMap { self?.viewers[$0] }
-        let installed = await self?.surfaces.installedProviders() ?? []
+        let installed = await self?.agents.installedProviders() ?? []
         return HostInfo(
           computerName: LocalMac.name, platform: .macos,
-          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera, .surfaces],
+          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera, .agents],
           controller: operating?.key == key ? nil : operating?.name,
           locked: ScreenLock.isLocked ? await LocalMac.user() : nil,
-          surfaceProviders: installed.isEmpty ? nil : installed
+          agentProviders: installed.isEmpty ? nil : installed
         )
       },
       onBeginSession: { [weak self] id, options, role, key in

@@ -16,7 +16,7 @@ import Testing
   #expect(Failure(TouchBarReadError.accessibility(.cannotComplete)) == .notResponding)
   #expect(Failure(StreamerError.displayNotShareable) == .virtualDisplay)
   #expect(Failure(StreamerError.audioTapUnavailable) == .audioRecording)
-  #expect(Failure(SurfaceError.pluginNotFound("warp")) == .unknownProvider(provider: "warp"))
-  #expect(Failure(SurfaceError.appNotInstalled("ChatGPT")) == .appNotInstalled(app: "ChatGPT"))
-  #expect(Failure(SurfaceError.actionFailed("Not a link: x")) == .other(detail: "Not a link: x"))
+  #expect(Failure(AgentError.pluginNotFound("warp")) == .unknownProvider(provider: "warp"))
+  #expect(Failure(AgentError.appNotInstalled("ChatGPT")) == .appNotInstalled(app: "ChatGPT"))
+  #expect(Failure(AgentError.actionFailed("Not a link: x")) == .other(detail: "Not a link: x"))
 }

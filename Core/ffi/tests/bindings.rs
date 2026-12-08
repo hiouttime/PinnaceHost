@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use pinnace_core::transport::Carrier;
 use pinnace_core::wire::Channel;
-use pinnace_ffi::{Connection, Frame, Identity, Listener, PinnaceError, connect};
+use pinnace_ffi::{Connection, Frame, Identity, Listener, PathGroup, PinnaceError};
 
 /// Polls `future` on this thread, parking it in between: an executor with no tokio runtime.
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -29,9 +29,11 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// A host and a client connected, by the host's key, over loopback. The listener has to outlive them.
+/// A host and a client connected, by the host's key, over loopback. The listener and the client's group have to
+/// outlive them.
 struct Pair {
     _listener: Arc<Listener>,
+    _group: Arc<PathGroup>,
     accepted: Arc<Connection>,
     connected: Arc<Connection>,
     host: Arc<Identity>,
@@ -46,13 +48,15 @@ fn pair() -> Pair {
         let listener = listener.clone();
         thread::spawn(move || block_on(listener.accept()).unwrap())
     };
-    let connected = block_on(connect(client.clone(), "localhost".into(), listener.port(), Some(host.key()))).unwrap();
-    Pair { _listener: listener, accepted: accepting.join().unwrap(), connected, host, client }
+    let group = PathGroup::new(client.clone(), Some(vec![host.key()])).unwrap();
+    block_on(group.add_address("localhost".into(), listener.port())).unwrap();
+    let connected = block_on(group.connect()).unwrap();
+    Pair { _listener: listener, _group: group, accepted: accepting.join().unwrap(), connected, host, client }
 }
 
 #[test]
 fn frames_cross_both_ways() {
-    let Pair { _listener, accepted, connected, host, client } = pair();
+    let Pair { _listener, _group, accepted, connected, host, client } = pair();
     assert_eq!(connected.carrier(), Carrier::Quic);
     assert_eq!(accepted.peer_key(), client.key());
     assert_eq!(connected.peer_key(), host.key());
@@ -99,8 +103,11 @@ fn closing_the_listener_ends_accept() {
 fn a_wrong_host_key_is_refused() {
     let listener = block_on(Listener::bind(Identity::generate().unwrap(), 0)).unwrap();
     let stranger = Identity::generate().unwrap().key();
-    let result = block_on(connect(Identity::generate().unwrap(), "127.0.0.1".into(), listener.port(), Some(stranger)));
-    assert!(matches!(result, Err(PinnaceError::Network { .. })));
+    let group = PathGroup::new(Identity::generate().unwrap(), Some(vec![stranger])).unwrap();
+    block_on(group.add_address("127.0.0.1".into(), listener.port())).unwrap();
+    block_on(group.settled());
+    assert!(group.best().is_none());
+    assert!(group.refused_key());
 }
 
 #[test]

@@ -119,7 +119,10 @@ public final class VirtualDisplay {
     self.viewport = viewport
     self.areaSize = DisplaySize(width: max(2, viewport.width), height: max(2, viewport.height))
     self.highDynamicRange = highDynamicRange
-
+    // The context only tells this instance's registration from another's, so `deinit` removes exactly this one.
+    CGDisplayRegisterReconfigurationCallback(Self.arrangementChanged, Unmanaged.passUnretained(self).toOpaque())
+    // The probe mode above is this display's first apply; its second comes from `updateArea` as HiDPI is wanted.
+    Self.unmirrorPinnaceDisplays()
     menuBarHeight = measureMenuBar()
     if let mode = CGDisplayCopyDisplayMode(id), mode.width == probeWidth, mode.pixelWidth == mode.width {
       log.notice("Display \(self.id) has no HiDPI mode; using 1x mode")
@@ -136,6 +139,10 @@ public final class VirtualDisplay {
       self, selector: #selector(screenParametersDidChange),
       name: NSApplication.didChangeScreenParametersNotification, object: nil
     )
+  }
+
+  deinit {
+    CGDisplayRemoveReconfigurationCallback(Self.arrangementChanged, Unmanaged.passUnretained(self).toOpaque())
   }
 
   /// How many displays ColorSync keeps registered that aren't connected.
@@ -157,6 +164,37 @@ public final class VirtualDisplay {
     let connected = online.prefix(Int(count)).compactMap { CGDisplayCreateUUIDFromDisplayID($0)?.takeRetainedValue() }
       .map { CFUUIDCreateString(nil, $0) as String }
     return found.ids.subtracting(connected).count
+  }
+
+  /// Runs once a display change is reported, not inside its callback, where CoreGraphics is still reporting it.
+  private nonisolated static let arrangementChanged: CGDisplayReconfigurationCallBack = { _, flags, _ in
+    guard !flags.contains(.beginConfigurationFlag) else { return }
+    Task { @MainActor in VirtualDisplay.unmirrorPinnaceDisplays() }
+  }
+
+  /// Takes Pinnace's displays out of any mirror set, in either direction, writing that into the `DisplaySet` so it holds
+  /// next time.
+  ///
+  /// `WindowServer` remembers an arrangement per set of displays. A MacBook with its lid closed can bring the stage up
+  /// mirrored onto its external one: that display then shows the stage, and AppKit lists only one screen for the set, the
+  /// stage, so the privacy screen has nothing to cover.
+  private static func unmirrorPinnaceDisplays() {
+    var online = [CGDirectDisplayID](repeating: 0, count: 16)
+    var count: UInt32 = 0
+    CGGetOnlineDisplayList(16, &online, &count)
+    let mirrored = online.prefix(Int(count)).filter { display in
+      let target = CGDisplayMirrorsDisplay(display)
+      guard target != kCGNullDirectDisplay else { return false }
+      return CGDisplayVendorNumber(display) == vendorID || CGDisplayVendorNumber(target) == vendorID
+    }
+    guard !mirrored.isEmpty else { return }
+    var config: CGDisplayConfigRef?
+    guard CGBeginDisplayConfiguration(&config) == .success, let config else { return }
+    mirrored.forEach { display in
+      log.notice("Display \(display) was mirrored with a Pinnace display; unmirroring")
+      CGConfigureDisplayMirrorOfDisplay(config, display, kCGNullDirectDisplay)
+    }
+    CGCompleteDisplayConfiguration(config, .permanently)
   }
 
   /// The part of the display where windows go, in global coordinates, top-left origin, as `CGDisplayBounds` gives them.

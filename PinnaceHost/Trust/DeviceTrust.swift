@@ -1,5 +1,8 @@
+import AppKit
+import CloudKit
 import CryptoKit
 import Foundation
+import Network
 import Observation
 import os
 import PinnaceHostKit
@@ -60,6 +63,8 @@ final class DeviceTrust {
   private(set) var accountDevices: [DeviceDirectory.Entry] = []
   /// Why the iCloud account's devices can't be read; nil once they have been.
   private(set) var accountFailure: LocalizedStringResource?
+  /// When this Mac was last listed on the iCloud account, which the panel shows; nil until it has been.
+  private(set) var accountPublished: Date?
   /// This Mac's own key.
   let identity: DeviceIdentity
   /// The signed CloudKit container identifier, or nil in an open-source build without iCloud entitlements.
@@ -80,6 +85,11 @@ final class DeviceTrust {
   /// Coalesced in-flight `syncAccount()` task so view disappearance doesn't cancel an active CloudKit request.
   @ObservationIgnored private var syncTask: Task<Void, Never>?
   @ObservationIgnored private var needsResync = false
+  /// How many looks in a row at iCloud have failed, and the retry waiting for the next one.
+  @ObservationIgnored private var failedLooks = 0
+  @ObservationIgnored private var retryTask: Task<Void, Never>?
+  /// How long after each failed look the next one waits; the last applies from then on.
+  private static let retryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(60), .seconds(300)]
 
   init(identity: DeviceIdentity) {
     self.identity = identity
@@ -93,6 +103,7 @@ final class DeviceTrust {
     directory = containerIdentifier.map(DeviceDirectory.init(containerIdentifier:))
     accountFailure = directory == nil ? LocalizedStringResource.Devices.noICloudInBuild : nil
     Task { await syncAccount() }
+    watchForChanges()
   }
 
   /// What the phone with `key` has to do to connect. A key neither approved nor on the account looks at iCloud again
@@ -110,7 +121,12 @@ final class DeviceTrust {
       accountLook = nil
     }
     accountLook = look
+    let asked = ContinuousClock.now
     await look.value
+    // The phone shows "Verifying" all the while.
+    if ContinuousClock.now - asked > .seconds(3) {
+      log.notice("A phone waited \(ContinuousClock.now - asked, privacy: .public) for iCloud to say whether it is on the account")
+    }
     return isOnAccount(key) ? .onAccount : .unknown
   }
 
@@ -121,9 +137,6 @@ final class DeviceTrust {
 
   /// How long the window stays open at least after a code passed, or a wrong password, for typing the password.
   private static let passwordTime: TimeInterval = 60
-
-  /// The longest a phone that gave a wrong password is kept waiting to try again; past it, it is turned away.
-  private static let longestPasswordWait = Duration.seconds(60)
 
   var isPairingOpen: Bool {
     pairingWindow.map { $0.end > .now } ?? false
@@ -160,7 +173,9 @@ final class DeviceTrust {
   /// A client asks to type a code; the panel names it. Returns why not, or nil.
   func requestCode(_ client: ClientInfo) -> AuthenticationFailure? {
     guard isPairingOpen, let pairingWindow else { return .pairingClosed }
-    guard pairingWindow.codes.failures < Pairing.CodeSchedule.maxFailures else { return .tooManyAttempts }
+    // The password after the code wouldn't be checked.
+    guard !limiter.isLocked else { return .passwordLocked }
+    guard pairingWindow.codes.failures < Pairing.CodeSchedule.maxFailures else { return .codesUsedUp }
     self.pairingWindow?.typingClient = client
     return nil
   }
@@ -222,36 +237,32 @@ final class DeviceTrust {
   ///
   /// The login password is checked the way the login window checks it, so every wrong one counts toward locking the
   /// account. So a password is checked only for a phone that showed it can see the Mac's screen or shares its iCloud
-  /// account, one at a time, each wrong one makes its phone and its address wait twice as long as the last, and a few
-  /// stop password checks for everyone for a while; see `PairingLimiter`. A phone that gave a wrong one may try again
-  /// in the same connection: it waits out its wait here, if short, rather than being turned away.
+  /// account, one at a time, and a few wrong ones in a row stop password checks for everyone until the Host is
+  /// relaunched; see `PairingLimiter`. A phone that gave a wrong one may try again in the same connection.
   func admit(
-    key: String, source: String, client: ClientInfo, password: String, paired: Bool,
-    sameTailnetAccount: Bool = false
+    key: String, client: ClientInfo, password: String, paired: Bool, sameTailnetAccount: Bool = false
   ) async -> AuthenticationFailure? {
-    let wait = limiter.waitLeft(key: key, source: source)
-    guard wait <= Self.longestPasswordWait else { return .tooManyAttempts }
-    if wait > .zero { try? await Task.sleep(for: wait) }
     if paired, !isPairingOpen { return .pairingClosed }
     if !paired, !sameTailnetAccount, !isOnAccount(key) { return .denied }
-    guard limiter.mayAsk(key: key, source: source) else { return .tooManyAttempts }
     // Another phone's password is being checked: wait for it, a few seconds at most.
     for _ in 0..<50 where limiter.isChecking { try? await Task.sleep(for: .milliseconds(200)) }
-    guard !limiter.isChecking, limiter.mayCheckPassword() else { return .tooManyAttempts }
+    // Looked at after the wait, as the password checked meanwhile may have been the last wrong one.
+    guard !limiter.isLocked else { return .passwordLocked }
+    guard !limiter.isChecking else { return .passwordBusy }
     limiter.isChecking = true
     defer { limiter.isChecking = false }
     awaitingPassword.removeAll { $0.key == key }
     awaitingPassword.append(Approved(key: key, name: client.name, kind: client.kind))
     defer { awaitingPassword.removeAll { $0.key == key } }
     guard await LocalMac.isLoginPassword(password) else {
-      limiter.failed(key: key, source: source)
+      limiter.failed()
       // Said now rather than after the person typed it again.
-      guard limiter.mayCheckPassword() else { return .tooManyAttempts }
+      guard !limiter.isLocked else { return .passwordLocked }
       // Time to type it again.
       if paired, let end = pairingWindow?.end { pairingWindow?.end = max(end, .now + Self.passwordTime) }
       return .wrongPassword
     }
-    limiter.succeeded(key: key, source: source)
+    limiter.succeeded()
     approve(key: key, name: client.name, kind: client.kind)
     // One phone per window: the next one needs the person at the Mac to open it again.
     if paired { closePairingWindow() }
@@ -370,19 +381,69 @@ final class DeviceTrust {
           key: identity.key, role: .host, name: LocalMac.name, addresses: LocalMac.addresses, kind: .mac
         )
         do {
-          accountDevices = try await directory.sync(publishing: own)
+          let listed = try await directory.sync(publishing: own)
+          accountDevices = listed.entries
+          accountPublished = listed.publishedAt
           accountFailure = nil
+          failedLooks = 0
           log.info("iCloud lists \(self.accountDevices.count) devices")
         } catch where error.isCloudKitCancellation {
           break
         } catch {
           accountFailure = .Devices.iCloudFailed(detail: error.localizedDescription)
           log.error("iCloud sync failed: \(String(describing: error), privacy: .public)")
+          retryAccountLater()
         }
       } while needsResync && !Task.isCancelled
       syncTask = nil
     }
     syncTask = task
     await task.value
+  }
+
+  /// Looks at iCloud again after a failed look: after 5, 15 and 60 seconds, then every 5 minutes, until one succeeds. A
+  /// Mac that couldn't reach iCloud as it launched (no network yet, or iCloud still signing in) would otherwise stay
+  /// unlisted until its next launch.
+  private func retryAccountLater() {
+    let delay = Self.retryDelays[min(failedLooks, Self.retryDelays.count - 1)]
+    failedLooks += 1
+    retryTask?.cancel()
+    retryTask = Task { [weak self] in
+      try? await Task.sleep(for: delay)
+      guard !Task.isCancelled else { return }
+      await self?.syncAccount()
+    }
+  }
+
+  /// Looks at iCloud again when the network changes, the Mac wakes, or the iCloud account changes. A look that failed
+  /// can succeed then, and a Mac that moved to another network has new addresses to list.
+  private func watchForChanges() {
+    guard directory != nil else { return }
+    Task { [weak self] in
+      for await _ in Self.networkChanges() { await self?.syncAccount() }
+    }
+    Task { [weak self] in
+      for await _ in NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.didWakeNotification) {
+        await self?.syncAccount()
+      }
+    }
+    Task { [weak self] in
+      for await _ in NotificationCenter.default.notifications(named: .CKAccountChanged) {
+        await self?.syncAccount()
+      }
+    }
+  }
+
+  /// A value each time the network path is usable, from a path monitor that runs as long as the app does.
+  private static func networkChanges() -> AsyncStream<Void> {
+    AsyncStream { continuation in
+      let monitor = NWPathMonitor()
+      monitor.pathUpdateHandler = { path in
+        if path.status == .satisfied { continuation.yield() }
+      }
+      monitor.start(queue: .global())
+      // Held by the stream, so the monitor lives as long as anyone is listening.
+      continuation.onTermination = { _ in monitor.cancel() }
+    }
   }
 }

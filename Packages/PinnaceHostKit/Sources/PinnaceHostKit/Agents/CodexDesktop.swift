@@ -77,9 +77,9 @@ enum CodexDesktop {
   }
 
   private static func runningApp() throws -> NSRunningApplication {
-    guard AXIsProcessTrusted() else { throw SurfaceError.accessibilityRequired }
+    guard AXIsProcessTrusted() else { throw AgentError.accessibilityRequired }
     guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else {
-      throw SurfaceError.actionFailed("The ChatGPT app isn't running")
+      throw AgentError.actionFailed("The ChatGPT app isn't running")
     }
     return app
   }
@@ -90,7 +90,7 @@ enum CodexDesktop {
       if let found = find() { return found }
       try await Task.sleep(for: .milliseconds(100))
     }
-    throw SurfaceError.actionFailed(failure)
+    throw AgentError.actionFailed(failure)
   }
 }
 

@@ -63,17 +63,23 @@ final class CloudKitSignalChannel {
     while !Task.isCancelled {
       let seen = CloudKitMailbox.pushCount
       await drain()
-      await CloudKitMailbox.waitForPush(after: seen, upTo: fallbackDelay(pushesArrive: seen != pushesAtLaunch))
+      // While a phone is connected a second rarely comes, so without a push the zone is read every 30 s; but it is
+      // looked at as often as when idle, so the read comes soon after the last session ends, when its phone is likely
+      // looking for another way back.
+      let drained = ContinuousClock.now
+      repeat {
+        await CloudKitMailbox.waitForPush(after: seen, upTo: fallbackDelay(pushesArrive: seen != pushesAtLaunch))
+      } while !Task.isCancelled && CloudKitMailbox.pushCount == seen && hasSessions()
+        && ContinuousClock.now - drained < .seconds(30)
     }
   }
 
-  /// How long to wait for a push before reading the zone anyway. Until a push has shown they reach this Mac (a
-  /// Developer ID build or a throttled `apsd` may get none), every 3 s, as a phone waits on it; after, a poll only
-  /// catches a lost push, so every 15 s. While a phone is connected a second rarely comes: every 30 s. Each read is a
-  /// small request (`CloudKitMailbox.takeSignals` reads only changes), but it used to be the whole zone every 3 s.
+  /// How long to wait for a push before reading the zone anyway while idle. Until a push has shown they reach this Mac
+  /// (a Developer ID build or a throttled `apsd` may get none), every 3 s, as a phone waits on it; after, a poll only
+  /// catches a lost push, so every 15 s. Each read is a small request (`CloudKitMailbox.takeSignals` reads only
+  /// changes), but it used to be the whole zone every 3 s.
   private func fallbackDelay(pushesArrive: Bool) -> Duration {
-    if hasSessions() { return .seconds(30) }
-    return pushesArrive ? .seconds(15) : .seconds(3)
+    pushesArrive ? .seconds(15) : .seconds(3)
   }
 
   private func drain() async {

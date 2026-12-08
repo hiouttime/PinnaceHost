@@ -220,7 +220,10 @@ public struct AppLauncher: Sendable {
     guard let current = app.answeringWindows else { return step("app didn't answer, window left as it is") }
     // As in `show`: a window on a Space that isn't current is listed only once its app is brought forward.
     if !current.contains(where: { $0.windowID == placement.windowID }) { app.set(kAXFrontmostAttribute, true as CFBoolean) }
-    guard let window = await check(find, on: events) else { return step("window not found") }
+    guard let window = await check(find, on: events) else {
+      let why = missingWindow(placement.windowID, of: app, processIdentifier: placement.processIdentifier)
+      return step("window not found, \(why.description)")
+    }
     step("window found")
     // Put in full screen from the phone, it can't move until it has left.
     if window.value(fullScreenAttribute) as? Bool == true {
@@ -231,8 +234,14 @@ public struct AppLauncher: Sendable {
     }
     guard let frame else { return step("done, no frame to restore") }
     let tries = await window.setFrame(frame) { window.frame == frame }
-    step(tries.map { "frame \(frame) set \($0) times" }
-      ?? "frame \(frame) set 6 times, doesn't match: window server has \(String(describing: WindowServer.frame(of: placement.windowID)))")
+    // Whether the app took the frame and the window server didn't follow, or the app kept the window where it was.
+    step(tries.map { "frame \(frame) set \($0) times" } ?? """
+      frame \(frame) set 6 times, doesn't match: AX has \(String(describing: window.frame)), window server has \
+      \(String(describing: WindowServer.frame(of: placement.windowID))), position settable \
+      \(String(describing: window.isSettable(kAXPositionAttribute))), size settable \
+      \(String(describing: window.isSettable(kAXSizeAttribute))), app active \
+      \(NSRunningApplication(processIdentifier: placement.processIdentifier)?.isActive ?? false)
+      """)
     if placement.wasMinimized { window.set(kAXMinimizedAttribute, true as CFBoolean) }
     if placement.wasFullScreen { window.set(fullScreenAttribute, true as CFBoolean) }
     step("done")

@@ -7,7 +7,9 @@ extension ControlRequest {
     case .requestCode, .passkeyCommit, .passkeyReveal, .authenticate: [.admission]
     case .requestPairing: [.admission, .admitted]
     case .beginSession: [.admitted]
-    case .fetchPreview, .fetchSurfaceThreads, .watchSurfaceThread, .unwatchSurfaceThread, .performSurfaceAction:
+    case .fetchPreview, .fetchThreads, .watchThread, .unwatchThread, .startThread, .sendPrompt, .answerRequest,
+      .interruptThread, .renameThread, .fetchModels, .forkThread, .revertThread, .compactThread, .startReview,
+      .fetchItemImage, .sendTerminalInput:
       [.admitted, .session]
     case .takeControl, .resizeDisplay, .requestKeyframe, .setMaxBitrate, .setFitsContent, .text, .leaveTextInput,
       .fetchMenuBar, .fetchMenu, .pressMenuItem, .fetchTouchBar, .pressTouchBarItem, .setTouchBarValue, .fetchLauncher,

@@ -21,7 +21,7 @@ use crate::wire::{Channel, Frame};
 
 /// A node whose netmap has come, homed on DERP region 900, with its data plane and no control loop.
 fn synthetic_node(state_json: &str, udp4: Option<Arc<UdpSocket>>) -> Arc<TailnetNode> {
-    let node = TailnetNode::new(TailnetState::from_json(state_json).unwrap(), udp4, None, Vec::new()).unwrap();
+    let node = TailnetNode::new(TailnetState::from_json(state_json).unwrap(), udp4, None).unwrap();
     node.status_tx.send_modify(|status| status.connected = true);
     node.lock_overlay().preferred_derp = 900;
     node
@@ -691,7 +691,7 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
     // Verify relayed traffic never polluted direct UDP paths or self endpoints.
     {
         let st_phone = phone_node.lock_overlay();
-        assert!(st_phone.our_endpoints.is_empty());
+        assert!(st_phone.mapped.is_empty());
         let slot = st_phone.peers.get(&mac_node.node_key.public_bytes()).unwrap();
         assert!(slot.best_udp.is_none());
         assert_eq!(slot.active_relay().unwrap().addr, vps_addr);
@@ -699,7 +699,7 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
     }
     {
         let st_mac = mac_node.lock_overlay();
-        assert!(st_mac.our_endpoints.is_empty());
+        assert!(st_mac.mapped.is_empty());
         let slot = st_mac.peers.get(&phone_node.node_key.public_bytes()).unwrap();
         assert!(slot.best_udp.is_none());
         assert_eq!(slot.active_relay().unwrap().addr, vps_addr);

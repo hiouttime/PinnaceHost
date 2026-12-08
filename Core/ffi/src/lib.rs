@@ -10,6 +10,7 @@ use std::future::poll_fn;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::pin;
 use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::{Duration, Instant};
 
 use pinnace_core::tailnet::{self, LoginSession, Problem as TailnetProblem, TailnetNode, TailnetPeer, TailnetStatus};
 use pinnace_core::tls::{self, AcceptedKeys};
@@ -321,7 +322,7 @@ impl log::Log for Bridge {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
         let target = metadata.target();
         metadata.level() <= log::Level::Info
-            && ["webrtc_ice", "turn", "stun", "pinnace_core"].iter().any(|prefix| target.starts_with(prefix))
+            && ["webrtc_ice", "turn", "stun", "pinnace_core", "pinnace_ffi"].iter().any(|prefix| target.starts_with(prefix))
     }
 
     fn log(&self, record: &log::Record) {
@@ -336,7 +337,7 @@ impl log::Log for Bridge {
     fn flush(&self) {}
 }
 
-/// Sends the ICE and TURN libraries' log records to `sink`, from now on. Only the first call takes effect.
+/// Sends the core's log records to `sink` from now on, with the runtime's health. Only the first call takes effect.
 #[uniffi::export]
 pub fn set_log_sink(sink: Arc<dyn LogSink>) {
     if SINK.set(sink).is_err() {
@@ -344,6 +345,36 @@ pub fn set_log_sink(sink: Arc<dyn LogSink>) {
     }
     if log::set_logger(&Bridge).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
+    }
+    let _ = std::thread::Builder::new().name("pinnace-core-watch".into()).spawn(watch_runtime);
+}
+
+/// Hands the runtime a task twice a second, from a thread of its own, and tells when it ran late: with every worker held
+/// up, no socket is read, so no video arrives and no connection is made, on any of the paths. A wait that goes on is told
+/// again each time it doubles. Every 10 s it tells how many tasks are alive and queued, where a leak would show.
+fn watch_runtime() {
+    let metrics = RUNTIME.metrics();
+    let counts = || format!("{} tasks alive, {} queued", metrics.num_alive_tasks(), metrics.global_queue_depth());
+    let mut beats = 0u32;
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let (ran, running) = std::sync::mpsc::sync_channel(1);
+        let asked = Instant::now();
+        RUNTIME.spawn(async move {
+            let _ = ran.send(());
+        });
+        let mut wait = Duration::from_secs(1);
+        while running.recv_timeout(wait.saturating_sub(asked.elapsed())).is_err() {
+            log::warn!("the core has run no task for {} ms; {}", asked.elapsed().as_millis(), counts());
+            wait *= 2;
+        }
+        if asked.elapsed() >= Duration::from_millis(250) {
+            log::warn!("the core ran a task {} ms late; {}", asked.elapsed().as_millis(), counts());
+        }
+        beats += 1;
+        if beats.is_multiple_of(20) {
+            log::info!("the core: {}", counts());
+        }
     }
 }
 
@@ -593,9 +624,10 @@ impl PathGroup {
     /// group when the host doesn't answer there, and is tried again by `network_changed` or by adding it again.
     pub async fn add_address(&self, host: String, port: u16) -> Result<(), PinnaceError> {
         on_runtime(async {
-            let resolved = tokio::net::lookup_host((host.as_str(), port))
-                .await
-                .map_err(|error| PinnaceError::Network { detail: format!("{host}: {error}") })?;
+            let resolved = tokio::net::lookup_host((host.as_str(), port)).await.map_err(|error| {
+                log::warn!("can't resolve {host}: {error}");
+                PinnaceError::Network { detail: format!("{host}: {error}") }
+            })?;
             for address in resolved {
                 self.paths.add_address(address, host.clone()).await?;
             }
@@ -614,7 +646,7 @@ impl PathGroup {
     /// Whether a way is confirmed, waiting up to `within_ms` for the first. A wait can't be given up from the app, so
     /// it asks in short turns and stops asking when its task is cancelled.
     pub async fn confirmed(&self, within_ms: u32) -> bool {
-        let within = std::time::Duration::from_millis(within_ms.into());
+        let within = Duration::from_millis(within_ms.into());
         // The timer has to be made on the runtime.
         on_runtime(async { tokio::time::timeout(within, self.paths.confirmed()).await.is_ok() }).await
     }

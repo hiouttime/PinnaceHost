@@ -10,6 +10,7 @@ mod disco;
 mod ip_udp;
 mod keys;
 mod login;
+mod netcheck;
 mod netmap;
 mod noise;
 mod overlay;
@@ -33,22 +34,21 @@ use tokio::task::JoinHandle;
 
 use crate::transport::{self, Answerer, Port, Reply, Sink};
 
-use control::{ControlSession, PeerInfo};
+use control::{ControlSession, EndpointType, PeerInfo};
 use derp::{DerpEvent, DerpHandle, DerpMap};
 pub use keys::generate_machine_key;
 use keys::{PrivateKey, TailnetState};
 pub use login::{LoginSession, login_with_auth_key};
 use peer::PeerSlot;
-use probe::local_lan_endpoints;
 
 /// The least time between two probe rounds to one peer. While a peer is reached only through DERP, the gap doubles
 /// after each round up to `PROBE_BACKOFF_MAX`, and falls back to this once its path changes or a dial asks for it: a
 /// whole stream over DERP used to ping every endpoint and send a CallMeMaybe every 1.2 s on both ends.
 const PROBE_COOLDOWN: Duration = Duration::from_millis(1200);
 const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(15);
-/// At most this many of our own endpoints are advertised, and this many of a peer's pinged: newest first, so stale
-/// mappings from earlier networks don't pile up for every probe round to ping.
-const MAX_OWN_ENDPOINTS: usize = 8;
+/// At most this many public mappings of ours are kept, newest first, so those from earlier networks fall away.
+const MAX_MAPPINGS: usize = 8;
+/// At most this many of a peer's endpoints are pinged.
 const MAX_PEER_ENDPOINTS: usize = 12;
 /// The first overlay port a client's way to a host sends from; each way open takes the next one free.
 const CLIENT_PORT: u16 = 41_588;
@@ -136,7 +136,10 @@ struct OverlayState {
     self_user_id: i64,
     preferred_derp: u16,
     derp_map: DerpMap,
-    our_endpoints: Vec<SocketAddr>,
+    /// Our addresses on the physical networks, at the ports of our sockets.
+    lan: Vec<SocketAddr>,
+    /// The public addresses others saw us at, newest first.
+    mapped: Vec<SocketAddr>,
     relay_candidates: Vec<[u8; 32]>,
     peers: HashMap<[u8; 32], PeerSlot>,
     by_disco: HashMap<[u8; 32], [u8; 32]>,
@@ -157,6 +160,23 @@ impl OverlayState {
         slot.info.disco_key = disco;
         Some(slot)
     }
+
+    /// Takes `fresh` as our LAN endpoints; whether they changed. The mappings seen from the network we left go too.
+    fn set_lan(&mut self, fresh: Vec<SocketAddr>) -> bool {
+        if self.lan == fresh {
+            return false;
+        }
+        self.lan = fresh;
+        self.mapped.clear();
+        true
+    }
+
+    /// Our endpoints as they are advertised: the LAN ones, then the mappings that aren't among them.
+    fn advertised(&self) -> Vec<(SocketAddr, EndpointType)> {
+        let lan = self.lan.iter().map(|ep| (*ep, EndpointType::Local));
+        let mapped = self.mapped.iter().filter(|ep| !self.lan.contains(ep)).map(|ep| (*ep, EndpointType::Stun));
+        lan.chain(mapped).collect()
+    }
 }
 
 /// Live embedded Tailnet node: a way into a host's listener, and from a client's paths to its hosts.
@@ -169,6 +189,10 @@ pub struct TailnetNode {
     derp_ev_tx: mpsc::Sender<DerpEvent>,
     map_update_notify: Notify,
     netmap_ready: Notify,
+    /// Asks for the DERP regions to be measured again, as the netmap or the network changed.
+    netcheck_notify: Notify,
+    /// STUN answers the data plane received, for the measuring round that sent the requests.
+    stun_tx: mpsc::Sender<netcheck::StunAnswer>,
     status_tx: watch::Sender<TailnetStatus>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     closed: watch::Sender<bool>,
@@ -182,21 +206,19 @@ impl TailnetNode {
         persisted.nl_public()?;
         let udp4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok().map(Arc::new);
         let udp6 = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await.ok().map(Arc::new);
-        let port = |socket: &Option<Arc<UdpSocket>>| Some(socket.as_ref()?.local_addr().ok()?.port());
-        let our_endpoints = local_lan_endpoints(port(&udp4), port(&udp6));
-        let node = Self::new(persisted, udp4, udp6, our_endpoints)?;
+        let node = Self::new(persisted, udp4, udp6)?;
+        node.refresh_lan();
         let control = Arc::clone(&node);
         node.lock_tasks().push(tokio::spawn(async move { control.run_control_loop().await }));
         Ok(node)
     }
 
-    /// A node of `persisted` on the given sockets, advertising `our_endpoints`, with its data plane running. Its
-    /// control loop is the caller's to start.
+    /// A node of `persisted` on the given sockets, with its data plane running. Its control loop is the caller's to
+    /// start.
     fn new(
         persisted: TailnetState,
         udp4: Option<Arc<UdpSocket>>,
         udp6: Option<Arc<UdpSocket>>,
-        our_endpoints: Vec<SocketAddr>,
     ) -> Result<Arc<Self>, Error> {
         let status = TailnetStatus {
             connected: false,
@@ -206,6 +228,7 @@ impl TailnetNode {
             problem: None,
         };
         let (derp_ev_tx, derp_ev_rx) = mpsc::channel(256);
+        let (stun_tx, stun_rx) = mpsc::channel(64);
         let node = Arc::new(Self {
             node_key: persisted.node_key()?,
             disco_key: PrivateKey::generate(),
@@ -216,7 +239,8 @@ impl TailnetNode {
                 self_user_id: 0,
                 preferred_derp: 0,
                 derp_map: DerpMap::default(),
-                our_endpoints,
+                lan: Vec::new(),
+                mapped: Vec::new(),
                 relay_candidates: Vec::new(),
                 peers: HashMap::new(),
                 by_disco: HashMap::new(),
@@ -228,12 +252,18 @@ impl TailnetNode {
             derp_ev_tx,
             map_update_notify: Notify::new(),
             netmap_ready: Notify::new(),
+            netcheck_notify: Notify::new(),
+            stun_tx,
             status_tx: watch::Sender::new(status),
             tasks: Mutex::new(Vec::new()),
             closed: watch::Sender::new(false),
         });
         let dataplane = Arc::clone(&node);
-        node.lock_tasks().push(tokio::spawn(async move { dataplane.run_dataplane_loop(derp_ev_rx).await }));
+        let netcheck = Arc::clone(&node);
+        node.lock_tasks().extend([
+            tokio::spawn(async move { dataplane.run_dataplane_loop(derp_ev_rx).await }),
+            tokio::spawn(async move { netcheck.run_netcheck_loop(stun_rx).await }),
+        ]);
         Ok(node)
     }
 
@@ -366,11 +396,4 @@ fn is_pinnace_peer(info: &PeerInfo) -> bool {
     info.hostname.ends_with("-pinnace")
         || name.ends_with("-pinnace")
         || name.split('.').next().is_some_and(|first| first.ends_with("-pinnace"))
-}
-
-fn is_private_lan_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80,
-    }
 }

@@ -30,10 +30,12 @@ final class FrontAppFeed {
   /// Where focus is sent to the phone once it settles: an app coming forward can report it in a text field, then in
   /// the window, within milliseconds.
   private var focusFollow: Task<Void, Never>?
+  /// A click that ended while `focusFollow` waits; it counts for the focus read that follows.
+  private var pendingTap: CGPoint?
   /// The text input focus is in, while it is in one.
   private var focusedText: FocusedText?
-  /// Where `focusedText` was last sent, so a notification that moved nothing sends nothing.
-  private var focusedTextLocation: FocusedText.Location?
+  /// What the operating phone was last told of the input focus, so a notification that changed nothing sends nothing.
+  private var sentState: TextInputState?
   /// Coalesces the burst of value and selection notifications one keystroke sets off.
   private var caretFollow: Task<Void, Never>?
 
@@ -189,19 +191,37 @@ final class FrontAppFeed {
     )
   }
 
-  /// Sends the operating phone the text input focus moved into once focus settles, or nil when it left one.
-  func followFocus() {
+  /// Sends the operating phone the text input focus is in once focus settles. A click that ended at `tapped` asks again
+  /// for the keyboard of the input it landed in, which the phone may have put away.
+  func followFocus(tapped: CGPoint? = nil) {
+    // An app coming forward on a click reports focus just after it; the click still counts.
+    pendingTap = tapped ?? pendingTap
     focusFollow?.cancel()
     focusFollow = Task {
       try? await Task.sleep(for: .milliseconds(150))
       guard !Task.isCancelled else { return }
-      let text = await FocusedText.current()
+      let element = await FocusedText.focusedElement()
       guard !Task.isCancelled else { return }
+      let text = element.flatMap(FocusedText.init)
+      let location = await text?.locate()
+      guard !Task.isCancelled else { return }
+      // Taken only here, with nothing awaited after it, so a superseded read leaves the click for the one replacing it.
+      let tap = pendingTap
+      pendingTap = nil
+      // Where no app shows focus at all, a click on an I-beam is taken for one in an input its app draws itself, as
+      // WeChat's.
+      let input = element == nil && tap != nil ? FocusedText.underPointer() : location
+      let clicked = tap.map { point in element == nil || input?.frame.contains(point) == true } ?? false
+      let newFocus = text != focusedText || clicked
       focusedText = text
-      focusedTextLocation = await text?.locate()
-      guard !Task.isCancelled else { return }
-      tellController(.textInputFocus(state: focusedTextLocation.flatMap(state(of:))))
+      tellInput(input.flatMap(state(of:)), newFocus: newFocus)
     }
+  }
+
+  /// A phone taking control has been told none of the input, so the input focus is sent to it.
+  func handOverTextInput() {
+    sentState = nil
+    followFocus()
   }
 
   /// Sends the operating phone where the focused input's insertion point went once it settles after a keystroke or a click.
@@ -209,12 +229,28 @@ final class FrontAppFeed {
     caretFollow?.cancel()
     caretFollow = Task {
       try? await Task.sleep(for: .milliseconds(30))
-      guard !Task.isCancelled, let location = await focusedText?.locate(), !Task.isCancelled else { return }
-      guard location != focusedTextLocation else { return }
-      focusedTextLocation = location
-      guard let state = state(of: location) else { return }
-      tellController(.textInputMoved(state: state))
+      // Typing never ends focus here, or the keyboard would drop mid-word and stay down until the next click; the input
+      // leaving the stage is for `followFocus` to tell.
+      guard !Task.isCancelled, let location = await focusedText?.locate(), !Task.isCancelled,
+        let state = state(of: location)
+      else { return }
+      tellInput(state, newFocus: false)
     }
+  }
+
+  /// Tells the operating phone the input focus is in, when that changed. `newFocus` is an input it has not been told of,
+  /// or one clicked, which asks for its keyboard again; otherwise the same input has only moved, or nothing changed.
+  private func tellInput(_ state: TextInputState?, newFocus: Bool) {
+    guard let state else {
+      guard sentState != nil else { return }
+      sentState = nil
+      tellController(.textInputFocus(state: nil))
+      return
+    }
+    let isFocus = newFocus || sentState == nil
+    guard isFocus || state != sentState else { return }
+    sentState = state
+    tellController(isFocus ? .textInputFocus(state: state) : .textInputMoved(state: state))
   }
 
   private func state(of location: FocusedText.Location) -> TextInputState? {

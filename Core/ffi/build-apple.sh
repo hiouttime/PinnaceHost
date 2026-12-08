@@ -20,9 +20,16 @@ trap 'rm -rf $generated' EXIT
 mkdir $generated/headers
 cd $core
 
-libraries=()
-for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do
+for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do
   cargo build -p pinnace-ffi --target $target $flags
+done
+
+# An xcframework takes one library per platform, so the Mac's Apple silicon and Intel libraries are one universal file.
+mkdir -p target/universal-apple-darwin/$profile
+lipo -create -output target/universal-apple-darwin/$profile/libpinnace_ffi.a \
+  target/aarch64-apple-darwin/$profile/libpinnace_ffi.a target/x86_64-apple-darwin/$profile/libpinnace_ffi.a
+libraries=(-library target/universal-apple-darwin/$profile/libpinnace_ffi.a -headers $generated/headers)
+for target in aarch64-apple-ios aarch64-apple-ios-sim; do
   libraries+=(-library target/$target/$profile/libpinnace_ffi.a -headers $generated/headers)
 done
 

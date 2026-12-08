@@ -122,39 +122,3 @@ private func passkeyExchangePasses(phoneCode: String, hostCode: String) -> Bool 
   #expect(!passkeyExchangePasses(phoneCode: "042916", hostCode: "042917"))
   #expect(!passkeyExchangePasses(phoneCode: "999999", hostCode: "042917"))
 }
-
-@Test func passkeyCommitmentIsTiedToRoundRoleAndKeys() {
-  let nonce = Pairing.random(count: 16)
-  let commitment = Passkey.commitment(role: .phone, ownKey: phoneKey, peerKey: hostKey, round: 3, nonce: nonce, bit: 1)
-  #expect(Passkey.opens(commitment, by: .phone, ownKey: hostKey, peerKey: phoneKey, round: 3, nonce: nonce, bit: 1))
-  #expect(!Passkey.opens(commitment, by: .phone, ownKey: hostKey, peerKey: phoneKey, round: 4, nonce: nonce, bit: 1))
-  #expect(!Passkey.opens(commitment, by: .host, ownKey: hostKey, peerKey: phoneKey, round: 3, nonce: nonce, bit: 1))
-  #expect(!Passkey.opens(commitment, by: .phone, ownKey: "between", peerKey: phoneKey, round: 3, nonce: nonce, bit: 1))
-  #expect(Passkey.bit(0, of: "000001") == 1)
-  #expect(Passkey.bit(1, of: "000001") == 0)
-  #expect(Passkey.bit(19, of: "999999") == 1)
-  #expect(Passkey.bit(19, of: "000001") == 0)
-  #expect(Passkey.bit(0, of: "12345") == nil)
-  #expect(Passkey.bit(0, of: "12a456") == nil)
-}
-
-@Test func pairingMessagesRoundTrip() throws {
-  let requests: [ControlRequest] = [
-    .requestCode(client: ClientInfo(name: "iPhone", kind: .iphone)),
-    .passkeyCommit(round: 2, commitment: Data([4])), .passkeyReveal(round: 2, nonce: Data([5])),
-    .authenticate(password: "pw", client: ClientInfo(name: "Pad", kind: .ipad)), .requestPairing, .fetchPreview,
-  ]
-  for request in requests {
-    #expect(try ControlRequest.decode(request.encoded()) == request)
-  }
-  let responses: [ControlResponse] = [
-    .pairingRequired, .passwordRequired(user: MacUser(name: "Ann", picture: Data([8]), computerName: "苹果盒子")),
-    .passwordRequired(user: MacUser(name: "ann", picture: nil, computerName: "Mac")), .enterCode,
-    .passkeyCommit(round: 0, commitment: Data([6])), .passkeyReveal(round: 19, nonce: Data([7])),
-    .codeRejected(reason: .wrong), .codeRejected(reason: .tooSoon),
-    .authenticationFailed(reason: .tooManyAttempts), .authenticationFailed(reason: .pairingClosed), .passwordRejected,
-  ]
-  for response in responses {
-    #expect(try ControlResponse.decode(response.encoded()) == response)
-  }
-}

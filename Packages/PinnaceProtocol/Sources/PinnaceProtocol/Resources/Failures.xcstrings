@@ -505,6 +505,90 @@
         }
       }
     },
+    "readOnly" : {
+      "comment" : "Why a thread can't take a message: a terminal or the TUI has it, or its provider is read-only here.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This conversation can only be continued on the Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个对话只能在 Mac 上继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這個對話只能在 Mac 上繼續。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話は Mac でのみ続けられます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот диалог можно продолжить только на Mac."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu konuşma yalnızca Mac'te sürdürülebilir."
+          }
+        }
+      }
+    },
+    "requestGone" : {
+      "comment" : "Why an answer wasn't sent: the request was answered on the Mac, timed out, or its turn ended.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "That request isn't waiting anymore."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个请求已经不在等待回答了。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這個請求已經不在等待回答了。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この依頼にはもう回答が必要ありません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот запрос больше не ждёт ответа."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu istek artık yanıt beklemiyor."
+          }
+        }
+      }
+    },
     "screenLocked" : {
       "comment" : "Why an action wasn't done: the Mac's screen is locked.",
       "extractionState" : "manual",

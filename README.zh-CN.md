@@ -10,7 +10,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)
-![Apple silicon](https://img.shields.io/badge/Apple%20silicon-arm64-555)
+![Apple silicon | Intel](https://img.shields.io/badge/Mac-Apple%20silicon%20%7C%20Intel-555)
 ![Swift 6.2](https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-stable-B7410E?logo=rust)
 
@@ -45,7 +45,8 @@ Pinnace 是一款重塑触控体验的远程桌面软件，精心设计的交互
    Pinnace Host 拖到「应用程序」。
 2. 打开 Pinnace Host，按设置窗口的引导完成设置（见[快速开始](#快速开始)）。
 
-需要 Apple 芯片的 Mac，macOS 15 或更高版本。目前发布的都是预览版，可能还有问题。
+需要 macOS 15 或更高版本的 Mac，Apple 芯片和 Intel 均可。Intel Mac 只推 SDR 画面，没有 HDR 和 4:4:4 全色度。
+目前发布的都是预览版，可能还有问题。
 
 ## 快速开始
 
@@ -85,18 +86,19 @@ Pinnace 是一款重塑触控体验的远程桌面软件，精心设计的交互
 
 ### 从源码构建
 
-需要 Xcode 27.2 或更高版本，以及通过 [rustup](https://rustup.rs) 安装的 Rust stable 和这些 Apple 目标（需要 iOS 目标，
-是因为同一个 `PinnaceCore` 包也给手机 app 用）：
+需要 Xcode 27.2 或更高版本，以及通过 [rustup](https://rustup.rs) 安装的 Rust stable 和这些 Apple 目标（两个 Mac 目标
+是因为 app 是通用二进制，iOS 目标是因为同一个 `PinnaceCore` 包也给手机 app 用）：
 
 ```sh
-rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
 git clone https://github.com/hiouttime/PinnaceHost.git
 cd PinnaceHost
 scripts/install.sh
 ```
 
 `install.sh` 会编译 Rust 核心和 app，放到 `/Applications/PinnaceHost.app` 并打开。再次运行会原地替换并保持签名不变，
-已经授予的权限不用重新给。`scripts/package.sh` 则在 `.build/` 里生成 Developer ID 签名并公证过的 DMG。
+已经授予的权限不用重新给。`scripts/package.sh` 则在 `.build/` 里生成 Developer ID 签名并公证过的 DMG，里面是同时支持
+Apple 芯片和 Intel 的通用 app。
 
 要在 Xcode 里开发，先运行一次 `Core/ffi/build-apple.sh`（改了 `Core/` 之后也要重新运行），因为 `PinnaceCore` 包的
 二进制和生成的 Swift 是构建产物。然后打开 `PinnaceHost.xcodeproj`。如果 `xcode-select` 指向 Command Line Tools，

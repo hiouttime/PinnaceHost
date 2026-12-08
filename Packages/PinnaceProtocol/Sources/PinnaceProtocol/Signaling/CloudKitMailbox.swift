@@ -42,7 +42,7 @@ public actor CloudKitMailbox {
     let info = CKSubscription.NotificationInfo()
     info.shouldSendContentAvailable = true
     subscription.notificationInfo = info
-    _ = try await db.modifySubscriptions(saving: [subscription], deleting: [])
+    try await db.saveSubscriptions([subscription])
     subscribed = true
   }
 
@@ -67,11 +67,11 @@ public actor CloudKitMailbox {
       return record
     }
     do {
-      _ = try await db.modifyRecords(saving: [makeRecord()], deleting: [], savePolicy: .allKeys)
+      try await db.saveRecords([makeRecord()])
     } catch let error as CKError where error.code == .zoneNotFound {
       zoneReady = false
       try await ensureZone(in: db)
-      _ = try await db.modifyRecords(saving: [makeRecord()], deleting: [], savePolicy: .allKeys)
+      try await db.saveRecords([makeRecord()])
     }
   }
 
@@ -135,7 +135,7 @@ public actor CloudKitMailbox {
 
   private func ensureZone(in db: CKDatabase) async throws {
     guard !zoneReady else { return }
-    _ = try await db.modifyRecordZones(saving: [CKRecordZone(zoneID: Self.zone)], deleting: [])
+    try await db.saveZones([CKRecordZone(zoneID: Self.zone)])
     zoneReady = true
   }
 

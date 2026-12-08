@@ -114,7 +114,49 @@ public enum WindowServer {
     query.constraints(iterator, &minimum, &maximum, &current)
     return minimum.width > 0 || minimum.height > 0 ? minimum : nil
   }
+
+  /// Of windows that aren't on screen, those a person can bring back: minimized, or on a Space no display shows now.
+  /// The rest their app ordered out itself, and nothing but the app shows again: a closed window kept for reuse, which
+  /// is on no Space, or WeChat's sign-in window, left on the current Space once signed in. Such windows keep their
+  /// app's title, and come up blank. All of `windows` without SkyLight's calls.
+  public static func restorable(_ windows: [CGWindowID]) -> Set<CGWindowID> {
+    guard let spaces = spaceQuery, let query = windowQuery,
+      let result = query.windows(CGSMainConnectionID(), windows.map { NSNumber(value: $0) } as CFArray, 0)?
+        .takeRetainedValue(),
+      let iterator = query.copyWindows(result)?.takeRetainedValue()
+    else { return Set(windows) }
+    var minimized = Set<CGWindowID>()
+    // A tag of SkyLight's, seen on minimized windows only, as on those of apps that tell Accessibility nothing.
+    while query.advance(iterator) {
+      if query.tags(iterator) & 1 << 60 != 0 { minimized.insert(query.windowID(iterator)) }
+    }
+    let showing = Set(
+      (spaces.displays(CGSMainConnectionID())?.takeRetainedValue() as? [[String: Any]] ?? [])
+        .compactMap { ($0["Current Space"] as? [String: Any])?["id64"] as? UInt64 }
+    )
+    return Set(windows.filter { id in
+      minimized.contains(id)
+        || (spaces.of(CGSMainConnectionID(), 7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue() as? [UInt64] ?? [])
+          .contains { !showing.contains($0) }
+    })
+  }
 }
+
+/// SkyLight's Spaces: which ones each display shows, and which ones a window is on.
+private struct SpaceQuery: Sendable {
+  let displays: @convention(c) (UInt32) -> Unmanaged<CFArray>?
+  let of: @convention(c) (UInt32, Int32, CFArray) -> Unmanaged<CFArray>?
+}
+
+private let spaceQuery: SpaceQuery? = {
+  let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW)
+  guard let displays = dlsym(skyLight, "SLSCopyManagedDisplaySpaces"), let of = dlsym(skyLight, "SLSCopySpacesForWindows")
+  else { return nil }
+  return SpaceQuery(
+    displays: unsafeBitCast(displays, to: (@convention(c) (UInt32) -> Unmanaged<CFArray>?).self),
+    of: unsafeBitCast(of, to: (@convention(c) (UInt32, Int32, CFArray) -> Unmanaged<CFArray>?).self)
+  )
+}()
 
 /// SkyLight's window query, through which the window server reports what it knows of other apps' windows. The getter
 /// for a window's constraints on its own, `SLSPackagesGetWindowConstraints`, answers only for the caller's windows.
@@ -125,6 +167,8 @@ private struct WindowQuery: Sendable {
   let constraints: @convention(c) (
     CFTypeRef, UnsafeMutablePointer<CGSize>, UnsafeMutablePointer<CGSize>, UnsafeMutablePointer<CGSize>
   ) -> Void
+  let windowID: @convention(c) (CFTypeRef) -> UInt32
+  let tags: @convention(c) (CFTypeRef) -> UInt64
 }
 
 private let windowQuery: WindowQuery? = {
@@ -132,7 +176,9 @@ private let windowQuery: WindowQuery? = {
   guard let windows = dlsym(skyLight, "SLSWindowQueryWindows"),
     let copyWindows = dlsym(skyLight, "SLSWindowQueryResultCopyWindows"),
     let advance = dlsym(skyLight, "SLSWindowIteratorAdvance"),
-    let constraints = dlsym(skyLight, "SLSWindowIteratorGetConstraints")
+    let constraints = dlsym(skyLight, "SLSWindowIteratorGetConstraints"),
+    let windowID = dlsym(skyLight, "SLSWindowIteratorGetWindowID"),
+    let tags = dlsym(skyLight, "SLSWindowIteratorGetTags")
   else { return nil }
   return WindowQuery(
     windows: unsafeBitCast(windows, to: (@convention(c) (UInt32, CFArray, UInt32) -> Unmanaged<CFTypeRef>?).self),
@@ -143,7 +189,9 @@ private let windowQuery: WindowQuery? = {
       to: (@convention(c) (
         CFTypeRef, UnsafeMutablePointer<CGSize>, UnsafeMutablePointer<CGSize>, UnsafeMutablePointer<CGSize>
       ) -> Void).self
-    )
+    ),
+    windowID: unsafeBitCast(windowID, to: (@convention(c) (CFTypeRef) -> UInt32).self),
+    tags: unsafeBitCast(tags, to: (@convention(c) (CFTypeRef) -> UInt64).self)
   )
 }()
 

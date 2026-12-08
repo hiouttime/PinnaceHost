@@ -76,6 +76,8 @@ public final class FocusWatcher {
       else { return }
       observer = created
       CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .defaultMode)
+      // Focus may have moved while the observer was being made, which it could not report: where it is now is read.
+      onEvent(.focus)
     }
   }
 
@@ -106,13 +108,10 @@ private func makeObserver(
   var created: AXObserver?
   guard AXObserverCreate(processIdentifier, callback, &created) == .success, let created else { return nil }
   let app = AXUIElementCreateApplication(processIdentifier)
-  // A Chromium app builds only as much of its Accessibility tree as clients have lately asked for; ChatGPT, while only
-  // the phone operated it, reported no focus moving and nothing focused. Asked as a screen reader asks, it keeps the whole
-  // tree, text inputs included, until it quits, and answers with an error even as it complies. Other apps aren't asked:
-  // the attribute can change how they animate window moves, which the host makes.
-  if NSRunningApplication(processIdentifier: processIdentifier)?.isChromium == true {
-    app.set("AXEnhancedUserInterface", kCFBooleanTrue)
-  }
+  // Chromium and Electron apps build their whole Accessibility tree only for a client that asks, text inputs included.
+  // Native apps don't implement this and ignore it, where AXEnhancedUserInterface would change how they animate the
+  // window moves the host makes.
+  app.set("AXManualAccessibility", kCFBooleanTrue)
   // A cold-launched app's first window may arrive already focused, so its creation counts too.
   [
     kAXFocusedWindowChangedNotification, kAXWindowCreatedNotification, kAXTitleChangedNotification,
@@ -122,21 +121,4 @@ private func makeObserver(
     AXObserverAddNotification(created, app, $0 as CFString, context.pointer)
   }
   return created
-}
-
-extension NSRunningApplication {
-  /// Whether the app runs on Chromium, as Chrome, Electron apps and ChatGPT do: each ships a renderer helper app, in its
-  /// Frameworks folder or in the Helpers of a framework there.
-  fileprivate var isChromium: Bool {
-    guard let frameworks = bundleURL?.appending(path: "Contents/Frameworks") else { return false }
-    let names = { (folder: URL) in
-      (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
-    }
-    let isRenderer = { (name: String) in name.hasSuffix(" (Renderer).app") }
-    let entries = names(frameworks)
-    return entries.contains(where: isRenderer)
-      || entries.filter { $0.hasSuffix(".framework") }.contains {
-        names(frameworks.appending(path: "\($0)/Helpers")).contains(where: isRenderer)
-      }
-  }
 }

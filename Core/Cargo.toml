@@ -18,7 +18,7 @@ h2 = "0.4"
 hex = "0.4.3"
 http = "1.2"
 log = "0.4.35"
-nix = { version = "0.26.4", default-features = false, features = ["resource"] }
+nix = { version = "0.26.4", default-features = false, features = ["net", "resource"] }
 rand = "0.9.5"
 # Neither quinn nor rustls logs: once the app's log sink sets the log level to trace for ICE, every quinn event and span
 # of every packet would go through the logger too.

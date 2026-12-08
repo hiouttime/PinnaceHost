@@ -8,12 +8,12 @@ use bytes::Bytes;
 use rand::RngCore;
 
 use super::control::RELAY_CAPABLE_VERSION;
-use super::peer::{InboundPath, PendingRelayBind, remember_endpoint};
+use super::peer::{InboundPath, PendingRelayBind, remember_mapping};
 use super::probe::{
     self, GENEVE_PROTO_DISCO, GENEVE_PROTO_WG, GenevePacket, ProbeMessage, RelayBindCommon, RelayEndpoint,
     source_probe_key, wrap_geneve,
 };
-use super::{MAX_OWN_ENDPOINTS, MAX_PEER_ENDPOINTS, PROBE_BACKOFF_MAX, PROBE_COOLDOWN, TailnetNode};
+use super::{MAX_PEER_ENDPOINTS, PROBE_BACKOFF_MAX, PROBE_COOLDOWN, TailnetNode};
 
 const RELAY_ALLOC_COOLDOWN: Duration = Duration::from_secs(5);
 const MAX_RELAY_CANDIDATES_PER_PROBE: usize = 2;
@@ -23,7 +23,7 @@ impl TailnetNode {
     /// neither path is up. `urgent`, as for a dial, starts over from the shortest gap between rounds.
     pub(super) fn trigger_probe(&self, peer_node_key: [u8; 32], urgent: bool) {
         let our_nk = self.node_key.public_bytes();
-        let (disco_pub, endpoints, home_derp, our_eps, active_relay, alloc_round) = {
+        let (disco_pub, endpoints, home_derp, advertised, active_relay, alloc_round) = {
             let mut st = self.lock_overlay();
             let (disco_pub, endpoints, home_derp, active_relay, should_alloc, now) = {
                 let Some(slot) = st.peers.get_mut(&peer_node_key) else { return };
@@ -45,7 +45,7 @@ impl TailnetNode {
                     && slot.last_relay_alloc.is_none_or(|t| t.elapsed() >= RELAY_ALLOC_COOLDOWN);
                 (
                     slot.info.disco_key,
-                    slot.info.endpoints.clone(),
+                    slot.ping_targets(),
                     slot.info.home_derp,
                     active_relay,
                     should_alloc,
@@ -80,7 +80,8 @@ impl TailnetNode {
             } else {
                 None
             };
-            (disco_pub, endpoints, home_derp, st.our_endpoints.clone(), active_relay, alloc_round)
+            let advertised = st.advertised().into_iter().map(|(ep, _)| ep).collect();
+            (disco_pub, endpoints, home_derp, advertised, active_relay, alloc_round)
         };
 
         if let Some(ping) = self.seal(&disco_pub, &self.ping()) {
@@ -88,7 +89,7 @@ impl TailnetNode {
                 self.send_udp_nowait(ep, ping.clone());
             }
         }
-        if let Some(call) = self.seal(&disco_pub, &ProbeMessage::Call { endpoints: our_eps }) {
+        if let Some(call) = self.seal(&disco_pub, &ProbeMessage::Call { endpoints: advertised }) {
             self.send_via_derp(home_derp, peer_node_key, call);
         }
         if let Some(relay) = active_relay {
@@ -325,17 +326,11 @@ impl TailnetNode {
             }
             ProbeMessage::Pong { src, .. } => {
                 if let Some(remote_addr) = udp_src {
-                    let mut learned_self_ep = false;
-                    {
-                        let mut st = self.lock_overlay();
-                        if let Some(slot) = st.peers.get_mut(&nk) {
-                            slot.set_direct_addr(remote_addr);
-                        }
-                        if !src.ip().is_unspecified() {
-                            learned_self_ep = remember_endpoint(&mut st.our_endpoints, src, MAX_OWN_ENDPOINTS);
-                        }
+                    let mut st = self.lock_overlay();
+                    if let Some(slot) = st.peers.get_mut(&nk) {
+                        slot.set_direct_addr(remote_addr);
                     }
-                    if learned_self_ep {
+                    if !src.ip().is_unspecified() && remember_mapping(&mut st.mapped, src) {
                         self.map_update_notify.notify_one();
                     }
                 }
@@ -344,10 +339,8 @@ impl TailnetNode {
                 let targets = {
                     let mut st = self.lock_overlay();
                     let Some(slot) = st.learn_disco(sender_disco, nk) else { return };
-                    for ep in endpoints.into_iter().rev() {
-                        remember_endpoint(&mut slot.info.endpoints, ep, MAX_PEER_ENDPOINTS);
-                    }
-                    slot.info.endpoints.clone()
+                    slot.call_endpoints = endpoints.into_iter().take(MAX_PEER_ENDPOINTS).collect();
+                    slot.ping_targets()
                 };
                 if let Some(ping) = self.seal(&sender_disco, &self.ping()) {
                     for ep in targets {

@@ -56,7 +56,7 @@ It ships in English, Simplified Chinese, Traditional Chinese, Japanese, Russian 
   takes a `String`. Placeholders are named, `%1$(name)@`, which makes the symbol a function `.Panel.key(name:)`.
 - A package's symbols are internal to it. What another target shows goes out as a `public var message:
   LocalizedStringResource`, as `Failure.message` does.
-- The host never words a message for the phone. It sends a case (`Failure`, `SurfaceActivity`), and each app words it
+- The host never words a message for the phone. It sends a case (`Failure`, `ThreadState`), and each app words it
   in its own language. The Mac's own text (app, window and menu names, an agent's words, a system error's detail) is
   passed through as it is.
 - Logs stay in English.

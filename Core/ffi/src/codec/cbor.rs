@@ -107,6 +107,36 @@ pub mod optional_bytes {
     }
 }
 
+/// A list of byte string fields: `#[serde(with = "cbor::byte_lists")]`. Each item is a byte string, not an array of
+/// numbers.
+pub mod byte_lists {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    struct Item<'a>(&'a [u8]);
+
+    impl Serialize for Item<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            super::bytes::serialize(self.0, serializer)
+        }
+    }
+
+    struct Owned(Vec<u8>);
+
+    impl<'de> Deserialize<'de> for Owned {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            super::bytes::deserialize(deserializer).map(Owned)
+        }
+    }
+
+    pub fn serialize<S: Serializer>(lists: &[Vec<u8>], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(lists.iter().map(|bytes| Item(bytes)))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Vec<u8>>, D::Error> {
+        Ok(Vec::<Owned>::deserialize(deserializer)?.into_iter().map(|Owned(bytes)| bytes).collect())
+    }
+}
+
 struct ByteVisitor;
 
 impl<'de> Visitor<'de> for ByteVisitor {

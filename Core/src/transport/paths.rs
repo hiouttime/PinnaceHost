@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::fmt::{self, Debug, Formatter};
 use std::io::{self, IoSliceMut};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::pin::{Pin, pin};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -166,7 +166,8 @@ impl Paths {
         if let Some(id) = self.again(&key) {
             return Ok(id);
         }
-        let way = Arc::new(Udp { remote, kind, socket: RwLock::new(Arc::new(bind(remote).await?)) });
+        let socket = bind(remote).await.inspect_err(|error| log::warn!("no socket toward {label}: {error}"))?;
+        let way = Arc::new(Udp { remote, kind, socket: RwLock::new(Arc::new(socket)) });
         Ok(self.add(key, label, way, saved))
     }
 
@@ -199,7 +200,7 @@ impl Paths {
     /// The way added under `key`, if it is still there, confirmed anew unless the host is known to answer over it.
     pub(crate) fn again(&self, key: &str) -> Option<u16> {
         let id = self.0.mux.lock().legs.iter().find(|leg| leg.key == key)?.id;
-        self.0.recheck(|leg| leg.id == id && !leg.answers());
+        self.0.recheck("added again", |leg| leg.id == id && !leg.answers());
         Some(id)
     }
 
@@ -247,13 +248,13 @@ impl Paths {
     /// the client may have left a way behind with the network it was on, and one the host didn't answer over may be in
     /// reach now.
     pub fn refresh(&self) {
-        self.0.recheck(|leg| !leg.answers());
+        self.0.recheck("refreshed", |leg| !leg.answers());
     }
 
     /// Confirms every way anew, as when the client's network changed: where it is now, none is known to be in reach.
     /// The connections stay on the way they go by until one is confirmed.
     pub fn renew(&self) {
-        self.0.recheck(|_| true);
+        self.0.recheck("the network changed", |_| true);
     }
 
     /// The best kind among the confirmed ways.
@@ -278,23 +279,20 @@ impl Paths {
         self.0.mux.lock().legs.iter().any(|leg| leg.refused)
     }
 
-    /// A connection to the host over the best confirmed way, waiting for the first to be confirmed. The saved addresses
-    /// are tried over TCP as well, which carries the connection if QUIC's handshake hasn't finished `QUIC_HEAD_START`
-    /// in: a network that drops UDP. A connection over TCP stays on TCP.
+    /// A connection to the host over the best confirmed way, waiting for the first to be confirmed. Once QUIC's handshake
+    /// hasn't finished `QUIC_HEAD_START` in, the saved addresses are tried over TCP as well, whichever finishes first
+    /// carrying the connection: a network that drops UDP. Not before, or every connection would cost the host a TLS
+    /// handshake it throws away. A connection over TCP stays on TCP.
     pub async fn connect(&self) -> Result<Connection, Error> {
-        let mut quic = pin!(self.quic_handshake());
-        let mut tcp = pin!(self.tcp_handshake());
-        let mut head_start = pin!(tokio::time::sleep(QUIC_HEAD_START));
-        let mut head_started = false;
-        let mut over_tcp = None;
-        let handshake = loop {
-            tokio::select! {
-                biased;
-                handshake = &mut quic => break handshake?,
-                handshake = &mut tcp, if over_tcp.is_none() => over_tcp = Some(handshake),
-                () = &mut head_start, if !head_started => head_started = true,
-            }
-            if head_started && let Some(handshake) = over_tcp.take() {
+        let tcp = async {
+            tokio::time::sleep(QUIC_HEAD_START).await;
+            self.tcp_handshake().await
+        };
+        let handshake = tokio::select! {
+            biased;
+            handshake = self.quic_handshake() => handshake?,
+            handshake = tcp => {
+                log::info!("connecting over TCP: QUIC's handshake took longer than {QUIC_HEAD_START:?}");
                 return handshake.finish().await;
             }
         };
@@ -310,14 +308,16 @@ impl Paths {
         let mux = &self.0.mux;
         let mut changed = mux.changed.subscribe();
         loop {
-            let home = {
+            // The first handshake is asked whether it is open, and dropped when not, with the lock let go: both take its
+            // connection's lock, which quinn holds while it sends, and sending takes this one.
+            let (first, home) = {
                 let mut st = mux.lock();
-                // The handshake that confirmed the first way is the first connection's, while the host still holds it.
-                if let Some(first) = st.first.take().filter(quic::Handshake::is_open) {
-                    return Ok(first);
-                }
-                st.home.filter(|_| st.legs.iter().any(|leg| leg.confirmed))
+                (st.first.take(), st.home.filter(|_| st.legs.iter().any(|leg| leg.confirmed)))
             };
+            // The handshake that confirmed the first way is the first connection's, while the host still holds it.
+            if let Some(first) = first.filter(quic::Handshake::is_open) {
+                return Ok(first);
+            }
             let Some(home) = home else {
                 let _ = changed.changed().await;
                 continue;
@@ -346,8 +346,8 @@ impl Paths {
 }
 
 impl Shared {
-    /// Takes each way `which` picks for unconfirmed and confirms it anew.
-    fn recheck(self: &Arc<Self>, which: impl Fn(&Leg) -> bool) {
+    /// Takes each way `which` picks for unconfirmed and confirms it anew, `why` saying what for in the log.
+    fn recheck(self: &Arc<Self>, why: &str, which: impl Fn(&Leg) -> bool) {
         let picked: Vec<u16> = {
             let mut st = self.mux.lock();
             let legs = st.legs.iter_mut().filter(|leg| !leg.probing && which(leg));
@@ -357,6 +357,9 @@ impl Shared {
             })
             .collect()
         };
+        if !picked.is_empty() {
+            log::info!("confirming {} ways anew: {why}", picked.len());
+        }
         picked.into_iter().for_each(|id| self.probe(id));
     }
 
@@ -373,6 +376,7 @@ impl Shared {
         };
         self.mux.changed.send_modify(|count| *count += 1);
         let shared = Arc::clone(self);
+        let began = Instant::now();
         tokio::spawn(async move {
             let handshake = quic::handshake(shared.endpoint.clone(), address, shared.config.clone());
             let mut outcome = tokio::time::timeout(PROBE_TIMEOUT, handshake).await.ok();
@@ -393,9 +397,18 @@ impl Shared {
                 let found = st.legs.iter_mut().find(|leg| leg.id == id).map(|leg| {
                     (leg.probing, leg.confirmed, leg.refused) = (false, confirmed, refused);
                     (leg.last_sent, leg.unanswered_since) = (now, now);
-                    (leg.way.kind(), leg.saved)
+                    (leg.way.kind(), leg.saved, leg.label.clone())
                 });
-                if let Some((kind, _)) = found
+                if let Some((kind, _, label)) = &found {
+                    let took = began.elapsed().as_millis();
+                    match &outcome {
+                        Some(Ok(_)) if confirmed => log::info!("the way by {label}, {kind:?}, answers: {took} ms"),
+                        Some(Ok(_)) => log::info!("the way by {label}, {kind:?}, leads to another host: {took} ms"),
+                        Some(Err(error)) => log::info!("the way by {label}, {kind:?}, failed in {took} ms: {error}"),
+                        None => log::info!("the way by {label}, {kind:?}, didn't answer in {took} ms"),
+                    }
+                }
+                if let Some((kind, _, _)) = found
                     && confirmed
                     && st.home.is_none()
                 {
@@ -403,7 +416,7 @@ impl Shared {
                     (st.home, st.current, st.kind) = (Some(address), Some(id), kind);
                     st.first = outcome.take().and_then(Result::ok);
                 }
-                found.is_some_and(|(_, saved)| !confirmed && !saved)
+                found.is_some_and(|(_, saved, _)| !confirmed && !saved)
             };
             if failed {
                 shared.mux.remove(id);
@@ -562,7 +575,13 @@ struct Mux {
 
 impl Mux {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        let asked = Instant::now();
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // Every datagram takes the lock, so a holder that keeps it stalls every connection over the paths.
+        if asked.elapsed() >= Duration::from_millis(50) {
+            log::warn!("waited {} ms for the paths' lock", asked.elapsed().as_millis());
+        }
+        st
     }
 
     /// A datagram that came by way `id`, as quinn is to see it. A way being confirmed gets its handshake's datagrams
@@ -586,6 +605,9 @@ impl Mux {
             let at = st.legs.iter().position(|leg| leg.id == id);
             at.map(|at| st.legs.remove(at))
         };
+        if let Some(leg) = &removed {
+            log::info!("took out the way by {}, {:?}", leg.label, leg.way.kind());
+        }
         // Outside the lock: a way may close sockets and agents as it goes.
         drop(removed);
         self.changed.send_modify(|count| *count += 1);
