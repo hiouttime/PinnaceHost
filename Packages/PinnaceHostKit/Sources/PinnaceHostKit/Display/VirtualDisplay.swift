@@ -47,6 +47,12 @@ public final class VirtualDisplay {
   private var canvasSide = 0
   /// Scale factor applied to `viewport` while making room for a window larger than `viewport`.
   public private(set) var pointScale = 1.0
+  /// The mode WindowServer was last asked for, kept so an outside reconfiguration can be answered.
+  private var modeTarget: (width: Int, height: Int)?
+  /// Set while a reconfiguration of this display is being handled, so its own notifications don't start it again.
+  private var isRefitting = false
+  /// Called when the display was reconfigured under us and the stage had to shrink to what it really shows.
+  public var onGeometryChanged: (@MainActor (DisplaySize, DisplaySize) -> Void)?
 
   public init?(_ viewport: DisplaySize, highDynamicRange: Bool) async {
     let savedPhysical = Self.physicalModes()
@@ -63,23 +69,53 @@ public final class VirtualDisplay {
     descriptor.bluePrimary = CGPoint(x: 0.150, y: 0.060)
     descriptor.whitePoint = CGPoint(x: 0.3127, y: 0.3290)
     descriptor.terminationHandler = { _, _ in }
+    let initial = Self.clampedArea(
+      width: viewport.width, height: viewport.height, chrome: Self.dockStrip, pixelsPerPoint: 2
+    )
+    let initialSide = max(Self.minHiDPISide, initial.width, initial.height)
+    let probeWidth = max(1, initialSide - 1)
+    let probeHeight = initialSide + Self.dockStrip
     // ColorSync registers a device permanently per serial and re-reads its whole registry after display changes, so at
-    // most 4 serials are ever shared across active, spare, and departing displays.
-    guard let display = (1...4).firstNonNil({ (serial: UInt32) -> CGVirtualDisplay? in
+    // most 4 serials are ever shared across active, spare, and departing displays. WindowServer also remembers a
+    // display set per identity, and applies its mode on every new display of that identity: another remote-desktop
+    // app that reconfigured the set (UU Remote does) leaves a mode behind that beats the one applied here. The public
+    // configuration API refuses to change a virtual display's mode, so take the first serial whose mode lands as
+    // asked: a serial an app left a configuration on is recognizable at once by its bounds.
+    var chosen: CGVirtualDisplay?
+    var fallback: CGVirtualDisplay?
+    for serial in UInt32(1)...4 {
       descriptor.serialNum = serial
-      return CGVirtualDisplay(descriptor: descriptor)
-    }) else { return nil }
-    log.notice("Display \(display.displayID) made with serial \(descriptor.serialNum)")
+      guard let candidate = CGVirtualDisplay(descriptor: descriptor) else { continue }
+      let settings = CGVirtualDisplaySettings()
+      settings.hiDPI = 1
+      settings.modes = [
+        CGVirtualDisplayMode(
+          width: UInt(probeWidth), height: UInt(probeHeight), refreshRate: 60,
+          transferFunction: highDynamicRange ? Self.perceptualQuantizer : 0
+        )
+      ]
+      candidate.apply(settings)
+      fallback = candidate
+      if await Self.landed(candidate.displayID, width: probeWidth, height: probeHeight) {
+        log.notice("Display \(candidate.displayID) made with serial \(serial)")
+        chosen = candidate
+        fallback = nil
+        break
+      }
+      let got = Self.describe(CGDisplayBounds(candidate.displayID))
+      log.notice(
+        "Display \(candidate.displayID) (serial \(serial)) took \(got), a mode WindowServer saved for it, not \(probeWidth)x\(probeHeight); trying the next serial"
+      )
+    }
+    // Every serial carrying a saved configuration still beats no display at all: the stage shrinks to what the display
+    // really shows in `updateArea`, so the phone sees the whole desktop at its true shape.
+    guard let display = chosen ?? fallback else { return nil }
+    if chosen == nil { log.error("Every serial took a saved mode; keeping the last and fitting the stage to it") }
     self.display = display
     self.viewport = viewport
     self.areaSize = DisplaySize(width: max(2, viewport.width), height: max(2, viewport.height))
     self.highDynamicRange = highDynamicRange
 
-    // A new `CGVirtualDisplay` starts on its 1x mode on first apply and switches to `@2x` on a subsequent mode change.
-    let initial = clampedArea(width: viewport.width, height: viewport.height, chrome: Self.dockStrip)
-    let initialSide = max(Self.minHiDPISide, initial.width, initial.height)
-    let probeWidth = max(1, initialSide - 1)
-    await applyMode(width: probeWidth, height: initialSide + Self.dockStrip)
     menuBarHeight = measureMenuBar()
     if let mode = CGDisplayCopyDisplayMode(id), mode.width == probeWidth, mode.pixelWidth == mode.width {
       log.notice("Display \(self.id) has no HiDPI mode; using 1x mode")
@@ -92,6 +128,10 @@ public final class VirtualDisplay {
       canvasSide = 0
       await updateArea(scale: 1, restoringPhysical: savedPhysical)
     }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(screenParametersDidChange),
+      name: NSApplication.didChangeScreenParametersNotification, object: nil
+    )
   }
 
   /// How many displays ColorSync keeps registered that aren't connected.
@@ -148,26 +188,45 @@ public final class VirtualDisplay {
     return areaSize != previous
   }
 
-  private func clampedArea(width: Int, height: Int, chrome: Int) -> DisplaySize {
+  static func clampedArea(width: Int, height: Int, chrome: Int, pixelsPerPoint: Int) -> DisplaySize {
     let maxSide = Double(max(2, Self.maxPixels / pixelsPerPoint - chrome))
     let rawW = Double(max(width, 2))
     let rawH = Double(max(height, 2))
     let scale = min(1, maxSide / max(rawW, rawH))
-    let align = { [pixelsPerPoint] (value: Double) -> Int in
+    let align = { (value: Double) -> Int in
       let rounded = max(2, Int(value.rounded()))
       return pixelsPerPoint == 1 ? ((rounded + 1) & ~1) : rounded
     }
     return DisplaySize(width: align(rawW * scale), height: align(rawH * scale))
   }
 
+  /// `size` scaled down uniformly, never up, to fit inside `bounds`; its aspect stays as asked.
+  nonisolated static func fit(_ size: DisplaySize, within bounds: DisplaySize) -> DisplaySize {
+    let width = Double(max(2, size.width))
+    let height = Double(max(2, size.height))
+    let scale = min(1, Double(max(2, bounds.width)) / width, Double(max(2, bounds.height)) / height)
+    return DisplaySize(
+      width: max(2, Int((width * scale).rounded(.down))),
+      height: max(2, Int((height * scale).rounded(.down)))
+    )
+  }
+
+  /// The part of the display in points windows and the pointer may use: its bounds less the menu bar and dock strip.
+  private var usableBounds: DisplaySize {
+    let bounds = CGDisplayBounds(id).size
+    return DisplaySize(
+      width: max(2, Int(bounds.width.rounded(.down))),
+      height: max(2, Int((bounds.height - CGFloat(menuBarHeight) - CGFloat(Self.dockStrip)).rounded(.down)))
+    )
+  }
+
   private func updateArea(scale: Double, restoringPhysical saved: [CGDirectDisplayID: CGDisplayMode]? = nil) async {
     let chrome = menuBarHeight + Self.dockStrip
-    let next = clampedArea(
+    let next = Self.clampedArea(
       width: Int((Double(max(viewport.width, 2)) * scale).rounded(.up)),
       height: Int((Double(max(viewport.height, 2)) * scale).rounded(.up)),
-      chrome: chrome
+      chrome: chrome, pixelsPerPoint: pixelsPerPoint
     )
-    areaSize = next
     let maxSide = max(2, Self.maxPixels / pixelsPerPoint - chrome)
     let neededSide = min(maxSide, max(Self.minHiDPISide, next.width, next.height))
     if neededSide > canvasSide {
@@ -178,10 +237,26 @@ public final class VirtualDisplay {
     } else if let saved {
       Self.restorePhysicalModes(saved)
     }
+    // WindowServer's saved configuration can leave the display smaller than the mode just asked for. Report and
+    // capture no more than it really shows: the phone would otherwise stretch part of the picture, with its touches
+    // landing somewhere else on it.
+    let usable = usableBounds
+    if next.width > usable.width || next.height > usable.height {
+      let fitted = Self.fit(next, within: usable)
+      let displayID = id
+      log.error(
+        "Display \(displayID) shows \(usable.width)x\(usable.height) pt, not \(next.width)x\(next.height); stage is \(fitted.width)x\(fitted.height)"
+      )
+      areaSize = fitted
+      if pointScale == 1 { viewport = fitted }
+    } else {
+      areaSize = next
+    }
     keepPointerInsideArea()
   }
 
   private func applyMode(width: Int, height: Int) async {
+    modeTarget = (width, height)
     guard !isSettled(width: width, height: height, allowFallback1x: false) else { return }
     let settings = CGVirtualDisplaySettings()
     settings.hiDPI = pixelsPerPoint == 2 ? 1 : 0
@@ -194,6 +269,65 @@ public final class VirtualDisplay {
     display.apply(settings)
     for _ in 0..<80 where !isSettled(width: width, height: height, allowFallback1x: true) {
       try? await Task.sleep(for: .milliseconds(25))
+    }
+    guard !isSettled(width: width, height: height, allowFallback1x: true) else { return }
+    let displayID = id
+    let got = Self.describe(CGDisplayBounds(displayID))
+    log.error(
+      "Display \(displayID) is \(got) after asking for \(width)x\(height) pt; WindowServer's saved configuration won"
+    )
+  }
+
+  /// Whether a new display really settled at `width`x`height` points, or WindowServer took a saved mode instead.
+  /// A match has to hold for a moment: WindowServer can apply the saved configuration just after the requested mode.
+  private nonisolated static func landed(
+    _ displayID: CGDirectDisplayID, width: Int, height: Int, timeout: Duration = .seconds(2)
+  ) async -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: timeout)
+    var matchedAt: ContinuousClock.Instant?
+    while clock.now < deadline {
+      let bounds = CGDisplayBounds(displayID)
+      let matches = Int(bounds.width.rounded()) == width && Int(bounds.height.rounded()) == height
+      if matches {
+        if let first = matchedAt, clock.now - first > .milliseconds(400) { return true }
+        if matchedAt == nil { matchedAt = clock.now }
+      } else if matchedAt != nil {
+        return false
+      }
+      try? await Task.sleep(for: .milliseconds(25))
+    }
+    return matchedAt != nil
+  }
+
+  private nonisolated static func describe(_ bounds: CGRect) -> String {
+    "\(Int(bounds.width.rounded()))x\(Int(bounds.height.rounded())) pt"
+  }
+
+  /// Another app reconfigured this display, or the Mac's displays changed. Put the mode back when WindowServer lets
+  /// us, and otherwise keep the stage the size the display really is.
+  @objc private func screenParametersDidChange(_ notification: Notification) {
+    Task { await refitAfterExternalChange() }
+  }
+
+  private func refitAfterExternalChange() async {
+    guard let target = modeTarget, !isRefitting else { return }
+    guard !isSettled(width: target.width, height: target.height, allowFallback1x: true) else { return }
+    isRefitting = true
+    defer { isRefitting = false }
+    let displayID = id
+    let got = Self.describe(CGDisplayBounds(displayID))
+    log.notice(
+      "Display \(displayID) was reconfigured to \(got); asking for \(target.width)x\(target.height) pt back"
+    )
+    await applyMode(width: target.width, height: target.height)
+    guard !isSettled(width: target.width, height: target.height, allowFallback1x: true) else { return }
+    let previousViewport = viewport
+    let previousArea = areaSize
+    pointScale = 1
+    await updateArea(scale: 1)
+    if viewport != previousViewport || areaSize != previousArea {
+      onGeometryChanged?(viewport, areaSize)
     }
   }
 

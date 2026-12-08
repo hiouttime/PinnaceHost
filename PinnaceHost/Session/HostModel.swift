@@ -215,6 +215,11 @@ final class HostModel {
       await making.value
     }
     guard let stage else { throw HostFailure.virtualDisplay }
+    // If something else reconfigures the display and the stage has to shrink to what it really shows, the phone
+    // hears the new size and aspect; a picture matching only part of it would stretch and misplace touches.
+    stage.onGeometryChanged = { [weak self] display, areaSize in
+      self?.relayServer?.displayResized(to: display, areaSize: areaSize)
+    }
     // The session ended while the stage was made, and `endSession` found nothing to end: left in, the stage would keep
     // the privacy screen up for good, if no other session shows it.
     guard startingSessions.contains(id) else {
