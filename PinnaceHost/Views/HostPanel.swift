@@ -525,7 +525,7 @@ struct HostPanel: View {
               "",
               isOn: Binding(
                 get: { permissions.launchesAtLogin },
-                set: permissions.setLaunchesAtLogin
+                set: { permissions.setLaunchesAtLogin($0) }
               )
             )
             .labelsHidden()

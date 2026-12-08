@@ -230,9 +230,35 @@ public final class VirtualDisplay {
       )
     ]
     display.apply(settings)
-    for _ in 0..<80 where !isSettled(width: width, height: height, allowFallback1x: true) {
+    for attempt in 0..<80 {
+      if isSettled(width: width, height: height, allowFallback1x: true) { break }
+      if attempt == 8 { _ = activateRegisteredMode(width: width, height: height) }
       try? await Task.sleep(for: .milliseconds(25))
     }
+  }
+
+  /// Switches to the mode `apply` registered when WindowServer on Intel Macs leaves the virtual display at `1x1`.
+  private func activateRegisteredMode(width: Int, height: Int) -> Bool {
+    let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+    guard let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] else { return false }
+    let targetPixelWidth = width * pixelsPerPoint
+    let targetPixelHeight = height * pixelsPerPoint
+    let candidate = modes.first {
+      $0.width == width && $0.height == height
+        && $0.pixelWidth == targetPixelWidth && $0.pixelHeight == targetPixelHeight
+    } ?? modes.first { $0.width == width && $0.height == height }
+    guard let candidate, CGDisplayCopyDisplayMode(id)?.ioDisplayModeID != candidate.ioDisplayModeID else {
+      return false
+    }
+    var config: CGDisplayConfigRef?
+    guard CGBeginDisplayConfiguration(&config) == .success, let config else { return false }
+    guard CGConfigureDisplayWithDisplayMode(config, id, candidate, nil) == .success else {
+      CGCancelDisplayConfiguration(config)
+      return false
+    }
+    let result = CGCompleteDisplayConfiguration(config, .forSession)
+    log.notice("Activated virtual display mode \(candidate.width)x\(candidate.height)pt (\(candidate.pixelWidth)x\(candidate.pixelHeight)px): \(result.rawValue)")
+    return result == .success
   }
 
   /// Pulls a pointer located anywhere on this display into `area` so shrinking `area` never leaves the pointer outside

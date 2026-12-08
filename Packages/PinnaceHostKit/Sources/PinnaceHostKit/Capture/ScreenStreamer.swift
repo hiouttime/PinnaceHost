@@ -62,13 +62,21 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// The encoder and the size and pixel format of the frames it was made for. Replacing or clearing it first emits the
   /// frames still in the old one, so each reports back and `encoding` drains. Invalidating with frames in flight may
   /// leave some unreported, and each one left counted holds every later frame.
-  private var encoder: (session: VTCompressionSession, format: (width: Int, height: Int, pixelFormat: OSType))? {
+  private var encoder: (
+    session: VTCompressionSession,
+    format: (width: Int, height: Int, pixelFormat: OSType),
+    flushesPerFrame: Bool
+  )? {
     didSet {
       guard let old = oldValue?.session else { return }
       VTCompressionSessionCompleteFrames(old, untilPresentationTimeStamp: .invalid)
       VTCompressionSessionInvalidate(old)
     }
   }
+  #if arch(x86_64)
+  /// Set when the default Intel encoder rejects a frame (`kVTPropertyNotSupportedErr`) so the next frame retries `hevc.gva`.
+  private var useIntelGPUEncoder = false
+  #endif
   private var audio: AudioEncoder?
   /// The Mac's sound, tapped for as long as the stream runs, which also keeps the Mac's own output muted.
   private var systemAudio: SystemAudioTap?
@@ -418,8 +426,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     let keyframe = needsKeyframe
     needsKeyframe = false
     encoding += 1
+    let pts = CMClockGetTime(CMClockGetHostTimeClock())
     VTCompressionSessionEncodeFrame(
-      encoder, imageBuffer: frame, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+      encoder.session, imageBuffer: frame, presentationTimeStamp: pts,
       duration: .invalid, frameProperties: keyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil,
       infoFlagsOut: nil
     ) { [weak self] status, _, sample in
@@ -435,6 +444,15 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
           return
         }
         guard status == noErr, var packet else {
+          #if arch(x86_64)
+          if status == kVTPropertyNotSupportedErr, !useIntelGPUEncoder {
+            log.notice("Default HEVC encoder failed with \(status); switching to Intel GPU encoder")
+            useIntelGPUEncoder = true
+            self.encoder = nil
+            needsKeyframe = true
+            return
+          }
+          #endif
           log.error("Encoding failed: \(status)")
           needsKeyframe = true
           return
@@ -449,17 +467,20 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
         send(.video, encoded)
       }
     }
+    if encoder.flushesPerFrame {
+      VTCompressionSessionCompleteFrames(encoder.session, untilPresentationTimeStamp: pts)
+    }
   }
 
   /// The encoder for frames like `frame`, made anew when their size or format changes. Its first frame is a keyframe,
   /// which carries the new parameter sets.
-  private func encoder(for frame: CVPixelBuffer) -> VTCompressionSession? {
+  private func encoder(for frame: CVPixelBuffer) -> (session: VTCompressionSession, flushesPerFrame: Bool)? {
     let format = (
       width: CVPixelBufferGetWidth(frame),
       height: CVPixelBufferGetHeight(frame),
       pixelFormat: CVPixelBufferGetPixelFormatType(frame)
     )
-    if let encoder, encoder.format == format { return encoder.session }
+    if let encoder, encoder.format == format { return (encoder.session, encoder.flushesPerFrame) }
     guard let session = makeSession(width: format.width, height: format.height) else {
       log.error("No HEVC encoder for \(format.width)x\(format.height)")
       // Without an encoder every frame would be dropped in silence, so the phone is told and the stream stops.
@@ -488,24 +509,42 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // this saved 12 to 17% of the bits, and nothing on a picture changing all over, which needs all it gets anyway.
     if fitsContent { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MinAllowedFrameQP, value: 22 as CFNumber) }
     VTCompressionSessionPrepareToEncodeFrames(session)
+    var encoderIDRef: Unmanaged<CFTypeRef>?
+    VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_EncoderID, allocator: nil, valueOut: &encoderIDRef)
+    let encoderID = encoderIDRef?.takeRetainedValue() as? String
+    #if arch(x86_64)
+    let flushesPerFrame = encoderID == "com.apple.videotoolbox.videoencoder.hevc.gva"
+    #else
+    let flushesPerFrame = false
+    #endif
+    let chroma = fullChroma ? "4:4:4" : "4:2:0"
+    let range = highDynamicRange ? "HDR" : "SDR"
+    let encoderName = encoderID ?? "unknown"
+    let fit = fitsContent ? ", fitting content" : ""
     log.info(
-      "Encoder \(format.width)x\(format.height) \(fullChroma ? "4:4:4" : "4:2:0") \(self.highDynamicRange ? "HDR" : "SDR") at \(self.quality.bitrate) bps\(self.fitsContent ? ", fitting content" : "")"
+      "Encoder \(format.width)x\(format.height) \(chroma, privacy: .public) \(range, privacy: .public) at \(self.quality.bitrate) bps (\(encoderName, privacy: .public))\(fit, privacy: .public)"
     )
-    encoder = (session, format)
-    return session
+    encoder = (session, format, flushesPerFrame)
+    return (session, flushesPerFrame)
   }
 
-  /// A session for frames `width` by `height`. Apple silicon takes low-latency rate control. Intel's HEVC refuses it, so
-  /// an Intel Mac runs without it, and asks first for the Intel GPU's encoder: the T2's `hevc.ave` is flaky, its encodes
-  /// failing with `kVTPropertyNotSupportedErr` (crbug 580153607). A Mac with no Intel GPU (the iMac Pro, the Mac Pro)
-  /// has no such encoder, and takes the default one.
+  /// A session for frames `width` by `height`. Apple silicon takes low-latency rate control. Intel's HEVC refuses it,
+  /// so an Intel Mac runs without it and takes the default encoder first: on T2 Macs (`hevc.ave`) it emits each frame
+  /// immediately at ~15–20 ms, whereas `hevc.gva` ignores `MaxFrameDelayCount = 0` (`-12900`) and buffers two frames
+  /// before emitting frame 0, deadlocking against `encoding >= 2`. If the default fails or rejects a frame with
+  /// `kVTPropertyNotSupportedErr` (crbug 580153607), or on non-T2 Macs where `hevc.gva` is picked, each frame is flushed
+  /// with `VTCompressionSessionCompleteFrames`.
   private func makeSession(width: Int, height: Int) -> VTCompressionSession? {
     #if arch(x86_64)
     let intelGPU: [CFString: Any] = [
       kVTVideoEncoderSpecification_EncoderID: "com.apple.videotoolbox.videoencoder.hevc.gva" as CFString,
     ]
-    return createSession(width: width, height: height, specification: intelGPU)
-      ?? createSession(width: width, height: height, specification: [:])
+    if useIntelGPUEncoder {
+      return createSession(width: width, height: height, specification: intelGPU)
+        ?? createSession(width: width, height: height, specification: [:])
+    }
+    return createSession(width: width, height: height, specification: [:])
+      ?? createSession(width: width, height: height, specification: intelGPU)
     #else
     return createSession(width: width, height: height, specification: [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true])
     #endif
