@@ -1,9 +1,11 @@
-//! Section 11: the pair ICE finds, as one more way between a client and a host. webrtc-ice gathers candidates and
-//! checks pairs; the selected pair joins the client's `Paths` and the host's `Port`, so the QUIC connections that run
-//! between them take it when it is the best way there is, and leave it for a better one.
+//! Section 11: the pair ICE finds, as one more way between a client and a host. Physical interfaces are gathered here
+//! and scoped to their own links, STUN maps the NAT straight over the physical uplink even when a local `utun` proxy
+//! claims the default route or answers DNS with Fake-IPs, and webrtc-ice checks the pairs; the selected pair joins the
+//! client's `Paths` and the host's `Port`, so the QUIC connections that run between them take it when it is the best
+//! way there is, and leave it for a better one.
 
 use std::collections::HashSet;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +21,7 @@ use tokio::time::Instant;
 use webrtc_ice::agent::Agent;
 use webrtc_ice::agent::agent_config::AgentConfig;
 use webrtc_ice::candidate::candidate_base::{CandidateBaseConfig, unmarshal_candidate};
+use webrtc_ice::candidate::candidate_host::CandidateHostConfig;
 use webrtc_ice::candidate::candidate_peer_reflexive::CandidatePeerReflexiveConfig;
 use webrtc_ice::candidate::candidate_server_reflexive::CandidateServerReflexiveConfig;
 use webrtc_ice::candidate::{Candidate, CandidateType};
@@ -43,6 +46,17 @@ const STUN_RESENDS: [Duration; 3] = [Duration::ZERO, Duration::from_millis(250),
 /// Two answers classify the NAT at once; with one answer, wait at most `STUN_SETTLE` for a second.
 const STUN_SETTLE: Duration = Duration::from_millis(400);
 const STUN_DEADLINE: Duration = Duration::from_millis(1200);
+/// Public resolvers queried over the physical link when the system resolver hands back a Fake-IP (`198.18.0.0/15`).
+const DIRECT_DNS: [SocketAddr; 2] = [
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(223, 5, 5, 5), 53)),
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 53)),
+];
+const DNS_TIMEOUT: Duration = Duration::from_millis(800);
+/// Tunnels, overlays (Tailscale has its own way), VM bridges, and Apple peer-to-peer links (`awdl`, `llw`, `anpi`):
+/// none carries general LAN or WAN hole-punch traffic, and a `utun` proxy's userspace NAT isolates inbound punches.
+pub(crate) const VIRTUAL_INTERFACES: &[&str] = &[
+    "utun", "tun", "tap", "tailscale", "wg", "ipsec", "ppp", "gif", "stf", "bridge", "vmenet", "awdl", "llw", "anpi",
+];
 /// The sockets sprayed toward a peer's server-reflexive candidate: one file descriptor each. Against M = 96 mapped
 /// ports among N = 64512, a round of K = 448 random probes hits with 1 - e^(-MK/N), about 49%; four rounds about
 /// 93%, and all seven rounds over 99%.
@@ -81,27 +95,28 @@ pub enum Mapping {
 /// One side's agent for one attempt: gather candidates, exchange them and the credentials, then `join` or answer.
 pub struct IceAgent {
     agent: Closing,
-    gathered: mpsc::UnboundedReceiver<Option<String>>,
+    /// The server-reflexive candidate and physical-interface host candidates, ready before `candidates()` is called.
+    initial: Vec<String>,
+    /// Relay candidates arriving from TURN allocations, only when `has_local_relay`.
+    gathered: Option<mpsc::UnboundedReceiver<Option<String>>>,
     mapping: Mapping,
-    /// This side's server-reflexive candidate, on the socket its mapping was found with.
-    reflexive: Option<String>,
+    /// Physical IPv4 interface index to bind unbound sockets to when a `utun` tunnel claims the default route.
+    bypass: Option<u32>,
     has_local_relay: bool,
     /// Set once both ends have relay candidates (`add_pair` pairs relay only with relay).
     can_relay: AtomicBool,
 }
 
 impl IceAgent {
-    /// Starts gathering host and relay candidates, then maps the NAT with the STUN servers: the socket that asked them
-    /// becomes this side's server-reflexive candidate. Loopback addresses are candidates only for tests.
+    /// Gathers physical-interface host candidates, starts TURN allocations if any, and maps the NAT with the STUN
+    /// servers: the socket that asked them becomes this side's server-reflexive candidate. Loopback addresses are
+    /// candidates only for tests.
     pub async fn gather(servers: &[IceServer], include_loopback: bool) -> Result<Self, Error> {
         let (stun, turn): (Vec<&IceServer>, Vec<&IceServer>) = servers.iter().partition(|server| server.url.starts_with("stun:"));
         let urls = turn.into_iter().map(server_url).collect::<Result<Vec<_>, _>>()?;
         let has_local_relay = !urls.is_empty();
-        let candidate_types = if has_local_relay {
-            vec![CandidateType::Host, CandidateType::Relay]
-        } else {
-            vec![CandidateType::Host]
-        };
+        // Host candidates are bound and scoped to physical links below; webrtc-ice gathers TURN allocations alone.
+        let candidate_types = if has_local_relay { vec![CandidateType::Relay] } else { vec![CandidateType::Host] };
         let agent = Closing::new(
             Agent::new(AgentConfig {
                 urls,
@@ -116,37 +131,48 @@ impl IceAgent {
             })
             .await?,
         );
-        let (sender, gathered) = mpsc::unbounded_channel();
-        agent.agent.on_candidate(Box::new(move |candidate| {
-            // Only host and relay lines go out: the server-reflexive candidates are made here, from their own socket.
-            if candidate.as_ref().is_none_or(|candidate| matches!(candidate.candidate_type(), CandidateType::Host | CandidateType::Relay)) {
-                let _ = sender.send(candidate.map(|candidate| format!("candidate:{}", candidate.marshal())));
-            }
-            Box::pin(std::future::ready(()))
-        }));
-        agent.agent.gather_candidates()?;
-        let (mapping, reflexive) = map_nat(&agent.agent, &stun).await?;
+        let gathered = if has_local_relay {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            agent.agent.on_candidate(Box::new(move |candidate| {
+                if candidate.as_ref().is_none_or(|candidate| candidate.candidate_type() == CandidateType::Relay) {
+                    let _ = sender.send(candidate.map(|candidate| format!("candidate:{}", candidate.marshal())));
+                }
+                Box::pin(std::future::ready(()))
+            }));
+            agent.agent.gather_candidates()?;
+            Some(receiver)
+        } else {
+            None
+        };
+        let interfaces = active_interfaces(include_loopback);
+        let tunnel = bypass_interface(&interfaces, include_loopback);
+        let hosts = gather_hosts(&agent.agent, &interfaces).await?;
+        let (mapping, reflexive, bypass) = map_nat(&agent.agent, &stun, include_loopback, tunnel).await?;
+        let mut initial: Vec<String> = reflexive.into_iter().collect();
+        initial.extend(hosts);
         Ok(IceAgent {
             agent,
+            initial,
             gathered,
             mapping,
-            reflexive,
+            bypass,
             has_local_relay,
             can_relay: AtomicBool::new(false),
         })
     }
 
-    /// The candidates gathered, each once, until gathering finishes or `GATHER_TIMEOUT` passes. Lines are in the SDP
-    /// form of section 11, `candidate:` included.
+    /// The candidates gathered, each once, waiting up to `GATHER_TIMEOUT` only when TURN allocations are in flight.
+    /// Lines are in the SDP form of section 11, `candidate:` included.
     pub async fn candidates(&mut self) -> Vec<String> {
-        let mut found: Vec<String> = self.reflexive.iter().cloned().collect();
-        let _ = tokio::time::timeout(GATHER_TIMEOUT, async {
-            while let Some(Some(candidate)) = self.gathered.recv().await {
-                found.push(candidate);
-            }
-        })
-        .await;
-        found
+        if let Some(mut gathered) = self.gathered.take() {
+            let _ = tokio::time::timeout(GATHER_TIMEOUT, async {
+                while let Some(Some(candidate)) = gathered.recv().await {
+                    self.initial.push(candidate);
+                }
+            })
+            .await;
+        }
+        self.initial.clone()
     }
 
     pub fn mapping(&self) -> Mapping {
@@ -264,6 +290,9 @@ impl IceAgent {
         raise_open_files();
         for _ in 0..SPRAY_SOCKETS {
             let socket = UdpSocket::bind("0.0.0.0:0").await?;
+            if let Some(index) = self.bypass {
+                let _ = bind_interface(&socket, index, false);
+            }
             let port = socket.local_addr()?.port();
             let candidate: Arc<dyn Candidate + Send + Sync> = Arc::new(
                 CandidatePeerReflexiveConfig {
@@ -311,15 +340,158 @@ fn server_url(server: &IceServer) -> Result<Url, webrtc_ice::Error> {
     Ok(url)
 }
 
+fn is_physical_interface(name: &str) -> bool {
+    !name.starts_with("lo") && !VIRTUAL_INTERFACES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+/// Unicast addresses a peer or STUN server can live at: leaves out link-local, loopback, broadcast, multicast, and
+/// `198.18.0.0/15` (RFC 2544 benchmarking space, repurposed by TUN proxies such as Mihomo for Fake-IP).
+fn is_usable_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_unspecified()
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && !v4.is_broadcast()
+                && !v4.is_multicast()
+                && !is_fake_ip(v4)
+        }
+        IpAddr::V6(v6) => !v6.is_unspecified() && !v6.is_loopback() && !v6.is_multicast() && !v6.is_unicast_link_local(),
+    }
+}
+
+fn is_fake_ip(v4: Ipv4Addr) -> bool {
+    matches!(v4.octets(), [198, 18 | 19, ..])
+}
+
+pub(crate) fn sockaddr_ip(address: &nix::sys::socket::SockaddrStorage) -> Option<IpAddr> {
+    address
+        .as_sockaddr_in()
+        .map(|v4| IpAddr::V4(Ipv4Addr::from(v4.ip())))
+        .or_else(|| address.as_sockaddr_in6().map(|v6| IpAddr::V6(v6.ip())))
+}
+
+/// Every up physical interface with a usable unicast IP (plus loopback when `include_loopback`), each IP once.
+fn active_interfaces(include_loopback: bool) -> Vec<(String, IpAddr)> {
+    use nix::net::if_::InterfaceFlags;
+    let Ok(addrs) = nix::ifaddrs::getifaddrs() else { return Vec::new() };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for ifaddr in addrs {
+        if !ifaddr.flags.contains(InterfaceFlags::IFF_UP) {
+            continue;
+        }
+        let Some(ip) = ifaddr.address.as_ref().and_then(sockaddr_ip) else { continue };
+        let keep = if ifaddr.flags.contains(InterfaceFlags::IFF_LOOPBACK) || ip.is_loopback() {
+            include_loopback && ip.is_loopback()
+        } else {
+            is_physical_interface(&ifaddr.interface_name) && is_usable_ip(ip)
+        };
+        if keep && seen.insert(ip) {
+            out.push((ifaddr.interface_name, ip));
+        }
+    }
+    out
+}
+
+/// Checks where the kernel routes an unbound IPv4 socket (without sending a packet). When that local address belongs
+/// to a physical interface, or there is no IPv4 route at all, normal OS routing is left alone; when a `utun` tunnel
+/// hijacked the default route while a physical IPv4 link is up, returns that physical link's index (`en*` preferred)
+/// so STUN and punch sockets bypass it.
+fn bypass_interface(interfaces: &[(String, IpAddr)], include_loopback: bool) -> Option<u32> {
+    if include_loopback {
+        return None;
+    }
+    let routed = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|probe| {
+            probe.connect(DIRECT_DNS[0])?;
+            probe.local_addr()
+        })
+        .ok()?
+        .ip();
+    if interfaces.iter().any(|(_, candidate)| *candidate == routed) {
+        return None;
+    }
+    let (name, _) = interfaces
+        .iter()
+        .filter(|(_, ip)| ip.is_ipv4())
+        .min_by_key(|(name, _)| (!name.starts_with("en"), name.as_str()))?;
+    let index = nix::net::if_::if_nametoindex(name.as_str()).ok()?;
+    log::info!("default route runs through a tunnel; binding STUN and punch sockets to {name} (#{index})");
+    Some(index)
+}
+
+/// Scopes `socket` to one link with `IP_BOUND_IF` / `IPV6_BOUND_IF`, so outbound checks ignore system-wide `0.0.0.0/1`
+/// or `::/1` utun routes.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn bind_interface(socket: &impl std::os::fd::AsFd, index: u32, ipv6: bool) -> std::io::Result<()> {
+    let socket = socket2::SockRef::from(socket);
+    let index = std::num::NonZeroU32::new(index);
+    if ipv6 { socket.bind_device_by_index_v6(index) } else { socket.bind_device_by_index_v4(index) }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn bind_interface(_: &impl std::os::fd::AsFd, _: u32, _: bool) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Binds one UDP socket per `(interface, ip)` and scopes non-loopback sockets to their own interface, so checks from a
+/// physical host candidate leave on that physical wire even when a tunnel claims `0.0.0.0/1`.
+async fn gather_hosts(agent: &Agent, interfaces: &[(String, IpAddr)]) -> Result<Vec<String>, Error> {
+    let mut hosts = Vec::with_capacity(interfaces.len());
+    for (name, ip) in interfaces {
+        let Ok(socket) = UdpSocket::bind(SocketAddr::new(*ip, 0)).await else { continue };
+        if !ip.is_loopback()
+            && let Ok(index) = nix::net::if_::if_nametoindex(name.as_str())
+        {
+            let _ = bind_interface(&socket, index, ip.is_ipv6());
+        }
+        let port = socket.local_addr()?.port();
+        let candidate: Arc<dyn Candidate + Send + Sync> = Arc::new(
+            CandidateHostConfig {
+                base_config: CandidateBaseConfig {
+                    candidate_id: String::new(),
+                    network: "udp".to_owned(),
+                    address: ip.to_string(),
+                    port,
+                    component: COMPONENT,
+                    priority: 0,
+                    foundation: String::new(),
+                    conn: Some(Arc::new(socket)),
+                    initialized_ch: None,
+                },
+                ..Default::default()
+            }
+            .new_candidate_host()?,
+        );
+        agent.add_local_candidate(&candidate).await?;
+        hosts.push(format!("candidate:{}", candidate.marshal()));
+    }
+    Ok(hosts)
+}
+
 /// Maps the NAT with `servers`, and makes the socket that asked them this side's server-reflexive candidate on the first
-/// answer's mapping. Nil when none answered: then there is no candidate, and nothing to punch with.
-async fn map_nat(agent: &Agent, servers: &[&IceServer]) -> Result<(Mapping, Option<String>), Error> {
-    let addresses = stun_addresses(servers).await;
-    let (socket, mapped) = map_ports(&addresses).await?;
+/// answer's mapping. Nil when none answered: then there is no candidate, and nothing to punch with. Asks over the
+/// physical link `tunnel` names first; when nothing answers there (a full-tunnel VPN may be the only way out), asks
+/// along the default route instead. Also returns the link the mapping was found on, for the punch sockets.
+async fn map_nat(
+    agent: &Agent,
+    servers: &[&IceServer],
+    include_loopback: bool,
+    tunnel: Option<u32>,
+) -> Result<(Mapping, Option<String>, Option<u32>), Error> {
+    let addresses = stun_addresses(servers, include_loopback, tunnel).await;
+    let bound = map_ports(&addresses, tunnel).await?;
+    let (bypass, (socket, mapped)) = if tunnel.is_some() && bound.1.is_empty() && !addresses.is_empty() {
+        log::info!("no STUN server answered over the physical link; asking through the tunnel");
+        (None, map_ports(&addresses, None).await?)
+    } else {
+        (tunnel, bound)
+    };
     let mapping = classify(&mapped);
     log::info!("NAT {mapping:?}: {mapped:?} from {} of {} STUN servers", mapped.len(), addresses.len());
     let Some((socket, first)) = socket.zip(mapped.first().copied()) else {
-        return Ok((mapping, None));
+        return Ok((mapping, None, bypass));
     };
     let local = socket.local_addr()?;
     let conn: Arc<dyn Conn + Send + Sync> = Arc::new(socket);
@@ -342,43 +514,170 @@ async fn map_nat(agent: &Agent, servers: &[&IceServer]) -> Result<(Mapping, Opti
         .new_candidate_server_reflexive()?,
     );
     agent.add_local_candidate(&candidate).await?;
-    Ok((mapping, Some(format!("candidate:{}", candidate.marshal()))))
+    Ok((mapping, Some(format!("candidate:{}", candidate.marshal())), bypass))
 }
 
-/// The distinct IPv4 `SocketAddr` of each STUN server, resolved concurrently; duplicates and unresolved hosts are left
-/// out so two entries pointing at the same endpoint cannot masquerade as two independent NAT mappings.
-async fn stun_addresses(servers: &[&IceServer]) -> Vec<SocketAddr> {
+/// Distinct `SocketAddr`s of one address family (IPv4 preferred, IPv6 on IPv6-only links) across `servers`, resolved
+/// concurrently; duplicates and Fake-IP answers are dropped. A name the system resolved to Fake-IPs only is asked of
+/// `DIRECT_DNS` over the physical link; any other name the system couldn't resolve is left unresolved.
+async fn stun_addresses(servers: &[&IceServer], include_loopback: bool, bypass: Option<u32>) -> Vec<SocketAddr> {
+    let allowed = move |ip: IpAddr| (include_loopback && ip.is_loopback()) || is_usable_ip(ip);
     let mut lookups = JoinSet::new();
     for (index, server) in servers.iter().enumerate() {
         let Ok(url) = Url::parse_url(&server.url) else { continue };
         lookups.spawn(async move {
-            tokio::net::lookup_host((url.host.as_str(), url.port))
-                .await
-                .ok()?
-                .find(SocketAddr::is_ipv4)
-                .map(|addr| (index, addr))
+            if let Ok(ip) = url.host.parse::<IpAddr>() {
+                if !allowed(ip) {
+                    return (index, None, None);
+                }
+                let addr = SocketAddr::new(ip, url.port);
+                return if ip.is_ipv4() { (index, Some(addr), None) } else { (index, None, Some(addr)) };
+            }
+            let mut v4 = None;
+            let mut v6 = None;
+            let mut fake = false;
+            if let Ok(addrs) = tokio::net::lookup_host((url.host.as_str(), url.port)).await {
+                for addr in addrs {
+                    fake |= matches!(addr.ip(), IpAddr::V4(v4) if is_fake_ip(v4));
+                    match addr {
+                        SocketAddr::V4(_) if v4.is_none() && allowed(addr.ip()) => v4 = Some(addr),
+                        SocketAddr::V6(_) if v6.is_none() && allowed(addr.ip()) => v6 = Some(addr),
+                        _ => {}
+                    }
+                }
+            }
+            if v4.is_none() && fake {
+                v4 = resolve_a_direct(&url.host, bypass).await.map(|ip| SocketAddr::new(IpAddr::V4(ip), url.port));
+            }
+            (index, v4, v6)
         });
     }
     let mut resolved = Vec::new();
-    while let Some(Ok(Some(item))) = lookups.join_next().await {
+    while let Some(Ok(item)) = lookups.join_next().await {
         resolved.push(item);
     }
-    resolved.sort_unstable_by_key(|(index, _)| *index);
-    let mut seen = HashSet::new();
-    resolved
-        .into_iter()
-        .map(|(_, addr)| addr)
-        .filter(|addr| seen.insert(*addr))
-        .collect()
+    resolved.sort_unstable_by_key(|(index, _, _)| *index);
+    let dedup = |family: Vec<SocketAddr>| {
+        let mut seen = HashSet::new();
+        family.into_iter().filter(|addr| seen.insert(*addr)).collect::<Vec<_>>()
+    };
+    let v4 = dedup(resolved.iter().filter_map(|(_, v4, _)| *v4).collect());
+    if !v4.is_empty() {
+        return v4;
+    }
+    dedup(resolved.into_iter().filter_map(|(_, _, v6)| v6).collect())
+}
+
+/// Queries `DIRECT_DNS` straight over the physical link when `mDNSResponder` is poisoned by a local Fake-IP resolver.
+async fn resolve_a_direct(host: &str, bypass: Option<u32>) -> Option<Ipv4Addr> {
+    let id: u16 = rand::random();
+    let query = build_dns_a_query(host, id)?;
+    let socket = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    if let Some(index) = bypass {
+        bind_interface(&socket, index, false).ok()?;
+    }
+    let mut sent = false;
+    for resolver in DIRECT_DNS {
+        sent |= socket.send_to(&query, resolver).await.is_ok();
+    }
+    if !sent {
+        return None;
+    }
+    let mut buffer = [0u8; 512];
+    tokio::time::timeout(DNS_TIMEOUT, async {
+        loop {
+            let (len, from) = socket.recv_from(&mut buffer).await.ok()?;
+            if DIRECT_DNS.contains(&from)
+                && let Some(ip) = parse_dns_a_response(&buffer[..len], id)
+            {
+                return Some(ip);
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn build_dns_a_query(host: &str, id: u16) -> Option<Vec<u8>> {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.is_empty() {
+        return None;
+    }
+    let [hi, lo] = id.to_be_bytes();
+    let mut packet = vec![hi, lo, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 || !label.is_ascii() {
+            return None;
+        }
+        packet.push(label.len() as u8);
+        packet.extend_from_slice(label.as_bytes());
+    }
+    packet.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
+    (packet.len() <= 512).then_some(packet)
+}
+
+fn skip_dns_name(packet: &[u8], mut offset: usize) -> Option<usize> {
+    loop {
+        let &len = packet.get(offset)?;
+        match len & 0xC0 {
+            0x00 if len == 0 => return Some(offset + 1),
+            0x00 => offset = offset.checked_add(1 + usize::from(len))?,
+            0xC0 => return (offset + 2 <= packet.len()).then_some(offset + 2),
+            _ => return None,
+        }
+    }
+}
+
+fn parse_dns_a_response(packet: &[u8], expected_id: u16) -> Option<Ipv4Addr> {
+    if packet.len() < 12
+        || u16::from_be_bytes([packet[0], packet[1]]) != expected_id
+        || packet[2] & 0x80 == 0
+        || packet[3] & 0x0F != 0
+    {
+        return None;
+    }
+    let questions = u16::from_be_bytes([packet[4], packet[5]]);
+    let answers = u16::from_be_bytes([packet[6], packet[7]]);
+    let mut offset = 12;
+    for _ in 0..questions {
+        offset = skip_dns_name(packet, offset)?.checked_add(4)?;
+    }
+    for _ in 0..answers {
+        offset = skip_dns_name(packet, offset)?;
+        let header = packet.get(offset..offset + 10)?;
+        let rr_type = u16::from_be_bytes([header[0], header[1]]);
+        let rr_class = u16::from_be_bytes([header[2], header[3]]);
+        let rdlen = usize::from(u16::from_be_bytes([header[8], header[9]]));
+        offset += 10;
+        let rdata = packet.get(offset..offset + rdlen)?;
+        offset += rdlen;
+        if rr_type == 1
+            && rr_class == 1
+            && let Ok(octets) = <[u8; 4]>::try_from(rdata)
+        {
+            let ip = Ipv4Addr::from(octets);
+            if is_usable_ip(IpAddr::V4(ip)) {
+                return Some(ip);
+            }
+        }
+    }
+    None
 }
 
 /// One socket sends a binding request to each address and reads the mapping each answer saw, in the order of the
 /// addresses. Stops as soon as two servers have answered, enough to classify the NAT.
-async fn map_ports(addresses: &[SocketAddr]) -> Result<(Option<UdpSocket>, Vec<SocketAddr>), Error> {
-    if addresses.is_empty() {
+async fn map_ports(addresses: &[SocketAddr], bypass: Option<u32>) -> Result<(Option<UdpSocket>, Vec<SocketAddr>), Error> {
+    let Some(first) = addresses.first() else {
         return Ok((None, Vec::new()));
+    };
+    let ipv6 = first.is_ipv6();
+    let socket = UdpSocket::bind(if ipv6 { "[::]:0" } else { "0.0.0.0:0" }).await?;
+    if !ipv6
+        && let Some(index) = bypass
+    {
+        let _ = bind_interface(&socket, index, false);
     }
-    let socket = UdpSocket::bind("0.0.0.0:0").await?;
     let requests =
         addresses.iter().map(|_| binding_request()).collect::<Result<Vec<_>, _>>().map_err(webrtc_ice::Error::from)?;
     let mut mapped: Vec<Option<SocketAddr>> = vec![None; addresses.len()];
@@ -407,6 +706,9 @@ async fn map_ports(addresses: &[SocketAddr]) -> Result<(Option<UdpSocket>, Vec<S
         };
         let Ok((length, _)) = received else { break };
         let Some((id, address)) = binding_response(&buffer[..length]) else { continue };
+        if address.is_ipv6() != ipv6 {
+            continue;
+        }
         let Some(index) = requests.iter().position(|(request, _)| *request == id) else { continue };
         mapped[index] = Some(address);
         first_answer.get_or_insert_with(Instant::now);
@@ -626,6 +928,43 @@ mod tests {
         round.sort_unstable();
         round.dedup();
         assert_eq!(round.len(), PROBE_ROUND - 1);
+    }
+
+    #[test]
+    fn filters_virtual_interfaces_and_unusable_addresses() {
+        for physical in ["en0", "en1", "pdp_ip0", "eth0", "wlan0"] {
+            assert!(is_physical_interface(physical), "{physical} should be kept");
+        }
+        for virtual_if in ["lo0", "utun4", "tun0", "tailscale0", "wg0", "awdl0", "llw0", "bridge0", "vmenet0", "anpi0"] {
+            assert!(!is_physical_interface(virtual_if), "{virtual_if} should be filtered");
+        }
+        for usable in ["192.168.1.5", "10.0.0.8", "100.64.1.2", "1.1.1.1", "240e:928:1400::1", "fd00::1"] {
+            assert!(is_usable_ip(usable.parse().unwrap()), "{usable} should be usable");
+        }
+        for rejected in ["0.0.0.0", "127.0.0.1", "169.254.10.20", "198.18.0.1", "198.19.255.254", "::", "::1", "fe80::1"] {
+            assert!(!is_usable_ip(rejected.parse().unwrap()), "{rejected} should be rejected");
+        }
+    }
+
+    #[test]
+    fn encodes_and_parses_direct_dns_a_answers() {
+        let query = build_dns_a_query("stun.hitv.com.", 0x4242).unwrap();
+        assert!(build_dns_a_query("", 1).is_none());
+
+        // Response carrying a Fake-IP A record, a CNAME with pointer compression, and then a real public A record.
+        let mut reply = query.clone();
+        reply[2] = 0x81;
+        reply[3] = 0x80;
+        reply[6..8].copy_from_slice(&3u16.to_be_bytes());
+        // Answer 1: Fake-IP 198.18.0.12 (must be skipped).
+        reply.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 198, 18, 0, 12]);
+        // Answer 2: CNAME -> alias (type 5, compressed target).
+        reply.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x05, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x02, 0xC0, 0x0C]);
+        // Answer 3: Real A record 36.155.132.3.
+        reply.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 36, 155, 132, 3]);
+
+        assert_eq!(parse_dns_a_response(&reply, 0x9999), None);
+        assert_eq!(parse_dns_a_response(&reply, 0x4242), Some(Ipv4Addr::new(36, 155, 132, 3)));
     }
 
     #[test]

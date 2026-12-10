@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import PinnaceCore
 import Security
 
 /// Checks GitHub Releases for a newer DMG, verifies its signature against this app's own designated requirement, and
@@ -44,13 +45,39 @@ final class HostUpdater {
   }
 
   nonisolated private static let releasesURL = URL(string: "https://github.com/hiouttime/PinnaceHost/releases")!
+  nonisolated private static let autoUpdateDefaultsKey = "automaticallyUpdates"
+  private static let checkInterval = Duration.seconds(3600)
+  private static let quietBeforeAutoInstall = Duration.seconds(30)
 
   let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
   private(set) var phase = Phase.idle
+  var automaticallyUpdates = UserDefaults.standard.object(forKey: HostUpdater.autoUpdateDefaultsKey) as? Bool ?? true {
+    didSet {
+      UserDefaults.standard.set(automaticallyUpdates, forKey: Self.autoUpdateDefaultsKey)
+      if automaticallyUpdates { scheduleIdleInstallIfNeeded() } else { idleInstallTask?.cancel() }
+    }
+  }
 
-  init() {
+  /// Whether restarting would cut off a phone other than the one with the key given (any phone, for nil).
+  @ObservationIgnored var isBusy: @MainActor (String?) async -> Bool = { _ in false }
+  @ObservationIgnored private var loopTask: Task<Void, Never>?
+  @ObservationIgnored private var idleInstallTask: Task<Void, Never>?
+
+  var availableVersion: String? {
+    if case .available(let release) = phase { return release.version }
+    return nil
+  }
+
+  /// Starts periodic background release checks and idle auto-installation.
+  func start() {
+    guard loopTask == nil else { return }
     #if !DEBUG
-    Task { await check(manual: false) }
+    loopTask = Task { [weak self] in
+      while !Task.isCancelled {
+        await self?.check(manual: false)
+        try? await Task.sleep(for: Self.checkInterval)
+      }
+    }
     #endif
   }
 
@@ -62,9 +89,12 @@ final class HostUpdater {
     if case .updating = phase { return }
     if manual { phase = .checking }
     do {
-      if let latest = try await Self.fetchLatest(),
-         latest.version.compare(currentVersion, options: .numeric) == .orderedDescending {
+      let latest = try await Self.fetchLatest()
+      // An install that began while the feed loaded owns the phase.
+      if case .updating = phase { return }
+      if let latest, isNewer(latest.version) {
         phase = .available(latest)
+        scheduleIdleInstallIfNeeded()
       } else if manual {
         phase = .upToDate
         try? await Task.sleep(for: .seconds(3))
@@ -73,23 +103,99 @@ final class HostUpdater {
         phase = .idle
       }
     } catch {
-      if manual { phase = .failed(.unreachable) }
+      if manual, phase == .checking { phase = .failed(.unreachable) }
     }
   }
 
   func install(_ release: Release) {
     guard case .available = phase else { return }
+    idleInstallTask?.cancel()
     phase = .updating(release.version)
-    let appURL = Bundle.main.bundleURL
-    Task {
-      do {
-        try await Self.replaceApp(at: appURL, from: release.dmgURL)
-        HostPermissions.reopenAfterQuit()
-        NSApp.terminate(nil)
-      } catch let failure as UpdateError {
-        phase = .failed(failure)
-      } catch {
-        phase = .failed(.other(detail: error.localizedDescription))
+    Task { await replaceAndRelaunch(release) }
+  }
+
+  /// Checks for, verifies, and installs the newest release for the approved client with key `requester` over the
+  /// bootstrap update stream, reporting each `UpdateStage` back before relaunching. While another phone is using the
+  /// Mac it reports `busy` instead.
+  func installFromClient(requester: String, report: @Sendable (UpdateStage) async -> Void) async {
+    if case .updating = phase { return await follow(report: report) }
+    guard await !isBusy(requester) else { return await report(.busy) }
+    await report(.checking)
+    let target: Release?
+    do {
+      target = try await Self.fetchLatest()
+    } catch {
+      if case .available(let cached) = phase {
+        target = cached
+      } else {
+        phase = .failed(.unreachable)
+        await report(.failed)
+        return
+      }
+    }
+    // Another phone's request, or the idle install, may have begun installing while the feed loaded.
+    if case .updating = phase { return await follow(report: report) }
+    guard let release = target, isNewer(release.version) else {
+      phase = .idle
+      await report(.upToDate)
+      return
+    }
+    phase = .updating(release.version)
+    await report(.installing)
+    await replaceAndRelaunch(release) {
+      await report(.restarting)
+      try? await Task.sleep(for: .milliseconds(150))
+    }
+    if case .failed = phase { await report(.failed) }
+  }
+
+  /// Swaps `release` in and relaunches, running `beforeQuit` in between. When that fails, the phase says why.
+  private func replaceAndRelaunch(_ release: Release, beforeQuit: () async -> Void = {}) async {
+    do {
+      try await Self.replaceApp(at: Bundle.main.bundleURL, from: release.dmgURL)
+      await beforeQuit()
+      HostPermissions.reopenAfterQuit()
+      HostAppDelegate.quit()
+    } catch {
+      phase = .failed(error as? UpdateError ?? .other(detail: error.localizedDescription))
+    }
+  }
+
+  /// Follows an install already under way. One that succeeds quits the app, which ends the stream, so it only reaches
+  /// the end here when the install failed.
+  private func follow(report: @Sendable (UpdateStage) async -> Void) async {
+    await report(.installing)
+    while case .updating = phase {
+      try? await Task.sleep(for: .milliseconds(250))
+    }
+    await report(.failed)
+  }
+
+  private func isNewer(_ candidate: String) -> Bool {
+    candidate.compare(currentVersion, options: .numeric) == .orderedDescending
+  }
+
+  /// Waits until the host has been continuously idle for `quietBeforeAutoInstall` before installing automatically, so
+  /// active sessions, pairing codes, and 60-second dropped-connection holds are never interrupted.
+  private func scheduleIdleInstallIfNeeded() {
+    guard automaticallyUpdates, case .available = phase else { return }
+    idleInstallTask?.cancel()
+    idleInstallTask = Task { [weak self] in
+      var idleSince: ContinuousClock.Instant?
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(5))
+        guard let self, self.automaticallyUpdates, case .available(let current) = self.phase else { return }
+        if await self.isBusy(nil) {
+          idleSince = nil
+          continue
+        }
+        let now = ContinuousClock.now
+        let began = idleSince ?? now
+        idleSince = began
+        if now - began >= Self.quietBeforeAutoInstall {
+          self.install(current)
+          return
+        }
       }
     }
   }

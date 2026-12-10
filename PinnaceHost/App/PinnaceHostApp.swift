@@ -28,7 +28,7 @@ enum Main {
     // From the run loop: called straight from a dispatch block, `terminate` never finishes, as the Task
     // `applicationShouldTerminate` replies from never runs.
     quit.setEventHandler {
-      NSApp.perform(#selector(NSApplication.terminate), with: nil, afterDelay: 0, inModes: [.common])
+      HostAppDelegate.quit()
     }
     quit.resume()
     withExtendedLifetime(quit) { PinnaceHostApp.main() }

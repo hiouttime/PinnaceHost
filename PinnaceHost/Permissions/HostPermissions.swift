@@ -98,10 +98,11 @@ final class HostPermissions {
   /// Quits and opens the app again, for a permission macOS gives only to a new process.
   func relaunch() {
     Self.reopenAfterQuit()
-    NSApp.terminate(nil)
+    HostAppDelegate.quit()
   }
 
-  /// Opens the app again once this process finishes quitting.
+  /// Opens the app again once this process finishes quitting, however long that takes: a second instance meanwhile
+  /// couldn't take the relay port.
   static func reopenAfterQuit() {
     let process = Process()
     process.executableURL = URL(filePath: "/bin/sh")

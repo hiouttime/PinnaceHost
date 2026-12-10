@@ -85,10 +85,22 @@ final class HostModel {
   @ObservationIgnored private(set) var remote: RemoteAccess?
   /// Optional; installed from the setup window.
   @ObservationIgnored let camera = CameraExtension()
+  @ObservationIgnored private let updater: HostUpdater
 
-  init() {
+  /// Whether restarting now would cut someone off: a phone other than the one with `key` (any phone, for nil) has a
+  /// session, a held one or a watched thread, or a session is starting or ending, or the pairing window is open.
+  func isBusy(except key: String?) async -> Bool {
+    if !startingSessions.isEmpty || teardown != nil || trust?.isPairingOpen == true { return true }
+    if viewers.values.contains(where: { $0.key != key }) || held.map({ $0.key != key }) == true { return true }
+    let watching = await agents.watchingSessions
+    return watching.contains { relayServer?.admittedKeys[$0] != key }
+  }
+
+  init(updater: HostUpdater = HostUpdater()) {
+    self.updater = updater
     trust = DeviceIdentity.load(tag: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".identity")
       .map(DeviceTrust.init(identity:))
+    updater.isBusy = { [weak self] key in await self?.isBusy(except: key) ?? false }
     focusWatcher = FocusWatcher { [weak self] in self?.handleFocus($0) }
     windows = StageWindows(
       stage: { [weak self] in self?.stage },
@@ -166,10 +178,12 @@ final class HostModel {
     // unlocked and its pointer on a display gone: the sessions end as if their phones had left, starting ones too, and a
     // hold ends with the stage.
     HostAppDelegate.beforeQuit = { [weak self] in
-      guard let self else { return }
-      for id in startingSessions.union(viewers.keys) { await endSession(id: id, deliberate: true) }
-      endHold(because: "quit")
-      await teardown?.value
+      guard let self, !startingSessions.isEmpty || hasSessions || teardown != nil else { return nil }
+      return Task {
+        for id in self.startingSessions.union(self.viewers.keys) { await self.endSession(id: id, deliberate: true) }
+        self.endHold(because: "quit")
+        await self.teardown?.value
+      }
     }
   }
 
@@ -655,10 +669,12 @@ final class HostModel {
         let installed = await self?.agents.installedProviders() ?? []
         return HostInfo(
           computerName: LocalMac.name, platform: .macos,
-          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera, .agents],
+          version: self?.updater.currentVersion ?? "0",
+          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera],
+          agentProviders: installed,
           controller: operating?.key == key ? nil : operating?.name,
           locked: ScreenLock.isLocked ? await LocalMac.user() : nil,
-          agentProviders: installed.isEmpty ? nil : installed
+          update: self?.updater.availableVersion
         )
       },
       onBeginSession: { [weak self] id, options, role, key in
@@ -669,6 +685,7 @@ final class HostModel {
       onEndSession: { [weak self] id, deliberate in await self?.endSession(id: id, deliberate: deliberate) },
       onInput: { [weak self] id, input in self?.handleInput(input, from: id) },
       onControl: { [weak self] id, request, reply in await self?.handleControl(request, from: id, reply: reply) },
+      onUpdate: { [weak self] key, report in await self?.updater.installFromClient(requester: key, report: report) },
       onStateChange: { [weak self] port, failure in
         self?.relayPort = port
         self?.relayFailure = failure

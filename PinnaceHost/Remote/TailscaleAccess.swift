@@ -32,7 +32,7 @@ final class TailscaleAccess {
       case .Tailnet(let problem): .problem(problem)
       case .Protocol(let detail), .Dead(let detail), .Network(let detail), .Identity(let detail): .other(detail: detail)
       case .Closed: .other(detail: "closed")
-      case nil: .other(detail: error.localizedDescription)
+      case .VersionMismatch, nil: .other(detail: error.localizedDescription)
       }
     }
 

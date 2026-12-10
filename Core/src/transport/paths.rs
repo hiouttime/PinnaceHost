@@ -22,8 +22,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use super::{
-    Connection, Error, HANDSHAKE_TIMEOUT, Inbound, InboundQueue, PORT, PathKind, PathUpdater, QUIC_HEAD_START, Writable,
-    endpoint_config, quic, stream,
+    Connection, Error, HANDSHAKE_TIMEOUT, Inbound, InboundQueue, PORT, PathKind, PathUpdater, QUIC_HEAD_START,
+    UpdateStream, Writable, endpoint_config, quic, stream,
 };
 
 /// A confirmed way the client went on sending over for this long without a datagram back is taken for broken: the
@@ -302,6 +302,21 @@ impl Paths {
         connection.set_path_kind(st.kind);
         st.watchers.push(connection.path_updater());
         Ok(connection)
+    }
+
+    /// Opens a `version = 0` bootstrap update stream over the best confirmed way (or TCP fallback).
+    pub async fn update(&self) -> Result<UpdateStream, Error> {
+        let tcp = async {
+            tokio::time::sleep(QUIC_HEAD_START).await;
+            self.tcp_handshake().await
+        };
+        let mut stream = tokio::select! {
+            biased;
+            handshake = self.quic_handshake() => handshake?.finish_update().await?,
+            handshake = tcp => handshake.finish_update().await?,
+        };
+        stream.keep(self.0.clone());
+        Ok(stream)
     }
 
     async fn quic_handshake(&self) -> Result<quic::Handshake, Error> {

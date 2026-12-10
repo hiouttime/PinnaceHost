@@ -339,8 +339,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
       Task { [onResize] in await onResize(display) }
     case .requestKeyframe:
       streamer?.requestKeyframe()
-    case .setMaxBitrate(let bitrate):
-      streamer?.setMaxBitrate(bitrate)
+    case .setMaxBitrate(let bitrate, let maxFps):
+      streamer?.setMaxBitrate(bitrate, maxFps: maxFps)
     case .setFitsContent(let fits):
       streamer?.setFitsContent(fits)
     case .setAudio(let on):

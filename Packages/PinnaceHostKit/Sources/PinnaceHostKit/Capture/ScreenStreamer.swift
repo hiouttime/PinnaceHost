@@ -46,7 +46,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var areaSize: DisplaySize
   private var maxBitrate: Int
   /// The most frames a second the phone wants, at most the capture's 60.
-  private let maxFrameRate: Int
+  private var maxFrameRate: Int
   /// Send only what the picture needs; see `SessionOptions.fitsContent`.
   private var fitsContent: Bool
   /// The video sent since `start`, for the log.
@@ -131,12 +131,17 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     var delay: Int?
     var link: Int?
   }
-  /// Retries a held frame, encodes a still screen's sharper passes and writes the log, every 8 ms while any of them
-  /// has work; suspended, `isTicking` false, while the screen stays still, and woken by the next frame.
+  /// Retries a held frame, encodes a still screen's sharper passes and writes the log, every 8 ms (100 ms when capped
+  /// to a few frames a second) while any of them has work; suspended, `isTicking` false, while the screen stays still,
+  /// and woken by the next frame.
   private var timer: DispatchSourceTimer?
   private var isTicking = false
   private var isReconfiguring = false
   private var needsReconfigure = false
+
+  private var tickInterval: DispatchTimeInterval {
+    quality.fps <= 5 ? .milliseconds(100) : .milliseconds(8)
+  }
 
   public init(
     displayID: CGDirectDisplayID,
@@ -219,7 +224,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       audio = AudioEncoder()
       onQuality(quality)
       let timer = DispatchSource.makeTimerSource(queue: queue)
-      timer.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8))
+      let interval = tickInterval
+      timer.schedule(deadline: .now() + interval, repeating: interval)
       timer.setEventHandler { [weak self] in self?.tick() }
       self.timer = timer
       wake()
@@ -262,14 +268,20 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     wake()
   }
 
-  /// Follows `bitrate`, the new most the phone allows: down to it at once, or up from where the bitrate is, or
-  /// `initialBitrate`, climbing as the link shows room, as a new session does.
-  public func setMaxBitrate(_ bitrate: Int) {
+  /// Follows `bitrate` and `maxFps`, the new most the phone allows: down to it at once, or up from where the bitrate
+  /// is, or `initialBitrate`, climbing as the link shows room, as a new session does.
+  public func setMaxBitrate(_ bitrate: Int, maxFps: Int?) {
+    let oldFps = quality.fps
+    maxFrameRate = min(max(maxFps ?? 60, 1), 60)
     maxBitrate = bitrate
     change(
       bitrate: min(bitrate, max(quality.bitrate, Self.initialBitrate(for: bitrate))),
-      because: "the phone allows \(bitrate / 1000) kbps"
+      because: "the phone allows \(bitrate / 1000) kbps, \(maxFrameRate) fps"
     )
+    if quality.fps > oldFps {
+      encodePending()
+      wake()
+    }
   }
 
   /// Changes `SessionOptions.fitsContent`. The encoder is made anew, starting from a keyframe, as its quality floor
@@ -403,8 +415,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       second = Second()
       sent = (now, 0)
     }
-    // A still screen gets sharper passes, one only when fitting content, whose quality floor leaves little to gain.
-    let passes = fitsContent ? 1 : 3
+    // A still screen gets sharper passes, one only when fitting content, and none while throttled to a few frames a second.
+    let passes = quality.fps <= 5 ? 0 : (fitsContent ? 1 : 3)
     if pending == nil, let last, last.passes < passes, now - last.time > .milliseconds(200) {
       self.last?.passes += 1
       self.last?.time = .now
@@ -434,7 +446,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // At the capture's full 60 fps `SCStream` already paces frames at 1/60 s, so gating again at 13.3 ms only turns
     // slight compositor jitter into beat-frequency holds. Also give `backlog` ~31 ms (`bitrate / 256` bytes, ~2 frames)
     // of headroom so QUIC's 10 ms delayed ACKs don't falsely skip scroll frames on an idle LAN.
-    let hold: Skip? = if quality.fps < 60 && now - lastEncode < .seconds(0.8 / Double(quality.fps)) { .pacing }
+    let pace = quality.fps >= 15 ? 0.8 / Double(quality.fps) : 0.98 / Double(quality.fps)
+    let hold: Skip? = if quality.fps < 60 && now - lastEncode < .seconds(pace) { .pacing }
       else if encoding >= 2 { .encoder }
       else if waiting >= max(256 << 10, quality.bitrate / 256) { .backlog }
       else { nil }
@@ -585,11 +598,16 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
     let next = candidate.quality
     guard next != quality || candidate.tierScale != ladderScale else { return }
+    let oldFps = quality.fps
     let reshaped = (next.fullChroma, candidate.tierScale) != (quality.fullChroma, ladderScale)
     if reshaped { lastReshape = .now }
     log.notice("\(self.quality.summary, privacy: .public) → \(next.summary, privacy: .public)\(reshaped ? ", restarting the capture" : "", privacy: .public): \(reason, privacy: .public)")
     ladderScale = candidate.tierScale
     quality = next
+    if (oldFps <= 5) != (next.fps <= 5), let timer {
+      let interval = tickInterval
+      timer.schedule(deadline: .now() + interval, repeating: interval)
+    }
     if let encoder {
       VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_AverageBitRate, value: next.bitrate as CFNumber)
       VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_DataRateLimits, value: Self.burstLimit(next.bitrate))
@@ -634,17 +652,23 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   ) -> (quality: StreamQuality, tierScale: Double) {
     let base = captureBaseSize()
     let areaRatio = min(1.0, Double(base.width * base.height) / 4_000_000)
-    let fast = bitrate >= (quality.fps == 60 ? 2_500_000 : 3_000_000)
-    let tierScale = forcingTierScale ?? {
-      switch bitrate {
-      case (ladderScale == 1 ? 1_500_000 : 2_000_000)...: 1.0
-      case (ladderScale >= 0.75 ? 700_000 : 1_000_000)...: 0.75
-      default: 0.5
-      }
-    }()
+    // Thresholds assume at least 30 fps; when capped lower (such as 1 fps in Picture in Picture) each frame carries
+    // `30 / maxFrameRate` times as many bits, keeping the current resolution and chroma from stepping down and
+    // restarting capture without promoting them above what the unthrottled link earned.
+    let capped = maxFrameRate < 30
+    let budget = capped ? bitrate * 30 / max(maxFrameRate, 1) : bitrate
+    let fast = budget >= (quality.fps == 60 ? 2_500_000 : 3_000_000)
+    let tier: Double = switch budget {
+    case (ladderScale == 1 ? 1_500_000 : 2_000_000)...: 1.0
+    case (ladderScale >= 0.75 ? 700_000 : 1_000_000)...: 0.75
+    default: 0.5
+    }
+    let tierScale = forcingTierScale ?? (capped ? min(tier, ladderScale) : tier)
     let chromaDown = max(2_500_000, Int((10_000_000 * areaRatio).rounded()))
     let chromaUp = max(4_000_000, Int((16_000_000 * areaRatio).rounded()))
-    let fullChroma = fullChromaAllowed && (forcingFullChroma ?? (bitrate >= (quality.fullChroma ? chromaDown : chromaUp)))
+    let chroma = budget >= (quality.fullChroma ? chromaDown : chromaUp)
+    let fullChroma = fullChromaAllowed
+      && (forcingFullChroma ?? (capped ? (quality.fullChroma && chroma) : chroma))
     let size = DisplaySize(
       width: max(2, Int(Double(base.width) * tierScale) & ~1),
       height: max(2, Int(Double(base.height) * tierScale) & ~1)

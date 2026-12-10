@@ -17,8 +17,8 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinSet;
 
 use super::{
-    Carrier, Connection, Error, Link, Port, QUEUE, READ_AHEAD, Received, Sender, Tasks, client_preamble, host_preamble,
-    read_frames, take_in,
+    Accepted, Carrier, Connection, Error, Handoff, Link, Port, Preamble, QUEUE, READ_AHEAD, Received, Sender, Tasks,
+    UpdateRequest, UpdateStream, client_preamble, client_update_preamble, host_preamble, read_frames, take_in,
 };
 use crate::tls::{SERVER_NAME, check_alpn, peer_key};
 use crate::wire::{
@@ -62,6 +62,12 @@ impl Handshake {
         let (mut send, mut recv) = self.connection.open_bi().await?;
         client_preamble(&mut recv, &mut send).await?;
         Ok(start(self.connection, send, recv, self.key, Peer::Host))
+    }
+
+    pub(super) async fn finish_update(self) -> Result<UpdateStream, Error> {
+        let (mut send, mut recv) = self.connection.open_bi().await?;
+        client_update_preamble(&mut recv, &mut send).await?;
+        Ok(UpdateStream::new(self.key, recv, send, Some(self.connection)))
     }
 
     pub(super) fn key(&self) -> &str {
@@ -150,31 +156,33 @@ fn verified_key(connection: &quinn::Connection) -> Result<String, Error> {
 
 /// Takes QUIC clients in until the endpoint closes or the listener that `connections` feeds does. A client whose
 /// handshake came by one of `port`'s other ways is marked by that way before it is handed on.
-pub(super) async fn serve(endpoint: quinn::Endpoint, connections: mpsc::Sender<Connection>, port: Arc<Port>) {
+pub(super) async fn serve(endpoint: quinn::Endpoint, handoff: Handoff, port: Arc<Port>) {
     loop {
         let incoming = tokio::select! {
             incoming = endpoint.accept() => incoming,
-            () = connections.closed() => None,
+            () = handoff.closed() => None,
         };
         let Some(incoming) = incoming else { return };
         let way = port.way(incoming.remote_address());
         let handshake = async move {
-            let mut connection = accept(incoming).await?;
-            if let Some(way) = way {
-                way.accepted(&mut connection);
+            let mut accepted = accept(incoming).await?;
+            if let (Some(way), Accepted::Session(connection)) = (way, &mut accepted) {
+                way.accepted(connection);
             }
-            Ok(connection)
+            Ok(accepted)
         };
-        tokio::spawn(take_in(handshake, connections.clone()));
+        tokio::spawn(take_in(handshake, handoff.clone()));
     }
 }
 
-async fn accept(incoming: quinn::Incoming) -> Result<Connection, Error> {
+async fn accept(incoming: quinn::Incoming) -> Result<Accepted, Error> {
     let connection = incoming.await?;
     let key = verified_key(&connection)?;
     let (mut send, mut recv) = connection.accept_bi().await?;
-    host_preamble(&mut recv, &mut send).await?;
-    Ok(start(connection, send, recv, key, Peer::Client))
+    match host_preamble(&mut recv, &mut send).await? {
+        Preamble::Session => Ok(Accepted::Session(start(connection, send, recv, key, Peer::Client))),
+        Preamble::Update => Ok(Accepted::Update(UpdateRequest::from_quic(connection, key, send, recv))),
+    }
 }
 
 fn start(

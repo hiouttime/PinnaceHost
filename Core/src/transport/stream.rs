@@ -12,8 +12,9 @@ use tokio::sync::{mpsc, watch};
 use tokio_rustls::{TlsAcceptor, TlsConnector, client};
 
 use super::{
-    Carrier, Connection, Error, Link, QUEUE, Received, Route, Sender, Tasks, client_preamble, connection, host_preamble,
-    read_frames, take_in, write_frame,
+    Accepted, Carrier, Connection, Error, Handoff, Link, Preamble, QUEUE, Received, Route, Sender, Tasks,
+    UpdateRequest, UpdateStream, client_preamble, client_update_preamble, connection, host_preamble, read_frames,
+    take_in, write_frame,
 };
 use crate::tls::{SERVER_NAME, check_alpn, peer_key};
 use crate::wire::{Channel, Frame, Parts, Peer};
@@ -56,7 +57,7 @@ struct QueueReceivers {
 
 /// Takes a client in over `io`, any byte stream from it, which came from `address`. How long the handshake may take is
 /// the caller's to limit (`HANDSHAKE_TIMEOUT`, as a `Listener` does).
-pub(super) async fn accept_stream<S>(io: S, address: SocketAddr, config: Arc<rustls::ServerConfig>) -> Result<Connection, Error>
+pub(super) async fn accept_stream<S>(io: S, address: SocketAddr, config: Arc<rustls::ServerConfig>) -> Result<Accepted, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -65,8 +66,10 @@ where
     check_alpn(session.alpn_protocol())?;
     let key = peer_key(session.peer_certificates())?;
     let (mut reader, mut writer) = tokio::io::split(tls);
-    host_preamble(&mut reader, &mut writer).await?;
-    Ok(start(reader, writer, key, address, Peer::Client))
+    match host_preamble(&mut reader, &mut writer).await? {
+        Preamble::Session => Ok(Accepted::Session(start(reader, writer, key, address, Peer::Client))),
+        Preamble::Update => Ok(Accepted::Update(UpdateRequest::from_stream(key, reader, writer))),
+    }
 }
 
 /// A client's TLS session that has finished its handshake but not yet exchanged preambles.
@@ -81,6 +84,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Handshake<S> {
         let (mut reader, mut writer) = tokio::io::split(self.tls);
         client_preamble(&mut reader, &mut writer).await?;
         Ok(start(reader, writer, self.key, self.address, Peer::Host))
+    }
+
+    pub(super) async fn finish_update(self) -> Result<UpdateStream, Error> {
+        let (mut reader, mut writer) = tokio::io::split(self.tls);
+        client_update_preamble(&mut reader, &mut writer).await?;
+        Ok(UpdateStream::new(self.key, reader, writer, None))
     }
 }
 
@@ -106,7 +115,7 @@ where
 }
 
 /// Serves TCP clients until the socket fails.
-pub(super) async fn serve(listener: TcpListener, config: Arc<rustls::ServerConfig>, connections: mpsc::Sender<Connection>) {
+pub(super) async fn serve(listener: TcpListener, config: Arc<rustls::ServerConfig>, handoff: Handoff) {
     loop {
         let Ok((tcp, address)) = listener.accept().await else {
             continue;
@@ -114,7 +123,7 @@ pub(super) async fn serve(listener: TcpListener, config: Arc<rustls::ServerConfi
         if tcp.set_nodelay(true).is_err() {
             continue;
         }
-        tokio::spawn(take_in(accept_stream(tcp, address, config.clone()), connections.clone()));
+        tokio::spawn(take_in(accept_stream(tcp, address, config.clone()), handoff.clone()));
     }
 }
 

@@ -77,7 +77,7 @@ public final class VirtualDisplay {
     // serial whose probe fails to settle avoids a pinned resolution while keeping the pool bounded to 1...4.
     let order = Self.serialOrder(startingAt: UInt32(UserDefaults.standard.integer(forKey: Self.serialKey)))
     var picked: (display: CGVirtualDisplay, serial: UInt32, settled: Bool)?
-    for (index, candidateSerial) in order.enumerated() {
+    for candidateSerial in order {
       descriptor.serialNum = candidateSerial
       guard let candidate = CGVirtualDisplay(descriptor: descriptor) else { continue }
       if await Self.applyMode(
@@ -88,12 +88,11 @@ public final class VirtualDisplay {
         break
       }
       log.notice("Display \(candidate.displayID) on serial \(candidateSerial) kept a saved WindowServer mode")
-      if index == order.count - 1 {
-        UserDefaults.standard.set(Int(candidateSerial % 4 + 1), forKey: Self.serialKey)
-        picked = (candidate, candidateSerial, false)
-      }
+      // The latest display made stands in when none settles, even if a later serial can't make one.
+      picked = (candidate, candidateSerial, false)
     }
     guard let picked else { return nil }
+    if !picked.settled { UserDefaults.standard.set(Int(picked.serial % 4 + 1), forKey: Self.serialKey) }
     log.notice("Display \(picked.display.displayID) made with serial \(picked.serial)")
     self.display = picked.display
     self.serial = picked.serial

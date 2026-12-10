@@ -2,7 +2,7 @@
 //! connection answers pings itself, sends one after 15 idle seconds, and reports the peer dead after 45 seconds
 //! without anything from it; in the `session` phase the times are 2 and 6 seconds.
 
-mod ice;
+pub(crate) mod ice;
 mod paths;
 mod port;
 mod quic;
@@ -28,7 +28,7 @@ use tokio::task::JoinHandle;
 
 use crate::wire::{
     self, BOTTLE, Channel, DEAD_AFTER, Frame, FrameDecoder, PING_AFTER, PREAMBLE, Peer, SESSION_DEAD_AFTER,
-    SESSION_PING_AFTER,
+    SESSION_PING_AFTER, UPDATE_PREAMBLE, UpdateStage,
 };
 
 pub use ice::{IceAgent, IceServer, Mapping};
@@ -51,6 +51,8 @@ const READ_AHEAD: usize = 64 * 1024;
 /// WireGuard, Geneve and the inner IP and UDP headers go around it, and the outer packet must stay below a 1492-byte
 /// PPPoE or cellular MTU: a size found on a LAN would vanish there until QUIC noticed.
 const MAX_UDP_PAYLOAD: u16 = 1340;
+/// How long a host waits for the client to acknowledge an update stream's last stage before closing the connection.
+const UPDATE_LINGER: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -506,6 +508,162 @@ async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &Frame) -> io
     Ok(())
 }
 
+pub(super) enum Preamble {
+    Session,
+    Update,
+}
+
+pub(super) enum Accepted {
+    Session(Connection),
+    Update(UpdateRequest),
+}
+
+#[derive(Clone)]
+pub(super) struct Handoff {
+    sessions: mpsc::Sender<Connection>,
+    updates: mpsc::Sender<UpdateRequest>,
+}
+
+impl Handoff {
+    pub(super) async fn closed(&self) {
+        self.sessions.closed().await;
+    }
+
+    async fn send(&self, accepted: Accepted) -> Result<(), Error> {
+        match accepted {
+            Accepted::Session(connection) => self.sessions.send(connection).await.map_err(|_| Error::Closed),
+            Accepted::Update(request) => self.updates.send(request).await.map_err(|_| Error::Closed),
+        }
+    }
+}
+
+/// An incoming `version = 0` update request from a TLS-verified peer. Its stages are written by a task that outlives
+/// it, so dropping the request right after `send` still delivers that stage; the stream ends after a terminal stage, or
+/// once the request is dropped.
+pub struct UpdateRequest {
+    peer_key: String,
+    stages: mpsc::Sender<UpdateStage>,
+}
+
+impl UpdateRequest {
+    pub(super) fn from_stream<R, W>(peer_key: String, reader: R, mut writer: W) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let (stages, rx) = mpsc::channel(8);
+        tokio::spawn(async move {
+            let _reader = reader;
+            write_update_stages(&mut writer, rx).await;
+            let _ = writer.shutdown().await;
+        });
+        UpdateRequest { peer_key, stages }
+    }
+
+    pub(super) fn from_quic(
+        connection: quinn::Connection,
+        peer_key: String,
+        mut send: quinn::SendStream,
+        recv: quinn::RecvStream,
+    ) -> Self {
+        let (stages, rx) = mpsc::channel(8);
+        tokio::spawn(async move {
+            let _recv = recv;
+            write_update_stages(&mut send, rx).await;
+            // Closing the connection discards stream data the client hasn't acknowledged, the last stage among it.
+            let _ = send.finish();
+            let _ = tokio::time::timeout(UPDATE_LINGER, send.stopped()).await;
+            connection.close(quinn::VarInt::from_u32(0), b"");
+        });
+        UpdateRequest { peer_key, stages }
+    }
+
+    pub fn peer_key(&self) -> &str {
+        &self.peer_key
+    }
+
+    pub async fn send(&self, stage: UpdateStage) -> Result<(), Error> {
+        self.stages.send(stage).await.map_err(|_| Error::Closed)
+    }
+}
+
+/// Writes each stage as it comes, repeating the current one every `PING_AFTER`, until a terminal stage, the request is
+/// dropped, or a write fails.
+async fn write_update_stages<W: AsyncWrite + Unpin>(writer: &mut W, mut rx: mpsc::Receiver<UpdateStage>) {
+    let mut current = None;
+    loop {
+        let next = match current {
+            Some(stage) => tokio::select! {
+                next = rx.recv() => next,
+                () = tokio::time::sleep(PING_AFTER) => Some(stage),
+            },
+            None => rx.recv().await,
+        };
+        let Some(stage) = next else { return };
+        if writer.write_all(&[stage as u8]).await.is_err() || writer.flush().await.is_err() || stage.is_terminal() {
+            return;
+        }
+        current = Some(stage);
+    }
+}
+
+/// A client's `version = 0` update stream reading single-byte `UpdateStage` transitions from the host.
+pub struct UpdateStream {
+    peer_key: String,
+    reader: Box<dyn AsyncRead + Unpin + Send>,
+    last: Option<UpdateStage>,
+    _writer: Box<dyn Send>,
+    _tasks: Tasks,
+    _paths: Option<Arc<dyn Send + Sync>>,
+}
+
+impl UpdateStream {
+    /// Over QUIC, `connection` is closed with the stream.
+    pub(super) fn new<R, W>(peer_key: String, reader: R, writer: W, connection: Option<quinn::Connection>) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        UpdateStream {
+            peer_key,
+            reader: Box::new(reader),
+            last: None,
+            _writer: Box::new(writer),
+            _tasks: Tasks { handles: Vec::new(), quic: connection },
+            _paths: None,
+        }
+    }
+
+    pub(crate) fn keep(&mut self, paths: Arc<dyn Send + Sync>) {
+        self._paths = Some(paths);
+    }
+
+    pub fn peer_key(&self) -> &str {
+        &self.peer_key
+    }
+
+    pub async fn next(&mut self) -> Result<Option<UpdateStage>, Error> {
+        if self.last.is_some_and(UpdateStage::is_terminal) {
+            return Ok(None);
+        }
+        loop {
+            let mut byte = [0u8; 1];
+            let read = tokio::time::timeout(DEAD_AFTER, self.reader.read(&mut byte))
+                .await
+                .map_err(|_| Error::Dead(DEAD_AFTER))??;
+            if read == 0 {
+                return Ok(None);
+            }
+            let stage = UpdateStage::try_from(byte[0])?;
+            if Some(stage) == self.last {
+                continue;
+            }
+            self.last = Some(stage);
+            return Ok(Some(stage));
+        }
+    }
+}
+
 /// The client's side of section 3: it speaks first.
 async fn client_preamble<R, W>(reader: &mut R, writer: &mut W) -> Result<(), Error>
 where
@@ -520,16 +678,37 @@ where
     Ok(())
 }
 
-/// The host's side of section 3, the same for both carriers: a client of another version gets the host's preamble
-/// so it can tell its user which end needs updating, then the connection closes. A client of this version gets the
-/// preamble and the host's bottle.
-async fn host_preamble<R, W>(reader: &mut R, writer: &mut W) -> Result<(), Error>
+/// Exchanges `UPDATE_PREAMBLE` (`42 4E 00 00`); the host echoes it.
+async fn client_update_preamble<R, W>(reader: &mut R, writer: &mut W) -> Result<(), Error>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    writer.write_all(&UPDATE_PREAMBLE).await?;
+    writer.flush().await?;
+    let mut peer = [0u8; 4];
+    reader.read_exact(&mut peer).await?;
+    if peer != UPDATE_PREAMBLE {
+        return Err(Error::Wire(wire::Error::BadPreamble(peer)));
+    }
+    Ok(())
+}
+
+/// The host's side of section 3, the same for both carriers: `version = 0` branches to the evergreen update stream;
+/// a client of another version gets the host's preamble so it can tell its user which end needs updating, then the
+/// connection closes. A client of this version gets the preamble and the host's bottle.
+async fn host_preamble<R, W>(reader: &mut R, writer: &mut W) -> Result<Preamble, Error>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let mut peer = [0u8; 4];
     reader.read_exact(&mut peer).await?;
+    if peer == UPDATE_PREAMBLE {
+        writer.write_all(&UPDATE_PREAMBLE).await?;
+        writer.flush().await?;
+        return Ok(Preamble::Update);
+    }
     let checked = wire::check_preamble(peer);
     if let Err(wire::Error::UnsupportedVersion(_)) = checked {
         writer.write_all(&PREAMBLE).await?;
@@ -539,7 +718,7 @@ where
     writer.write_all(&PREAMBLE).await?;
     writer.write_all(&Frame::bottle(BOTTLE)?.encode()).await?;
     writer.flush().await?;
-    Ok(())
+    Ok(Preamble::Session)
 }
 
 /// A datagram for quinn on a socket made of channels, an ICE pair's or a Tailnet port's: who sent it, and to which of
@@ -595,6 +774,7 @@ fn endpoint_config() -> quinn::EndpointConfig {
 pub struct Listener {
     address: SocketAddr,
     connections: mpsc::Receiver<Connection>,
+    updates: Option<mpsc::Receiver<UpdateRequest>>,
     port: Arc<Port>,
     handoff: mpsc::Sender<Connection>,
     _tasks: Tasks,
@@ -630,10 +810,19 @@ impl Listener {
         let port = Port::new(udp.map(|udp| runtime.wrap_udp_socket(udp)).transpose()?);
         let server = quic::server_config(config.clone())?;
         let endpoint = quinn::Endpoint::new_with_abstract_socket(endpoint_config(), Some(server), port.clone(), runtime)?;
-        let (sender, connections) = mpsc::channel(QUEUE);
-        let mut handles = vec![tokio::spawn(quic::serve(endpoint, sender.clone(), port.clone()))];
-        handles.extend(tcp.map(|tcp| tokio::spawn(stream::serve(tcp, config, sender.clone()))));
-        Ok(Listener { address, connections, port, handoff: sender, _tasks: Tasks { handles, quic: None } })
+        let (sessions_tx, connections) = mpsc::channel(QUEUE);
+        let (updates_tx, updates) = mpsc::channel(QUEUE);
+        let handoff = Handoff { sessions: sessions_tx.clone(), updates: updates_tx };
+        let mut handles = vec![tokio::spawn(quic::serve(endpoint, handoff.clone(), port.clone()))];
+        handles.extend(tcp.map(|tcp| tokio::spawn(stream::serve(tcp, config, handoff))));
+        Ok(Listener {
+            address,
+            connections,
+            updates: Some(updates),
+            port,
+            handoff: sessions_tx,
+            _tasks: Tasks { handles, quic: None },
+        })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -650,6 +839,11 @@ impl Listener {
     /// `HANDSHAKE_TIMEOUT`, are dropped.
     pub async fn accept(&mut self) -> Option<Connection> {
         self.connections.recv().await
+    }
+
+    /// Splits off the `version = 0` update receiver so a caller can await updates concurrently with `accept`.
+    pub fn take_updates(&mut self) -> Option<mpsc::Receiver<UpdateRequest>> {
+        self.updates.take()
     }
 }
 
@@ -684,12 +878,12 @@ impl Answerer {
 /// Runs a host's handshake for one client, giving up after `HANDSHAKE_TIMEOUT`, and hands the connection on. The
 /// other limits of section 6 are the session layer's, which knows whom it let in: at most 32 connections not yet let
 /// in, 4 from one address, and 5 minutes to be let in.
-async fn take_in<F>(handshake: F, connections: mpsc::Sender<Connection>) -> Result<(), Error>
+async fn take_in<F>(handshake: F, handoff: Handoff) -> Result<(), Error>
 where
-    F: Future<Output = Result<Connection, Error>>,
+    F: Future<Output = Result<Accepted, Error>>,
 {
-    let connection = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
+    let accepted = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
         .await
         .map_err(|_| Error::HandshakeTimeout(HANDSHAKE_TIMEOUT))??;
-    connections.send(connection).await.map_err(|_| Error::Closed)
+    handoff.send(accepted).await
 }

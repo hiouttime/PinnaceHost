@@ -96,8 +96,8 @@ private struct Vectors: Codable, Equatable {
 
     let frames: [(RelayChannel, Data)] = [
       (.control, ControlResponse.hello(host: HostInfo(
-        computerName: "Studio", platform: .macos, features: [.launcher, .menuBar], controller: nil,
-        locked: MacUser(name: "Ann", picture: nil, computerName: "Studio")
+        computerName: "Studio", platform: .macos, version: "0.1.7", features: [.launcher, .menuBar],
+        agentProviders: [], locked: MacUser(name: "Ann", picture: nil, computerName: "Studio")
       )).encoded()),
       (.video, keyframe.encode()),
       (.audio, Data(repeating: 0x7A, count: 12)),
@@ -128,6 +128,8 @@ private struct Vectors: Codable, Equatable {
         videoCodecs: [.hevc, .h264], audioCodecs: [.aacEld, .opus], audio: true
       ), role: .control),
       .resizeDisplay(DisplaySize(width: 1180, height: 2556)),
+      .setMaxBitrate(bitrate: 20_000_000),
+      .setMaxBitrate(bitrate: 1_500_000, maxFps: 1),
       .passkeyCommit(round: 0, commitment: Data(repeating: 0xAB, count: 32)),
       .unlock(password: "pw", target: .screen),
       .unlock(password: "hunter2", target: .prompt),
@@ -188,7 +190,7 @@ private struct Vectors: Codable, Equatable {
       .closeButton(rect: WireRect(CGRect(x: 0.025, y: 0.015, width: 0.09, height: 0.02))),
       .closeButton(rect: nil),
       .hello(host: HostInfo(
-        computerName: "Studio", platform: .macos, features: [.launcher, .agents], controller: nil, locked: nil,
+        computerName: "Studio", platform: .macos, version: "0.1.7", features: [.launcher],
         agentProviders: ["codex"]
       )),
       .threads(threads: [

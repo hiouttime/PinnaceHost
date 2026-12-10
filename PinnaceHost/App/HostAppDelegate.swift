@@ -10,15 +10,29 @@ private let log = Logger.host("Push")
 /// `beforeQuit` puts the Mac back as a session's end does. Also hosts the status bar `NSPopover` and registers for
 /// silent CloudKit remote notifications so incoming ICE offers on the iCloud account wake `CloudKitSignalChannel`.
 final class HostAppDelegate: NSObject, NSApplicationDelegate {
-  static var beforeQuit: (() async -> Void)?
+  static var beforeQuit: (() -> Task<Void, Never>?)?
 
-  let model = HostModel()
+  /// Schedules `terminate:` on the run loop so a caller inside a `@MainActor` `Task` or dispatch block doesn't wedge
+  /// the main queue while `applicationShouldTerminate` waits for `beforeQuit`.
+  static func quit() {
+    NSApp.perform(#selector(NSApplication.terminate), with: nil, afterDelay: 0, inModes: [.common])
+  }
+
+  let updater: HostUpdater
+  let model: HostModel
   let permissions = HostPermissions()
-  let updater = HostUpdater()
   private var statusBar: StatusBarController?
+
+  override init() {
+    let updater = HostUpdater()
+    self.updater = updater
+    self.model = HostModel(updater: updater)
+    super.init()
+  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     statusBar = StatusBarController(model: model, permissions: permissions, updater: updater)
+    updater.start()
     NSApplication.shared.registerForRemoteNotifications()
   }
 
@@ -46,9 +60,9 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         HostPermissions.reopenAfterQuit()
       }
     }
-    guard let beforeQuit = Self.beforeQuit else { return .terminateNow }
+    guard let cleanup = Self.beforeQuit?() else { return .terminateNow }
     Task {
-      await beforeQuit()
+      await cleanup.value
       sender.reply(toApplicationShouldTerminate: true)
     }
     return .terminateLater

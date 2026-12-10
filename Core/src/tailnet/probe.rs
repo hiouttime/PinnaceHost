@@ -1,11 +1,12 @@
 //! Tailscale active path discovery (`Ping` / `Pong` / `Call` + Peer Relay `0x04..0x09` & RFC 8926 Geneve framing).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 use nix::net::if_::InterfaceFlags;
 use rand::RngCore;
 
 use super::Error;
+use crate::transport::ice::{VIRTUAL_INTERFACES, sockaddr_ip};
 use super::keys::{PrivateKey, nacl_box_open, nacl_box_seal};
 
 pub const PROBE_MAGIC: [u8; 6] = [0x54, 0x53, 0xf0, 0x9f, 0x92, 0xac];
@@ -315,20 +316,9 @@ pub fn local_lan_endpoints(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<So
     let Ok(interfaces) = nix::ifaddrs::getifaddrs() else { return Vec::new() };
     let addresses = interfaces
         .filter(|ifa| ifa.flags.contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING))
-        .filter_map(|ifa| {
-            let address = ifa.address?;
-            let ip = address
-                .as_sockaddr_in()
-                .map(|v4| IpAddr::V4(Ipv4Addr::from(v4.ip())))
-                .or_else(|| address.as_sockaddr_in6().map(|v6| IpAddr::V6(v6.ip())))?;
-            Some((ifa.interface_name, ip))
-        });
+        .filter_map(|ifa| Some((ifa.interface_name, ifa.address.as_ref().and_then(sockaddr_ip)?)));
     lan_endpoints_of(addresses, v4_port, v6_port)
 }
-
-/// Interfaces that carry a tunnel, a virtual machine's network or a Thunderbolt bridge rather than a LAN.
-const VIRTUAL_INTERFACES: [&str; 11] =
-    ["utun", "tun", "tap", "tailscale", "wg", "ipsec", "ppp", "gif", "stf", "bridge", "vmenet"];
 
 /// The LAN endpoints among `addresses`, each at its family's port, sorted so one network always lists the same way.
 fn lan_endpoints_of(
@@ -356,6 +346,7 @@ fn is_lan_address(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
 
     #[test]
     fn lan_endpoints_take_the_port_of_their_own_family() {

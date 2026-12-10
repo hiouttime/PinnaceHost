@@ -50,6 +50,8 @@ final class RelayServer {
   private let onEndSession: @MainActor (UUID, Bool) async -> Void
   private let onInput: @MainActor (UUID, RelayInput) async -> Void
   private let onControl: @MainActor (UUID, ControlRequest, Reply) async -> Void
+  /// Runs an approved phone's update request, for the phone with the key given, reporting each stage back.
+  private let onUpdate: @MainActor @Sendable (String, @escaping @Sendable (UpdateStage) async -> Void) async -> Void
   private let onStateChange: (UInt16?, RelayFailure?) -> Void
   private var listener: Listener?
   private var tailnet: Tailnet?
@@ -57,6 +59,8 @@ final class RelayServer {
   private var sessions: [UUID: RelaySession] = [:]
   /// The connections not let in yet, oldest first, and where each came from: see `accept(_:)`.
   private var unadmitted: [(id: UUID, source: String)] = []
+  /// The key of each phone let in, by its connection's id.
+  private(set) var admittedKeys: [UUID: String] = [:]
 
   init(
     trust: DeviceTrust,
@@ -66,6 +70,7 @@ final class RelayServer {
     onEndSession: @escaping @MainActor (UUID, Bool) async -> Void,
     onInput: @escaping @MainActor (UUID, RelayInput) async -> Void,
     onControl: @escaping @MainActor (UUID, ControlRequest, Reply) async -> Void,
+    onUpdate: @escaping @MainActor @Sendable (String, @escaping @Sendable (UpdateStage) async -> Void) async -> Void,
     onStateChange: @escaping (UInt16?, RelayFailure?) -> Void
   ) {
     self.trust = trust
@@ -75,6 +80,7 @@ final class RelayServer {
     self.onEndSession = onEndSession
     self.onInput = onInput
     self.onControl = onControl
+    self.onUpdate = onUpdate
     self.onStateChange = onStateChange
   }
 
@@ -110,6 +116,12 @@ final class RelayServer {
       log.info("Relay listener ready on port \(bound.port(), privacy: .public)")
       advertise(pairing: trust.isPairingOpen)
       onStateChange(bound.port(), nil)
+      let updates = Task { [weak self] in
+        while let request = try? await bound.nextUpdate() {
+          self?.handleUpdate(request)
+        }
+      }
+      defer { updates.cancel() }
       // `accept` fails only once the listener is closed, which ends the loop.
       while let connection = try? await bound.accept() {
         accept(connection)
@@ -175,10 +187,26 @@ final class RelayServer {
     sessions.values.forEach { $0.displayResized(to: display, areaSize: areaSize) }
   }
 
+  private func handleUpdate(_ request: UpdateRequest) {
+    let key = request.peerKey()
+    guard trust.isApproved(key) else {
+      log.notice("Refused remote update from unapproved peer")
+      Task { try? await request.send(stage: .refused) }
+      return
+    }
+    log.notice("Running remote update requested by approved peer")
+    Task {
+      await onUpdate(key) { stage in
+        try? await request.send(stage: stage)
+      }
+    }
+  }
+
   private func accept(_ incoming: Connection) {
     let id = UUID()
     // The address without the port, which changes with every connection, so refusals from one machine add up.
     let source = incoming.peerIp()
+    let key = incoming.peerKey()
     log.info("Accepted relay connection \(id.uuidString, privacy: .public) from \(source, privacy: .public)")
     // Anyone who reaches the port can open connections, so those not let in are few, and the oldest makes room for a
     // new one: a phone this Mac knows is let in at once and is never the one closed (`Host/Protocol/v1.md`, section 6).
@@ -205,12 +233,17 @@ final class RelayServer {
       onInput: { [weak self] input in await self?.onInput(id, input) },
       onControl: { [weak self] request, reply in await self?.onControl(id, request, reply) },
       onAdmitted: { [weak self] in
-        Task { @MainActor [weak self] in self?.unadmitted.removeAll { $0.id == id } }
+        Task { @MainActor [weak self] in
+          guard let self, self.sessions[id] != nil else { return }
+          self.unadmitted.removeAll { $0.id == id }
+          self.admittedKeys[id] = key
+        }
       },
       onFinished: { [weak self] started, deliberate in
         Task { @MainActor [weak self] in
           guard let self else { return }
           self.unadmitted.removeAll { $0.id == id }
+          self.admittedKeys.removeValue(forKey: id)
           self.sessions.removeValue(forKey: id)
           if started { await self.onEndSession(id, deliberate) }
         }

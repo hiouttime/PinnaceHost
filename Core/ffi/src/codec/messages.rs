@@ -79,8 +79,13 @@ pub enum ControlRequest {
     ResizeDisplay(DisplaySize),
     /// Asks for a keyframe, after the client could not decode the stream.
     RequestKeyframe {},
-    /// Changes `SessionOptions.maxBitrate` while the session runs.
-    SetMaxBitrate { bitrate: Integer },
+    /// Changes `SessionOptions.maxBitrate` and `maxFps` while the session runs.
+    SetMaxBitrate {
+        bitrate: Integer,
+        #[uniffi(default = None)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_fps: Option<Integer>,
+    },
     /// Changes `SessionOptions.fitsContent` while the session runs.
     SetFitsContent { fits: bool },
     /// Types `text` with the modifiers held, as if each character were typed on the host's keyboard.
@@ -511,8 +516,6 @@ pub enum HostFeature {
     Audio,
     /// The Mac has the phone's camera among its own, and may send `captureWanted`.
     Camera,
-    /// Agent threads (`fetchThreads`, `watchThread`, `sendPrompt` and the rest).
-    Agents,
 }
 
 /// A video codec a session may use, as `SessionOptions.videoCodecs` lists them and `sessionReady` names the one chosen.
@@ -538,22 +541,28 @@ pub struct HostInfo {
     /// named it.
     pub computer_name: String,
     pub platform: HostPlatform,
+    /// The host app's version string (such as `"0.1.7"`).
+    pub version: String,
     /// The parts of the protocol this host serves. A client doesn't ask for what isn't listed.
     pub features: Vec<HostFeature>,
+    /// Installed agent providers on this host (such as `["codex"]`), empty when none is installed.
+    pub agent_providers: Vec<String>,
     /// The name of the device operating the Mac in another connection, which the phone asks its person about before
     /// `beginSession`: watch, or take over. Nil when no device operates it, or the one that does is this same device,
     /// as after a dropped connection.
+    #[uniffi(default = None)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<String>,
     /// Whose password unlocks the Mac's screen, while it is locked, so the phone can ask for it before the display is
     /// made, and its list can say so without connecting. Nil when unlocked. Changes from here on come as `screenLocked`
     /// and `screenUnlocked`, once the session is ready.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub locked: Option<MacUser>,
-    /// Installed agent providers on this host (such as `["codex"]`), or nil when none is installed.
     #[uniffi(default = None)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_providers: Option<Vec<String>>,
+    pub locked: Option<MacUser>,
+    /// A newer host release version available to install (such as `"0.1.8"`), when the host has found one.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<String>,
 }
 
 /// A client's choices for one session. The host always covers its own displays while a session runs.
@@ -1312,7 +1321,8 @@ mod tests {
             ControlRequest::TakeControl {},
             ControlRequest::ResizeDisplay(size(1180, 2556)),
             ControlRequest::RequestKeyframe {},
-            ControlRequest::SetMaxBitrate { bitrate: Integer(20_000_000) },
+            ControlRequest::SetMaxBitrate { bitrate: Integer(20_000_000), max_fps: None },
+            ControlRequest::SetMaxBitrate { bitrate: Integer(1_500_000), max_fps: Some(Integer(1)) },
             ControlRequest::SetFitsContent { fits: false },
             ControlRequest::Text("héllo".into()),
             ControlRequest::LeaveTextInput {},
@@ -1407,10 +1417,12 @@ mod tests {
                 host: HostInfo {
                     computer_name: "Studio".into(),
                     platform: HostPlatform::Macos,
-                    features: vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TouchBar, HostFeature::TextInput, HostFeature::Unlock, HostFeature::Audio, HostFeature::Camera, HostFeature::Agents],
+                    version: "0.1.7".into(),
+                    features: vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TouchBar, HostFeature::TextInput, HostFeature::Unlock, HostFeature::Audio, HostFeature::Camera],
+                    agent_providers: vec!["codex".into()],
                     controller: Some("iPad".into()),
                     locked: Some(user()),
-                    agent_providers: Some(vec!["codex".into()]),
+                    update: Some("0.1.8".into()),
                 },
             },
             ControlResponse::PairingRequired {},
@@ -1713,24 +1725,28 @@ mod tests {
 
     #[test]
     fn an_unknown_field_inside_a_model_is_refused() {
-        let mut hello = vec![0xA1, 0x00, 0xA1, 0x00, 0xA3, 0x00, 0x66];
+        let mut hello = vec![0xA1, 0x00, 0xA1, 0x00, 0xA5, 0x00, 0x66];
         hello.extend_from_slice(b"Studio");
-        hello.extend([0x01, 0x00, 0x02, 0x81, 0x00]);
+        hello.extend([0x01, 0x00, 0x02, 0x65]);
+        hello.extend_from_slice(b"0.1.7");
+        hello.extend([0x03, 0x81, 0x00, 0x04, 0x80]);
         assert_eq!(
             ControlResponse::decode(&hello).unwrap(),
             ControlResponse::Hello {
                 host: HostInfo {
                     computer_name: "Studio".into(),
                     platform: HostPlatform::Macos,
+                    version: "0.1.7".into(),
                     features: vec![HostFeature::Launcher],
+                    agent_providers: Vec::new(),
                     controller: None,
                     locked: None,
-                    agent_providers: None,
+                    update: None,
                 },
             }
         );
         let mut unknown = hello.clone();
-        unknown[4] = 0xA4;
+        unknown[4] = 0xA6;
         unknown.extend([0x09, 0x02]);
         assert!(ControlResponse::decode(&unknown).is_err());
     }

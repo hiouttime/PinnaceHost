@@ -18,35 +18,46 @@ English | [简体中文](README.zh-CN.md)
 
 Pinnace Host is the desktop server for the [Pinnace App](https://pinnace.app).
 
-Pinnace is remote desktop software that reshapes the touch experience. Its carefully designed interactions and
-interface make using your computer from a mobile device far more comfortable.
+Pinnace is remote desktop software built around touch, from pocket screens to tablets and foldables. Its interactions
+and interface make working on your Mac from a mobile device feel natural rather than cramped.
 
-We open-sourced the Pinnace Host server and its protocol so you can use it with peace of mind, knowing that we don't,
-and never will, capture or collect your screen or what you do. Audit it as much as you like, and you're welcome to help
-build it too.
+We open-sourced Pinnace Host and its wire protocol so you can use it with peace of mind, knowing that we don't, and
+never will, capture or collect your screen or what you do. Audit every line, or build and run it yourself.
 
 ## Features
 
-- **A 1:1 Retina display for your device.** The host makes a virtual display at your device's size and shape and
-  streams it in HEVC, so text is sharp without pinch-zooming, terminal columns wrap at the phone's width, and your desk
-  monitors keep their arrangement.
+- **A 1:1 Retina display for each session.** The host makes a virtual display fitted to your device's viewport and
+  streams it in low-latency HEVC (up to HDR and 4:4:4 chroma on Apple silicon), so text is sharp without pinch-zooming,
+  terminal columns wrap to your screen, and your desk monitors keep their layout. In Picture in Picture, the stream
+  steps down smoothly to 1 fps without reconfiguring capture while keeping audio live.
 - **Quick rail and modifier keys.** ⌘C and ⌘V a tap away, plus the full ⌃ ⌥ ⌘ row for shortcuts, ⌃C in a terminal, or
-  approving a Claude Code tool call.
-- **Native menus and Touch Bar.** The front app's menu bar and Touch Bar come across as touch controls: File, Edit,
-  Review and every app's own commands, a finger away.
-- **Native input and dictation.** Type with your device's own keyboard, autocorrect, dictation and input methods,
-  中文 and 日本語 included; the text goes straight into the focused field on the Mac.
-- **Windows and Dock in one drawer.** Live thumbnails of every window, grouped by app, and the Dock beside them; tap
-  one and it fills your screen.
-- **Sound.** The Mac's own audio plays on your device.
-- **Unlock from your device.** A locked Mac can be unlocked from a device that knows its login password, and locks
-  again when the session ends.
-- **Privacy screen.** While you are connected, the Mac's own displays are covered, so no one at the desk sees the
-  session.
-- **iPhone as a camera.** The optional "Pinnace Camera" puts your iPhone's camera in FaceTime, Zoom and every
-  other camera app on the Mac.
-- **Connects from anywhere.** On the same network your device finds the Mac by itself. From afar the two connect
-  directly through NATs, with a relay in your own Cloudflare account to fall back on.
+  stepping through code.
+- **Native menus, Dock menus and Touch Bar.** The front app's menu bar, Dock right-click menus, and Touch Bar (buttons,
+  sliders and tab previews) come across as native touch controls.
+- **Native input and dictation.** Type with your device's own keyboard, autocorrect, voice dictation and input methods,
+  中文 and 日本語 included; the keyboard follows text focus on the Mac automatically, and text lands straight in the
+  focused field.
+- **Windows and Dock in one drawer.** Live thumbnails of every open window beside the Dock; tap one and it fills your
+  screen.
+- **Coding agents without streaming a screen.** Browse and drive **Codex** and **Claude Code** threads directly over a
+  lightweight encrypted connection — read diffs and command output, send prompts, answer questions, and approve tool
+  calls from your phone or tablet.
+- **Sound.** The Mac's system audio plays on your device while muting the Mac's own speakers.
+- **Unlock and approve prompts from your device.** Unlock a locked Mac remotely, and answer macOS Touch ID / password
+  prompts (including Safari and Passwords lock prompts) straight from your device with Face ID. Leaving a session
+  restores windows and locks the Mac at once; a dropped connection stays covered for a minute so you can reconnect
+  seamlessly.
+- **Privacy screen.** While you are connected, the Mac's physical displays switch to a pure black privacy screen so no
+  one at the desk sees your session.
+- **iPhone as a camera.** The optional "Pinnace Camera" system extension puts your iPhone's lenses into FaceTime, Zoom
+  and every other camera app on the Mac.
+- **Connects from anywhere.** On the same network your device finds the Mac automatically. Away from home, devices
+  connect directly via P2P hole-punching over your iCloud account, through an embedded userspace **Tailscale /
+  Headscale** node (no system VPN required, with official or custom DERP fallback), or via a mailbox and TURN relay in
+  your own **Cloudflare** account.
+- **Signed idle & remote updates.** Checks GitHub Releases when idle, verifies the Apple designated code-signing
+  requirement against itself before replacing the app, and lets an already-trusted device trigger a one-tap host update
+  remotely when versions differ.
 
 ## Install
 
@@ -54,54 +65,61 @@ build it too.
    and drag Pinnace Host to Applications.
 2. Open Pinnace Host and follow its setup window (see [Getting started](#getting-started)).
 
-It needs a Mac with macOS 15 or later, Apple silicon or Intel. An Intel Mac streams SDR only, without HDR or full 4:4:4
-color. Releases are previews for now, and may still have rough edges.
+Requires a Mac running macOS 15 or later, Apple silicon or Intel. An Intel Mac streams SDR 4:2:0 HEVC (without HDR or
+4:4:4 chroma).
 
 ## Getting started
 
 The first time Pinnace Host opens, its setup window walks through three steps:
 
 1. **Grant permissions.**
-   - **Accessibility**, to click, scroll and type, read menus and the Touch Bar, and place windows.
-   - **Screen Recording**, to stream your device's display and show window previews.
+   - **Accessibility**, to click, scroll and type, track text focus, read menus and the Touch Bar, and place windows.
+   - **Screen Recording**, to stream your device's virtual display and show window previews.
    - **Audio capture**, to send the Mac's sound to your device.
 
-   The setup window opens each one's pane in System Settings, with a panel to drag Pinnace Host into the list from.
-   The same step offers the **optional camera**: click Install, then allow it in System Settings › General ›
-   Login Items & Extensions.
+   The setup window opens each pane in System Settings with a small drag source for Pinnace Host. The same step offers
+   the **optional camera**: click Install, then allow it in System Settings › General › Login Items & Extensions.
 2. **Add a device.** Install Pinnace from [pinnace.app](https://pinnace.app) and pair it with this Mac. It asks for
-   the Mac's login password once; devices signed in to the same iCloud account are trusted without pairing.
-3. **Choose how to connect.** The local network works out of the box. To connect from elsewhere, sign in to your
-   Cloudflare account; before you do, the host shows what it will create there.
+   the Mac's login password once; devices signed in to the same iCloud account or Tailnet user are trusted without
+   typing a pairing code.
+3. **Choose how to connect.** The local network works out of the box, and devices on the same iCloud account try direct
+   P2P hole-punching automatically. For reliable access across strict networks and firewalls, sign in to **Tailscale**
+   (or a self-hosted **Headscale** server) right inside Pinnace Host, or connect your own **Cloudflare** account (the
+   host shows the exact D1 mailbox and Realtime TURN resources it creates before signing in).
 
-After that Pinnace Host lives in the menu bar, where you can see who is connected, pair another device, or reopen
-setup.
+After that Pinnace Host lives in the menu bar, where you can see connected devices, check for updates, pair a new
+device, or reopen setup.
 
 ## Privacy
 
-Your devices talk to each other directly, and everything else the host uses is an account of your own.
+Your devices talk to each other directly, and every remote channel runs inside an account of your own — with zero
+Pinnace accounts or central servers.
 
-- **Encrypted end to end.** Phone and Mac talk TLS 1.3 or QUIC on port 5988 and accept each other only by device key,
-  pinned at pairing. Every byte of screen, sound, input and camera travels inside that channel, relayed or not.
-- **Your password stays between your devices.** A device sends the Mac's login password once, inside the encrypted
-  channel, so it can unlock the Mac later; the Mac checks it the way the login window does and doesn't store it.
-  Only a device that typed the code the Mac shows, or is on its iCloud account, gets that far, and the Mac takes at
-  most three wrong passwords every 15 minutes.
-- **Your own iCloud.** Trusted devices are listed in the CloudKit *private* database of your iCloud account, which
-  only you can read.
-- **Your own Cloudflare.** Remote connections use resources in *your* Cloudflare account (a D1 database as a mailbox
-  for connection requests, and a Realtime TURN key), signed in to with OAuth and PKCE. The tokens stay in the Mac's
-  keychain. Finding a direct path also asks public STUN servers for the Mac's public address.
-- **Camera only when used.** The iPhone's camera is on only while an app on the Mac is using "Pinnace Camera".
-- **Visible at the Mac.** While a device is connected, the privacy screen tells anyone at the Mac that it is in use
-  remotely, and the menu bar shows how many devices are connected.
+- **Encrypted end to end.** Device and Mac talk TLS 1.3 or QUIC on port 5988 (with hybrid post-quantum key exchange)
+  and accept each other only by device key, pinned at pairing. Every byte of video, audio, input, camera and coding
+  agent threads travels inside that encrypted channel, relayed or not.
+- **Your password stays between your devices.** A trusted device sends the Mac's login password inside the encrypted
+  channel to unlock the screen or fill a macOS authentication prompt; the Mac verifies it against macOS login services
+  and never stores plaintext on disk, capped at three failed attempts per 15 minutes.
+- **Your own iCloud.** Trusted device keys and P2P wakeup signals live in the CloudKit *private* database of your
+  personal Apple Account, readable only by your own devices.
+- **Your own Tailscale or Headscale.** The embedded userspace Tailnet node connects directly to your Tailscale account
+  or Headscale server without installing a system-wide VPN, falling back to DERP relays with end-to-end encryption
+  intact.
+- **Your own Cloudflare.** When enabled, remote signaling (a D1 database) and TURN relay credentials (Realtime TURN)
+  live inside *your* Cloudflare account via OAuth + PKCE, with tokens kept in the Mac's Keychain. Direct NAT traversal
+  queries public STUN servers only for external address mappings.
+- **Camera only when used.** Your iPhone's camera turns on strictly while a Mac app is actively reading "Pinnace
+  Camera".
+- **Visible at the Mac.** While connected, the privacy screen informs anyone at the desk that the Mac is in remote use,
+  and the menu bar shows active connections.
 
 ## Development
 
 ### Build from source
 
-You need Xcode 27.2 or later and Rust stable from [rustup](https://rustup.rs), with the Apple targets (both Mac ones
-because the app is universal, the iOS ones because the same `PinnaceCore` package also serves the phone app):
+You need Xcode 27.2 or later and Rust stable from [rustup](https://rustup.rs), with the Apple targets (both Mac targets
+for the universal host binary, and the iOS targets for the shared `PinnaceCore` package):
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
@@ -110,15 +128,14 @@ cd PinnaceHost
 scripts/install.sh
 ```
 
-`install.sh` builds the Rust core and the app, puts it in `/Applications/PinnaceHost.app` and opens it. Running it
-again replaces the app in place and keeps its signature, so the permissions you granted carry over.
-`scripts/package.sh` builds a Developer ID signed, notarized DMG in `.build/` instead, with one universal app for
-Apple silicon and Intel Macs.
+`install.sh` builds the Rust core and the app, installs it to `/Applications/PinnaceHost.app`, and launches it. Running
+it again replaces the app in place with the same signature so macOS permissions carry over. `scripts/package.sh` builds
+a Developer ID signed, notarized universal DMG in `.build/`.
 
-To work in Xcode, run `Core/ffi/build-apple.sh` once first (and again after changing `Core/`), as the `PinnaceCore`
-package's binary and generated Swift are build output. Then open `PinnaceHost.xcodeproj`. If `xcode-select` points at
-the Command Line Tools, prefix Xcode and SwiftPM commands with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`;
-the scripts already do this.
+To work in Xcode, run `Core/ffi/build-apple.sh` once first (and again after changing `Core/`), since `PinnaceCore`'s
+`xcframework` and generated Swift bindings are build outputs. Then open `PinnaceHost.xcodeproj`. If `xcode-select`
+points at the Command Line Tools, prefix Xcode and SwiftPM commands with
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`; the scripts already do this.
 
 ### Signing
 
@@ -131,115 +148,110 @@ PINNACE_HOST_ENTITLEMENTS = $(SRCROOT)/Config/Local.entitlements
 PINNACE_CLOUDFLARE_CLIENT_ID = …
 ```
 
-The last two are optional, and turn on what needs a capability of your own:
+The last two are optional, enabling capabilities tied to your own developer and cloud accounts:
 
-- `com.apple.developer.system-extension.install` in your entitlements installs the camera. It needs a paid Apple
-  Developer team whose provisioning profile includes the System Extension capability; `install.sh` passes
-  `-allowProvisioningUpdates` so Xcode can add it.
+- `com.apple.developer.system-extension.install` in your entitlements installs the camera extension. It requires a paid
+  Apple Developer team whose provisioning profile includes System Extension; `install.sh` passes
+  `-allowProvisioningUpdates` so Xcode can provision it automatically.
 - An iCloud container with CloudKit (`com.apple.developer.icloud-container-identifiers` and
-  `com.apple.developer.icloud-services`) trusts the devices of your iCloud account without pairing. The host reads the
-  container back from its own signature; the phone must name the same container.
-- `PINNACE_CLOUDFLARE_CLIENT_ID` turns on remote connections, with an OAuth client of your own Cloudflare account;
-  `Config/PinnaceHost.xcconfig` says what the client needs.
+  `com.apple.developer.icloud-services`) enables zero-code trust and P2P signaling across devices on your iCloud
+  account.
+- `PINNACE_CLOUDFLARE_CLIENT_ID` enables Cloudflare OAuth sign-in with an OAuth client of your own; see
+  `Config/PinnaceHost.xcconfig`. (Embedded Tailscale / Headscale sign-in works without extra build flags.)
 
 ### Tests
 
 ```sh
-(cd Packages/PinnaceProtocol && swift test)      # the Swift around the protocol, and the Cloudflare client
-(cd Packages/PinnaceHostKit && swift test)       # the host's Mac-side pieces
-(cd Core && cargo test)                          # the Rust core and the protocol's codec, against the same vectors
+(cd Packages/PinnaceProtocol && swift test)      # Swift protocol wrappers and Cloudflare client
+(cd Packages/PinnaceHostKit && swift test)       # Mac-side display, input, windowing and agent pieces
+(cd Core && cargo test)                          # Rust transport, Tailnet and codec against shared vectors
 ```
 
 ### Protocol
 
-[`Protocol/v1.md`](Protocol/v1.md) is the wire protocol between phone and Mac, and it is authoritative: where an
-implementation disagrees with it, the spec wins. Control messages are CBOR, beside the video, audio and input
-channels.
+[`Protocol/v1.md`](Protocol/v1.md) is the wire protocol between client and Mac, and it is authoritative: where an
+implementation disagrees with it, the spec wins. Control messages use CBOR alongside dedicated video, audio, input,
+report and blob channels, plus a `version = 0` bootstrap stream for signed remote host updates.
 
-Every message and payload is encoded and decoded by one implementation, the codec in the Rust core
-(`Core/ffi/src/codec`), which the apps call through UniFFI; a client on another platform uses the same one. The one exception is a video
-packet's NAL units, which each app checks itself, as the spec's section 7 says.
-[`Protocol/vectors/v1.json`](Protocol/vectors/v1.json) holds one example of each wire form. The Swift package writes it
-through the codec (`PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheEncodersWrite`), and both the
-Swift package and the Rust core read it back. [`Core/README.md`](Core/README.md) describes the Rust core.
+Every message and payload is encoded and decoded by one shared implementation — the codec in the Rust core
+(`Core/ffi/src/codec`), called via UniFFI — except for video packet NAL units, which each end parses directly without
+extra copies (section 7 of the spec). [`Protocol/vectors/v1.json`](Protocol/vectors/v1.json) holds canonical examples
+of every wire form, written via `PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheEncodersWrite` and
+verified by both Swift and Rust test suites. [`Core/README.md`](Core/README.md) documents the Rust core.
 
 ### Camera extension
 
-`PinnaceCamera/` is a Core Media I/O camera extension, carried inside the app as a system extension. The host feeds
-it the phone's frames through its sink stream; with no phone sending, it shows a placeholder. It installs only when
-asked, from the setup window, and:
+`PinnaceCamera/` is a Core Media I/O camera system extension bundled inside the app. The host feeds it decoded frames
+through its sink stream; when idle, it renders a placeholder frame. It installs only on request from the setup window:
 
-- the app must run from `/Applications` (`install.sh` puts it there; a build in DerivedData can't install it);
-- macOS replaces an installed extension only with a different version, so `install.sh` gives every build its own
-  `CURRENT_PROJECT_VERSION`. A replaced or removed extension may stay loaded until the Mac restarts.
+- the app must run from `/Applications` (`install.sh` places it there; DerivedData builds cannot install system
+  extensions);
+- macOS upgrades an installed system extension only when `CURRENT_PROJECT_VERSION` increases, which `install.sh` stamps
+  automatically. A replaced or removed extension may remain loaded until macOS restarts.
 
-`systemextensionsctl list` shows what is installed. The extension's logs are in Console, not Xcode.
+Run `systemextensionsctl list` to inspect installed extensions; view extension logs in Console.app.
 
 ### Layout
 
 ```
-PinnaceHost.xcodeproj         the menu bar app's project
-PinnaceHost/                  the app
-  App/                        the app's scenes: menu bar panel and setup window
-  Session/                    HostModel runs the sessions; StageWindows, StagePointer and FrontAppFeed do what
-                              happens on the phone's display: windows, pointer, menus, Touch Bar, text focus
-  Relay/                      the listener on port 5988 and one RelaySession per connected phone
-  Remote/                     remote connections over Cloudflare
-  Camera/                     installing the camera extension and feeding it the phone's camera
-  Trust/                      which phones may connect, pairing, the login password check, this Mac's name and addresses
-  Permissions/                Accessibility, Screen Recording and audio capture, as they stand
-  Views/                      the menu bar panel, pairing and setup
-PinnaceCamera/                the camera extension
-Packages/PinnaceProtocol/     the Swift around the wire format between phone and Mac, with its tests
-  PinnaceProtocol/            the codec's messages re-exported, pairing schedule, identity, signaling
-  PinnaceCloudflare/          the Cloudflare account, mailbox and TURN credentials remote connections use
-Packages/PinnaceCore/         the Rust core as a Swift package, built by Core/ffi/build-apple.sh: transport, and the
-                              protocol's messages and their codec
-Packages/PinnaceHostKit/      what the host does on the Mac, without any UI
-  Display/                    the virtual display, the privacy screen, the lock screen
-  Capture/                    ScreenCaptureKit capture, HEVC and AAC-ELD encoding, system audio, previews
-  Input/                      pointer, keys, keyboard layout
-  Windows/                    listing apps and windows, moving a window onto the phone's display, window server events
-  Accessibility/              focus, focused text, menu bars
-  TouchBar/                   reading an app's Touch Bar
-  System/                     logging, and the private system calls in one place
-Core/                         pinnace-core, the protocol in Rust: frames, keys and the carriers (TLS over a stream,
-                              QUIC, ICE); ffi/ binds it for the apps, with the messages' codec and pairing; vendor/
-                              holds two patched crates, see Core/Cargo.toml
-Protocol/                     the wire protocol, v1: the spec and the shared test vectors
-Config/                       build settings, Info.plists and entitlements
-scripts/                      install.sh, package.sh, forget-displays.swift
+PinnaceHost.xcodeproj         the menu bar app's Xcode project
+PinnaceHost/                  the macOS app
+  App/                        app lifecycle, menu bar scene, setup window and HostUpdater
+  Session/                    HostModel, StageWindows, StagePointer, FrontAppFeed and AuthPromptFeed
+  Relay/                      the listener on port 5988 and one isolated RelaySession per connected client
+  Remote/                     remote connectivity across iCloud CloudKit, Tailscale / Headscale and Cloudflare
+  Camera/                     installing the camera extension and feeding it incoming video frames
+  Trust/                      device trust, rotating pairing codes, login password verification and local identity
+  Permissions/                Accessibility, Screen Recording and audio capture permission tracking
+  Views/                      menu bar panel, pairing view, Tailscale / Cloudflare sections and setup wizard
+PinnaceCamera/                Core Media I/O camera system extension
+Packages/PinnaceProtocol/     Swift wrappers around the wire protocol and Cloudflare signaling/TURN
+  PinnaceProtocol/            re-exported codec types, pairing schedule, device identity and mailbox models
+  PinnaceCloudflare/          Cloudflare OAuth, D1 signaling mailbox and Realtime TURN credentials
+Packages/PinnaceCore/         the Rust core packaged for Swift by Core/ffi/build-apple.sh
+Packages/PinnaceHostKit/      Mac capabilities independent of the app's UI
+  Display/                    virtual displays, privacy screen and screen lock control
+  Capture/                    ScreenCaptureKit capture, adaptive HEVC & AAC-ELD encoding, system audio tap, previews
+  Input/                      pointer, keyboard events and layout mapping
+  Windows/                    app & window enumeration, virtual-display window placement, SkyLight notifications
+  Accessibility/              focus tracking, text input tracking, menu bars, Dock menus and auth prompt autofill
+  TouchBar/                   simulated Touch Bar reading, presses and continuous sliders
+  Agents/                     Codex and Claude Code thread discovery, live transcripts, prompts and approvals
+  System/                     logging and centralized private macOS declarations
+Core/                         pinnace-core in safe Rust: frames, P-256 keys, TLS 1.3 / QUIC, ICE, PathGroup and
+                              embedded userspace Tailscale / Headscale; ffi/ exposes UniFFI bindings and the CBOR codec
+Protocol/                     wire protocol v1 specification and shared test vectors
+Config/                       xcconfig files, Info.plists and entitlements
+scripts/                      install.sh, package.sh, forget-displays.swift, check-localization.py
 ```
 
-Dependencies run one way: the app uses the packages, `PinnaceHostKit` uses `PinnaceProtocol`, and `PinnaceProtocol`
-uses only `PinnaceCore` and Apple's frameworks, so a client can depend on those two alone.
+Dependencies run strictly one way: the app uses the packages, `PinnaceHostKit` uses `PinnaceProtocol`, and
+`PinnaceProtocol` depends only on `PinnaceCore` and Apple system frameworks.
 
 ### Private system interfaces
 
-The host relies on a few interfaces macOS doesn't publish, so it can't be sandboxed or shipped on the Mac App Store.
+The host relies on several unpublished macOS interfaces, so it cannot be sandboxed or distributed on the Mac App Store.
 They are declared in `Packages/PinnaceHostKit/Sources/CGVirtualDisplay` and
-`Packages/PinnaceHostKit/Sources/PinnaceHostKit/System/PrivateAPI.swift`, or loaded by name where they are used:
+`Packages/PinnaceHostKit/Sources/PinnaceHostKit/System/PrivateAPI.swift`, or resolved dynamically where used:
 
-- `CGVirtualDisplay` (CoreGraphics) for the phone's display.
-- SkyLight's window notifications, window queries and off-screen window capture.
-- `_AXUIElementGetWindow` to tell which window an Accessibility element is.
-- `TCCAccessPreflight` and `TCCAccessRequest` (TCC) for the audio capture permission.
-- `DFRTouchBarSimulatorCreate` (DFRFoundation) so apps build their Touch Bar on Macs without one.
-- `SACLockScreenImmediate` (login) to lock the Mac again after a session that found it locked.
+- `CGVirtualDisplay` (CoreGraphics) for per-session virtual Retina displays.
+- SkyLight window notifications, window queries and off-screen window thumbnails.
+- `_AXUIElementGetWindow` to map Accessibility elements to `CGWindowID`.
+- `TCCAccessPreflight` and `TCCAccessRequest` (TCC) for system audio capture permission.
+- `DFRTouchBarSimulatorCreate` (DFRFoundation) so apps populate Touch Bar items on Macs without hardware Touch Bars.
+- `SACLockScreenImmediate` (login) to relock the Mac cleanly when a session ends.
 
-Every virtual display uses one of four fixed serial numbers. ColorSync registers a device for good for each new
-serial, and a few dozen leftovers make apps hang for seconds when they come forward;
-`sudo swift scripts/forget-displays.swift` removes leftovers that other tools made.
+Every virtual display reuses one of four fixed serial numbers so ColorSync never accumulates stale display profiles;
+`sudo swift scripts/forget-displays.swift` cleans up leftover profiles created by other virtual-display tools.
 
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first; in short:
 
-- Open an [issue](https://github.com/hiouttime/PinnaceHost/issues) before a large change, so we can agree on the
-  approach.
-- A change to the wire protocol starts in `Protocol/v1.md`, with the vectors and both implementations updated in the
-  same pull request.
-- Run the tests above before you send it.
+- Open an [issue](https://github.com/hiouttime/PinnaceHost/issues) before a large change so we can align on the design.
+- Any wire protocol change starts in `Protocol/v1.md`, with `Protocol/vectors/v1.json` and both Rust and Swift sides
+  updated in the same pull request.
+- Run all three test suites above before opening a pull request.
 
 ## Contributors
 

@@ -527,6 +527,20 @@ struct HostPanel: View {
 
           Divider()
 
+          HStack {
+            Text(.Updates.automaticUpdates)
+              .font(.system(size: 12.5))
+            Spacer()
+            Toggle("", isOn: Bindable(updater).automaticallyUpdates)
+              .labelsHidden()
+              .toggleStyle(.switch)
+              .controlSize(.mini)
+          }
+          .padding(.horizontal, 11)
+          .frame(minHeight: 36)
+
+          Divider()
+
           updateSettingRow
         }
       }
@@ -663,7 +677,7 @@ struct HostPanel: View {
         .font(.system(size: 11, design: .monospaced))
         .foregroundStyle(.secondary)
       Spacer()
-      Button(String(localized: .Panel.quit)) { NSApp.terminate(nil) }
+      Button(String(localized: .Panel.quit), action: HostAppDelegate.quit)
         .buttonStyle(.plain)
         .font(.system(size: 11.5))
         .foregroundStyle(.secondary)
@@ -857,7 +871,7 @@ private struct CopyIconButton: View {
         .frame(width: 24, height: 24)
         .background(hovered ? AnyShapeStyle(.quaternary.opacity(0.45)) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 5))
         .contentShape(.rect)
-      }
+    }
     .buttonStyle(.plain)
     .onHover { hovered = $0 }
     .help(Text(.Panel.copyValue(value: text)))

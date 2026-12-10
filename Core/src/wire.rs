@@ -8,6 +8,8 @@ use bytes::{Buf, Bytes, BytesMut};
 
 pub const VERSION: u8 = 1;
 pub const PREAMBLE: [u8; 4] = [0x42, 0x4E, VERSION, 0x00];
+/// Version-independent bootstrap update preamble (`version = 0`).
+pub const UPDATE_PREAMBLE: [u8; 4] = [0x42, 0x4E, 0x00, 0x00];
 pub const HEADER_LEN: usize = 5;
 /// The most a video packet or a blob may be; a video packet sent in parts is this long at most once joined.
 pub const MAX_PAYLOAD: usize = 16 << 20;
@@ -63,6 +65,8 @@ pub enum Error {
     Truncated,
     #[error("bytes after the frame")]
     TrailingBytes,
+    #[error("unknown update stage {0:#04x}")]
+    UnknownUpdateStage(u8),
 }
 
 /// Which end a reader hears from. What a frame may be depends on who sent it.
@@ -133,6 +137,43 @@ impl TryFrom<u8> for Channel {
             0x42 => Ok(Channel::Bottle),
             other => Err(Error::UnknownChannel(other)),
         }
+    }
+}
+
+/// Single-byte progress codes streamed from host to client on a `version = 0` update connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum UpdateStage {
+    Checking = 0x01,
+    Installing = 0x02,
+    Restarting = 0x03,
+    UpToDate = 0x04,
+    Refused = 0x05,
+    Failed = 0x06,
+    /// Another device is using the host, so it won't restart now.
+    Busy = 0x07,
+}
+
+impl TryFrom<u8> for UpdateStage {
+    type Error = Error;
+
+    fn try_from(value: u8) -> Result<Self, Error> {
+        match value {
+            0x01 => Ok(Self::Checking),
+            0x02 => Ok(Self::Installing),
+            0x03 => Ok(Self::Restarting),
+            0x04 => Ok(Self::UpToDate),
+            0x05 => Ok(Self::Refused),
+            0x06 => Ok(Self::Failed),
+            0x07 => Ok(Self::Busy),
+            other => Err(Error::UnknownUpdateStage(other)),
+        }
+    }
+}
+
+impl UpdateStage {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Restarting | Self::UpToDate | Self::Refused | Self::Failed | Self::Busy)
     }
 }
 
@@ -485,6 +526,27 @@ mod tests {
         assert_eq!(check_preamble([0x42, 0x4E, 2, 0]), Err(Error::UnsupportedVersion(2)));
         assert_eq!(check_preamble([0x42, 0x4E, 2, 7]), Err(Error::UnsupportedVersion(2)));
         assert_eq!(check_preamble([0x42, 0x4E, 0, 0]), Err(Error::UnsupportedVersion(0)));
+        assert_eq!(UPDATE_PREAMBLE, [0x42, 0x4E, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn update_stages_round_trip_and_classify_terminal() {
+        let cases = [
+            (0x01, UpdateStage::Checking, false),
+            (0x02, UpdateStage::Installing, false),
+            (0x03, UpdateStage::Restarting, true),
+            (0x04, UpdateStage::UpToDate, true),
+            (0x05, UpdateStage::Refused, true),
+            (0x06, UpdateStage::Failed, true),
+            (0x07, UpdateStage::Busy, true),
+        ];
+        for (byte, stage, terminal) in cases {
+            assert_eq!(stage as u8, byte);
+            assert_eq!(UpdateStage::try_from(byte), Ok(stage));
+            assert_eq!(stage.is_terminal(), terminal);
+        }
+        assert_eq!(UpdateStage::try_from(0x00), Err(Error::UnknownUpdateStage(0x00)));
+        assert_eq!(UpdateStage::try_from(0x08), Err(Error::UnknownUpdateStage(0x08)));
     }
 
     #[test]

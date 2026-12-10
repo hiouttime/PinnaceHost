@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use pinnace_core::tailnet::{self, LoginSession, Problem as TailnetProblem, TailnetNode, TailnetPeer, TailnetStatus};
 use pinnace_core::tls::{self, AcceptedKeys};
 use pinnace_core::transport::{self, Carrier, IceServer, Mapping, PathKind};
-use pinnace_core::wire::{self, Channel};
+use pinnace_core::wire::{self, Channel, UpdateStage};
 use pinnace_core::identity;
 use tokio::runtime::Runtime;
 use tokio::sync::{Mutex, oneshot, watch};
@@ -46,6 +46,9 @@ async fn on_runtime<F: Future>(future: F) -> F::Output {
 /// What went wrong, by kind. `detail` is for logs, in English; the apps word the kinds people see themselves.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum PinnaceError {
+    /// The peer speaks another protocol version than `own`.
+    #[error("peer speaks protocol version {peer}, this end speaks {own}")]
+    VersionMismatch { peer: u8, own: u8 },
     /// The peer broke the protocol.
     #[error("{detail}")]
     Protocol { detail: String },
@@ -71,6 +74,9 @@ impl From<transport::Error> for PinnaceError {
         match &error {
             transport::Error::Closed => PinnaceError::Closed,
             transport::Error::Dead(_) => PinnaceError::Dead { detail: error.to_string() },
+            transport::Error::Wire(wire::Error::UnsupportedVersion(peer)) => {
+                PinnaceError::VersionMismatch { peer: *peer, own: wire::VERSION }
+            }
             _ if error.is_protocol_error() => PinnaceError::Protocol { detail: error.to_string() },
             _ => PinnaceError::Network { detail: error.to_string() },
         }
@@ -124,6 +130,17 @@ pub enum PathKind {
     PeerRelay,
     Relayed,
     Unknown,
+}
+
+#[uniffi::remote(Enum)]
+pub enum UpdateStage {
+    Checking,
+    Installing,
+    Restarting,
+    UpToDate,
+    Refused,
+    Failed,
+    Busy,
 }
 
 /// A frame as `Connection` hands it over: inflated, and a video packet sent in parts already joined.
@@ -505,12 +522,88 @@ impl Drop for IceAgent {
     }
 }
 
+/// An incoming `version = 0` update request accepted on a `Listener`.
+#[derive(uniffi::Object)]
+pub struct UpdateRequest {
+    request: transport::UpdateRequest,
+}
+
+#[uniffi::export]
+impl UpdateRequest {
+    pub fn peer_key(&self) -> String {
+        self.request.peer_key().to_owned()
+    }
+
+    pub async fn send(&self, stage: UpdateStage) -> Result<(), PinnaceError> {
+        on_runtime(self.request.send(stage)).await?;
+        Ok(())
+    }
+}
+
+/// A client's `version = 0` update stream reading `UpdateStage` progress from a host.
+#[derive(uniffi::Object)]
+pub struct UpdateStream {
+    peer_key: String,
+    stream: Mutex<Option<transport::UpdateStream>>,
+    closed: watch::Sender<bool>,
+}
+
+impl UpdateStream {
+    fn new(stream: transport::UpdateStream) -> Arc<Self> {
+        Arc::new(UpdateStream {
+            peer_key: stream.peer_key().to_string(),
+            stream: Mutex::new(Some(stream)),
+            closed: watch::Sender::new(false),
+        })
+    }
+}
+
+#[uniffi::export]
+impl UpdateStream {
+    pub fn peer_key(&self) -> String {
+        self.peer_key.clone()
+    }
+
+    pub async fn next(&self) -> Result<Option<UpdateStage>, PinnaceError> {
+        on_runtime(async {
+            let mut closed = self.closed.subscribe();
+            let mut stream = self.stream.lock().await;
+            let Some(open) = stream.as_mut() else { return Ok(None) };
+            let received = tokio::select! {
+                received = open.next() => received,
+                _ = closed.wait_for(|closed| *closed) => Ok(None),
+            };
+            if *self.closed.borrow() {
+                *stream = None;
+            }
+            Ok(received?)
+        })
+        .await
+    }
+
+    pub fn close(&self) {
+        self.closed.send_replace(true);
+        if let Ok(mut stream) = self.stream.try_lock() {
+            let _entered = RUNTIME.enter();
+            *stream = None;
+        }
+    }
+}
+
+impl Drop for UpdateStream {
+    fn drop(&mut self) {
+        let _entered = RUNTIME.enter();
+        drop(self.stream.get_mut().take());
+    }
+}
+
 /// A host's port: TCP and UDP, every address, both handed to the same admission.
 #[derive(uniffi::Object)]
 pub struct Listener {
     port: u16,
     answerer: transport::Answerer,
     listener: Mutex<Option<transport::Listener>>,
+    updates: Mutex<Option<tokio::sync::mpsc::Receiver<transport::UpdateRequest>>>,
     closed: watch::Sender<bool>,
 }
 
@@ -523,11 +616,13 @@ impl Listener {
         let config = tls::server_config(&identity.0, AcceptedKeys::Any)
             .map_err(|error| PinnaceError::Identity { detail: error.to_string() })?;
         let address = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
-        let listener = on_runtime(transport::Listener::bind(address, Arc::new(config))).await?;
+        let mut listener = on_runtime(transport::Listener::bind(address, Arc::new(config))).await?;
+        let updates = listener.take_updates();
         Ok(Arc::new(Listener {
             port: listener.local_addr().port(),
             answerer: listener.answerer(),
             listener: Mutex::new(Some(listener)),
+            updates: Mutex::new(updates),
             closed: watch::Sender::new(false),
         }))
     }
@@ -571,11 +666,33 @@ impl Listener {
         .await
     }
 
+    /// The next `version = 0` update request from a TLS-verified peer. `Closed` once the listener is.
+    pub async fn next_update(&self) -> Result<Arc<UpdateRequest>, PinnaceError> {
+        on_runtime(async {
+            let mut closed = self.closed.subscribe();
+            let mut updates = self.updates.lock().await;
+            let Some(rx) = updates.as_mut() else { return Err(PinnaceError::Closed) };
+            let request = tokio::select! {
+                request = rx.recv() => request,
+                _ = closed.wait_for(|closed| *closed) => None,
+            };
+            if *self.closed.borrow() {
+                *updates = None;
+            }
+            let request = request.ok_or(PinnaceError::Closed)?;
+            Ok(Arc::new(UpdateRequest { request }))
+        })
+        .await
+    }
+
     /// Stops listening. An `accept` waiting returns `Closed`; connections already accepted go on.
     pub fn close(&self) {
         self.closed.send_replace(true);
         if let Ok(mut listener) = self.listener.try_lock() {
             *listener = None;
+        }
+        if let Ok(mut updates) = self.updates.try_lock() {
+            *updates = None;
         }
     }
 }
@@ -655,6 +772,11 @@ impl PathGroup {
     /// calls it once `confirmed`. Over TCP to a saved address instead, where the network drops UDP.
     pub async fn connect(&self) -> Result<Arc<Connection>, PinnaceError> {
         Ok(Connection::new(on_runtime(self.paths.connect()).await?))
+    }
+
+    /// Opens a `version = 0` bootstrap update stream over the best way confirmed (or TCP fallback).
+    pub async fn update(&self) -> Result<Arc<UpdateStream>, PinnaceError> {
+        Ok(UpdateStream::new(on_runtime(self.paths.update()).await?))
     }
 
     /// Returns once no way is being confirmed: if `best` is nil then, the host answered over none.

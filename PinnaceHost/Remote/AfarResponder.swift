@@ -61,15 +61,15 @@ nonisolated final class AfarResponder: Sendable {
   }
 
   /// Answers `offer` in a task of its own, so the channel goes on reading: gathers candidates (see `servers(for:)`),
-  /// hands the agent to the QUIC listener, sends the answer over `sendAnswer`, and waits for ICE to pick a pair. Later
-  /// deliveries of the same `offer.attempt`, by any channel, are ignored.
+  /// hands the agent to the QUIC listener, sends the answer over `sendAnswer`, and waits for ICE to pick a pair.
+  /// Empty offers and later deliveries of the same `offer.attempt`, by any channel, are ignored.
   func answer(
     _ offer: SignalBody.Ice,
     from phone: String,
     via channel: String,
     sendAnswer: @escaping @Sendable (SignalBody.Ice) async throws -> Void
   ) {
-    guard claimAttempt(offer.attempt) else { return }
+    guard !offer.candidates.isEmpty, claimAttempt(offer.attempt) else { return }
     Task { await respond(to: offer, from: phone, via: channel, sendAnswer: sendAnswer) }
   }
 
@@ -85,6 +85,18 @@ nonisolated final class AfarResponder: Sendable {
       })
       let candidates = try await agent.candidates()
       let credentials = try await agent.credentials()
+      guard !candidates.isEmpty else {
+        log.notice(
+          "Attempt \(offer.attempt.prefix(8), privacy: .public) via \(channel, privacy: .public): gathered no candidates"
+        )
+        // An empty answer ends the phone's attempt now instead of at its answer timeout.
+        try await sendAnswer(
+          SignalBody.Ice(
+            attempt: offer.attempt, ufrag: credentials.ufrag, pwd: credentials.pwd, candidates: [], nat: .unknown
+          )
+        )
+        return
+      }
       let mapping = try await agent.mapping()
       try await agent.addRemote(candidates: offer.candidates, mapping: offer.nat.core)
       log.notice(

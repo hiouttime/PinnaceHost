@@ -106,12 +106,17 @@ final class DeviceTrust {
     watchForChanges()
   }
 
+  /// Whether `key` has already authenticated with this Mac's login password.
+  func isApproved(_ key: String) -> Bool {
+    approved.contains { $0.key == key }
+  }
+
   /// What the phone with `key` has to do to connect. A key neither approved nor on the account looks at iCloud again
   /// first, for a phone that joined the account since the last look. Unknown keys that arrive while a look waits or
   /// runs share it, and looks begin at least `accountLookGap` apart: a run of unknown connections can't keep CloudKit
   /// busy, and each still gets a look of its own within seconds, so it can't crowd out a phone that just joined.
   func standing(of key: String, sameTailnetAccount: Bool = false) async -> Standing {
-    if approved.contains(where: { $0.key == key }) { return .approved }
+    if isApproved(key) { return .approved }
     if sameTailnetAccount || isOnAccount(key) { return .onAccount }
     guard directory != nil else { return .unknown }
     let look = accountLook ?? Task {

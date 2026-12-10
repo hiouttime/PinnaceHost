@@ -9,10 +9,10 @@ use tokio::net::{TcpListener, UdpSocket};
 use tokio::task::JoinHandle;
 
 use super::stream::accept_stream;
-use super::{Carrier, Connection, Error, Listener, PathKind, Paths, stream};
+use super::{Accepted, Carrier, Connection, Error, Listener, PathKind, Paths, UpdateStream, stream};
 use crate::identity::Identity;
 use crate::tls::{AcceptedKeys, client_config, server_config};
-use crate::wire::{self, BOTTLE, Channel, Frame, MAX_ADMISSION_CONTROL, Peer, SESSION_PING_AFTER, VIDEO_PART};
+use crate::wire::{self, BOTTLE, Channel, Frame, MAX_ADMISSION_CONTROL, Peer, SESSION_PING_AFTER, UpdateStage, VIDEO_PART};
 
 /// Connects to a host over QUIC only, with its UDP address as the one way to it.
 async fn connect_quic(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
@@ -57,6 +57,20 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     stream::tls_handshake(io, address, config).await?.finish().await
+}
+
+async fn connect_update_stream<S>(io: S, address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<UpdateStream, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    stream::tls_handshake(io, address, config).await?.finish_update().await
+}
+
+fn expect_session(accepted: Accepted) -> Connection {
+    match accepted {
+        Accepted::Session(connection) => connection,
+        Accepted::Update(_) => panic!("expected a session connection"),
+    }
 }
 
 fn loopback() -> SocketAddr {
@@ -111,7 +125,7 @@ async fn stream_pair(buffer: usize) -> (Connection, Connection) {
         accept_stream(host_io, loopback(), host_config(&host, AcceptedKeys::only([client.key()]))),
         connect_stream(client_io, loopback(), client_side(&client, &host))
     );
-    (accepted.unwrap(), connected.unwrap())
+    (expect_session(accepted.unwrap()), connected.unwrap())
 }
 
 /// A host's connection and a client's, over QUIC on loopback. The listener has to outlive them.
@@ -185,7 +199,7 @@ async fn stream_carrier_runs_over_any_byte_stream() {
         accept_stream(host_io, loopback(), server),
         connect_stream(client_io, loopback(), client_side(&client, &host))
     );
-    let (mut accepted, connected) = (accepted.unwrap(), connected.unwrap());
+    let (mut accepted, connected) = (expect_session(accepted.unwrap()), connected.unwrap());
     connected.send(control(b"tunnel")).await.unwrap();
     assert_eq!(accepted.recv().await.unwrap(), control(b"tunnel"));
 }
@@ -390,7 +404,7 @@ async fn connect_falls_back_to_the_stream_carrier_when_only_tcp_answers() {
     let connected = connected.unwrap();
     assert_eq!(connected.carrier(), Carrier::Stream);
     assert_eq!(connected.address(), address);
-    assert_eq!(accepted.unwrap().peer_key(), client.key());
+    assert_eq!(expect_session(accepted.unwrap()).peer_key(), client.key());
 }
 
 /// The reason for `Paths`: a session that began over a relay goes on over a direct way found after it, without
@@ -548,5 +562,51 @@ async fn stream_carrier_negotiates_x25519_mlkem768_end_to_end() {
     let (c_res, s_res) = tokio::join!(connect_stream(c_io, addr, client_cfg), accept_stream(s_io, addr, server_cfg));
     // Both ends offer only X25519MLKEM768, so a handshake that finishes negotiated it.
     c_res.unwrap();
-    s_res.unwrap();
+    expect_session(s_res.unwrap());
+}
+
+#[tokio::test]
+async fn update_stream_exchanges_stages_and_deduplicates_keepalives() {
+    let (host, client) = host_and_client();
+    let (host_io, client_io) = tokio::io::duplex(64 * 1024);
+    let (accepted, stream) = tokio::join!(
+        accept_stream(host_io, loopback(), host_config(&host, AcceptedKeys::Any)),
+        connect_update_stream(client_io, loopback(), client_side(&client, &host))
+    );
+    let Accepted::Update(request) = accepted.unwrap() else { panic!("expected an update request") };
+    let mut stream = stream.unwrap();
+    assert_eq!(request.peer_key(), client.key());
+    assert_eq!(stream.peer_key(), host.key());
+
+    request.send(UpdateStage::Checking).await.unwrap();
+    request.send(UpdateStage::Checking).await.unwrap();
+    request.send(UpdateStage::Installing).await.unwrap();
+    request.send(UpdateStage::Restarting).await.unwrap();
+    // A host drops the request as soon as it has sent the last stage; that stage still arrives.
+    drop(request);
+
+    assert_eq!(stream.next().await.unwrap(), Some(UpdateStage::Checking));
+    assert_eq!(stream.next().await.unwrap(), Some(UpdateStage::Installing));
+    assert_eq!(stream.next().await.unwrap(), Some(UpdateStage::Restarting));
+    assert_eq!(stream.next().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn quic_update_stream_delivers_the_last_stage_after_the_host_drops_the_request() {
+    let (host, client) = host_and_client();
+    let mut listener = Listener::bind(loopback(), host_config(&host, AcceptedKeys::Any)).await.unwrap();
+    let paths = Paths::new(client_side(&client, &host)).unwrap();
+    paths.add_udp(listener.local_addr(), "address".into(), PathKind::Direct, false).await.unwrap();
+    let mut updates = listener.take_updates().unwrap();
+    let (request, stream) = tokio::join!(updates.recv(), paths.update());
+    let (request, mut stream) = (request.unwrap(), stream.unwrap());
+    assert_eq!(request.peer_key(), client.key());
+
+    request.send(UpdateStage::Checking).await.unwrap();
+    request.send(UpdateStage::Refused).await.unwrap();
+    drop(request);
+
+    assert_eq!(stream.next().await.unwrap(), Some(UpdateStage::Checking));
+    assert_eq!(stream.next().await.unwrap(), Some(UpdateStage::Refused));
+    assert_eq!(stream.next().await.unwrap(), None);
 }

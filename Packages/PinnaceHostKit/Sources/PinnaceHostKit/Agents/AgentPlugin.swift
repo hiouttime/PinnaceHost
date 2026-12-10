@@ -180,6 +180,9 @@ public actor AgentHub {
     return plugin
   }
 
+  /// The sessions watching at least one thread.
+  public var watchingSessions: Set<UUID> { Set(watches.filter { !$0.value.isEmpty }.keys) }
+
   public func watch(
     sessionID: UUID, provider: String, id: String, send: @escaping @Sendable (ControlResponse) -> Void
   ) {
