@@ -101,7 +101,7 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource, @unchecked Sendab
     self.pool = pool!
     super.init()
     device = CMIOExtensionDevice(
-      localizedName: String(localized: .VirtualCamera.cameraName), deviceID: Camera.deviceID, legacyDeviceID: nil,
+      localizedName: "Pinnace Camera", deviceID: Camera.deviceID, legacyDeviceID: nil,
       source: self)
     let frameDuration = CMTime(value: 1, timescale: Camera.fps)
     let streamFormat = CMIOExtensionStreamFormat(

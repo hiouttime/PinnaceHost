@@ -43,7 +43,7 @@ build it too.
   again when the session ends.
 - **Privacy screen.** While you are connected, the Mac's own displays are covered, so no one at the desk sees the
   session.
-- **iPhone as a camera.** The optional "Pinnace 摄像头" camera puts your iPhone's camera in FaceTime, Zoom and every
+- **iPhone as a camera.** The optional "Pinnace Camera" puts your iPhone's camera in FaceTime, Zoom and every
   other camera app on the Mac.
 - **Connects from anywhere.** On the same network your device finds the Mac by itself. From afar the two connect
   directly through NATs, with a relay in your own Cloudflare account to fall back on.
@@ -92,7 +92,7 @@ Your devices talk to each other directly, and everything else the host uses is a
 - **Your own Cloudflare.** Remote connections use resources in *your* Cloudflare account (a D1 database as a mailbox
   for connection requests, and a Realtime TURN key), signed in to with OAuth and PKCE. The tokens stay in the Mac's
   keychain. Finding a direct path also asks public STUN servers for the Mac's public address.
-- **Camera only when used.** The iPhone's camera is on only while an app on the Mac is using "Pinnace 摄像头".
+- **Camera only when used.** The iPhone's camera is on only while an app on the Mac is using "Pinnace Camera".
 - **Visible at the Mac.** While a device is connected, the privacy screen tells anyone at the Mac that it is in use
   remotely, and the menu bar shows how many devices are connected.
 

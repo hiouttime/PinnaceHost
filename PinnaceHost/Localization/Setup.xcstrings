@@ -266,31 +266,31 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请在「系统设置」›「通用」›「登录项与扩展」中允许「Pinnace 摄像头」。"
+            "value" : "请在「系统设置」›「通用」›「登录项与扩展」中允许「Pinnace Camera」。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請在「系統設定」›「一般」›「登入項目與延伸功能」中允許「Pinnace 相機」。"
+            "value" : "請在「系統設定」›「一般」›「登入項目與延伸功能」中允許「Pinnace Camera」。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「システム設定」>「一般」>「ログイン項目と機能拡張」で「Pinnace カメラ」を許可してください。"
+            "value" : "「システム設定」>「一般」>「ログイン項目と機能拡張」で「Pinnace Camera」を許可してください。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Разрешите «Камера Pinnace» в разделе «Системные настройки» › «Основные» › «Объекты входа и расширения»."
+            "value" : "Разрешите «Pinnace Camera» в разделе «Системные настройки» › «Основные» › «Объекты входа и расширения»."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sistem Ayarları › Genel › Giriş Öğeleri ve Uzantılar’da “Pinnace Kamera” için izin verin."
+            "value" : "Sistem Ayarları › Genel › Giriş Öğeleri ve Uzantılar’da “Pinnace Camera” için izin verin."
           }
         }
       }
@@ -392,31 +392,31 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "安装后，Mac 上的应用可以把 iPhone 当作「Pinnace 摄像头」使用；只有它们在使用时，iPhone 才会开启摄像头。"
+            "value" : "安装后，Mac 上的应用可以把 iPhone 当作「Pinnace Camera」使用；只有它们在使用时，iPhone 才会开启摄像头。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "安裝後，Mac 上的 App 可以把 iPhone 當作「Pinnace 相機」使用；只有它們在使用時，iPhone 才會開啟相機。"
+            "value" : "安裝後，Mac 上的 App 可以把 iPhone 當作「Pinnace Camera」使用；只有它們在使用時，iPhone 才會開啟相機。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "インストールすると、Mac 上の App が iPhone を「Pinnace カメラ」として使用できます。iPhone のカメラは、App が使用しているときだけオンになります。"
+            "value" : "インストールすると、Mac 上の App が iPhone を「Pinnace Camera」として使用できます。iPhone のカメラは、App が使用しているときだけオンになります。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "После установки приложения на Mac смогут использовать iPhone как «Камера Pinnace»; камера iPhone включается, только пока они её используют."
+            "value" : "После установки приложения на Mac смогут использовать iPhone как «Pinnace Camera»; камера iPhone включается, только пока они её используют."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yüklendikten sonra Mac’teki uygulamalar iPhone’unuzu “Pinnace Kamera” olarak kullanabilir; iPhone kamerayı yalnızca onlar kullanırken açar."
+            "value" : "Yüklendikten sonra Mac’teki uygulamalar iPhone’unuzu “Pinnace Camera” olarak kullanabilir; iPhone kamerayı yalnızca onlar kullanırken açar."
           }
         }
       }
