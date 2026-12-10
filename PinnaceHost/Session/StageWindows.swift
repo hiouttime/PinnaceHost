@@ -79,9 +79,9 @@ final class StageWindows {
   }
 
   /// Puts window `id` on the stage, replying `launched` or `launchFailed`.
-  func show(window id: CGWindowID, of processIdentifier: pid_t? = nil, reply: (ControlResponse) -> Void) async {
+  func show(window id: CGWindowID, reply: (ControlResponse) -> Void) async {
     await launch(showing: id, reply: reply) { room throws(LaunchError) in
-      try await launcher.show(window: id, of: processIdentifier, in: room)
+      try await launcher.show(window: id, in: room)
     }
   }
 
@@ -102,12 +102,11 @@ final class StageWindows {
     let start = ContinuousClock.now
     while ContinuousClock.now - start < .seconds(10) {
       try? await Task.sleep(for: .milliseconds(100))
-      guard let focus = await frontmostStandardWindow(), focus.id != focusBefore, focus.id != placement?.windowID
+      guard let focus = await frontmostStandardWindow(), focus.id != focusBefore, focus.id != placement?.windowID,
+            !windowsBefore.contains(focus.id) || focus.app.bundleURL?.path == path
       else { continue }
-      let app = NSRunningApplication(processIdentifier: focus.pid)
-      guard !windowsBefore.contains(focus.id) || app?.bundleURL?.path == path else { continue }
-      reply(.awaitingWindow(appName: app?.localizedName ?? ""))
-      return await show(window: focus.id, of: focus.pid, reply: reply)
+      reply(.awaitingWindow(appName: focus.app.localizedName ?? ""))
+      return await show(window: focus.id, reply: reply)
     }
   }
 
@@ -224,7 +223,7 @@ final class StageWindows {
 
   private func resumeUnderlyingWindow() async {
     while placement == nil, launching == 0, let underlying = kept.last(where: isOnStage) {
-      await show(window: underlying.windowID, of: underlying.processIdentifier) { [self] response in
+      await show(window: underlying.windowID) { [self] response in
         if case .launched = response { tellController(.launched) }
       }
       if placement == nil { kept.removeAll { $0.windowID == underlying.windowID } }
@@ -386,11 +385,10 @@ final class StageWindows {
   }
 
   /// Follows focus from the shown window: within the same app without covering the stream (pulling auxiliary panels such
-  /// as Quick Look onto the stage if they opened elsewhere), or into another regular app when the shown window is still
-  /// open on the stage.
+  /// as Quick Look onto the stage if they opened elsewhere), or into another app with a Dock icon, or a helper showing
+  /// its windows, when the shown window is still open on the stage.
   func focusChanged() async {
-    guard let placed = placement, launching == 0,
-          let app = TargetApp.frontmost, app.activationPolicy == .regular
+    guard let placed = placement, launching == 0, let app = TargetApp.frontmost, TargetApp.dockApp(of: app) != nil
     else { return }
 
     if app.processIdentifier != placed.processIdentifier {
@@ -407,7 +405,7 @@ final class StageWindows {
 
     if let focus, focus.id != placed.windowID, focus.kind == .standard,
        windowsAtPlacement?.contains(focus.id) == false || isStillShowing(placed) {
-      await show(window: focus.id, of: placed.processIdentifier, reply: tellController)
+      await show(window: focus.id, reply: tellController)
     } else {
       await syncButtons(focus: focus)
     }
@@ -425,7 +423,7 @@ final class StageWindows {
         let isNew = windowsAtPlacement?.contains(focus.id) == false
         if isNew || reusableSince.map({ ContinuousClock.now - $0 >= .milliseconds(350) }) == true {
           follow = nil
-          return await show(window: focus.id, of: pid, reply: tellController)
+          return await show(window: focus.id, reply: tellController)
         }
         if app.isFinishedLaunching, reusableSince == nil { reusableSince = .now }
       } else {
@@ -461,11 +459,12 @@ final class StageWindows {
     return CGDisplayBounds(stage.id).intersects(frame.insetBy(dx: 2, dy: 2))
   }
 
-  private func frontmostStandardWindow() async -> (id: CGWindowID, pid: pid_t)? {
-    guard let app = TargetApp.frontmost, app.activationPolicy == .regular,
+  /// The frontmost app's focused standard window, and the app with a Dock icon that shows it.
+  private func frontmostStandardWindow() async -> (id: CGWindowID, app: NSRunningApplication)? {
+    guard let app = TargetApp.frontmost, let owner = TargetApp.dockApp(of: app),
           let focus = await launcher.focusedWindow(of: app.processIdentifier), focus.kind == .standard
     else { return nil }
-    return (focus.id, app.processIdentifier)
+    return (focus.id, owner)
   }
 
   /// Where `placement`'s window goes back to, off the stage. macOS remembers the display a window was on by its ID, so a

@@ -11,10 +11,11 @@ extension AXUIElement {
     TargetApp.allows(pid: pid) ? AXUIElementCreateApplication(pid) : nil
   }
 
-  /// Whether this element belongs to a guest process rather than the host itself (local check, zero IPC).
-  var isGuestElement: Bool {
+  /// The process the element belongs to, 0 when unknown (local check, zero IPC).
+  var processIdentifier: pid_t {
     var id: pid_t = 0
-    return AXUIElementGetPid(self, &id) == .success && TargetApp.allows(pid: id)
+    AXUIElementGetPid(self, &id)
+    return id
   }
 
   /// The attribute's value, or nil when the element has none or its app didn't answer.

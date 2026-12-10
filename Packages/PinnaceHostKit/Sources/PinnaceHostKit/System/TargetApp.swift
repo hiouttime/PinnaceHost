@@ -28,6 +28,21 @@ public enum TargetApp {
     return identifier.map { !excludedBundles.contains($0) } ?? true
   }
 
+  /// The targetable app with a Dock icon whose windows `app` shows: `app` itself, or the app that started it, as Steam
+  /// starts Steam Helper, the Chromium browser process that owns every Steam window. Nil for a menu bar extra or agent
+  /// of its own.
+  public static func dockApp(of app: NSRunningApplication) -> NSRunningApplication? {
+    guard allows(app) else { return nil }
+    if app.activationPolicy == .regular { return app }
+    var info = proc_bsdshortinfo()
+    let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+    guard proc_pidinfo(app.processIdentifier, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size,
+          let parent = NSRunningApplication(processIdentifier: pid_t(info.pbsi_ppid)),
+          parent.activationPolicy == .regular, allows(parent)
+    else { return nil }
+    return parent
+  }
+
   /// The frontmost Mac app when it is a targetable guest app (`nil` while `PinnaceHost` itself is active).
   public static var frontmost: NSRunningApplication? {
     guard let app = NSWorkspace.shared.frontmostApplication, allows(app) else { return nil }

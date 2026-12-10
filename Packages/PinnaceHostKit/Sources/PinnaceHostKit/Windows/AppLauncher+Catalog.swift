@@ -68,10 +68,11 @@ extension AppLauncher {
   }
 
   private func windows() async -> [LauncherWindow] {
+    // Each window owner's app with a Dock icon: a helper app's windows, such as Steam Helper's, are listed as its app's.
     let apps = Dictionary(
-      NSWorkspace.shared.runningApplications
-        .filter { $0.activationPolicy == .regular && TargetApp.allows($0) }
-        .map { ($0.processIdentifier, $0) },
+      NSWorkspace.shared.runningApplications.compactMap { app in
+        TargetApp.dockApp(of: app).map { (app.processIdentifier, $0) }
+      },
       uniquingKeysWith: { first, _ in first }
     )
     let info = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []

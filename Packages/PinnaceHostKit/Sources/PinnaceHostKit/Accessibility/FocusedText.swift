@@ -50,7 +50,9 @@ public struct FocusedText: @unchecked Sendable {
   /// take typing: a container that reports a settable selection, as Electron's do, doesn't.
   public init?(_ element: AXUIElement) {
     let role = element.value(kAXRoleAttribute) as? String
-    guard element.isGuestElement, [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(role) else { return nil }
+    guard TargetApp.allows(pid: element.processIdentifier),
+          [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(role)
+    else { return nil }
     self.element = element
   }
 

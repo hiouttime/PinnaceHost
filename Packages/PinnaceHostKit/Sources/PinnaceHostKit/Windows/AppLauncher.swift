@@ -29,51 +29,56 @@ public struct AppLauncher: Sendable {
     let step = { (name: String) in
       log.notice("Open \(path, privacy: .public): \(name, privacy: .public) at \(ContinuousClock.now - start, privacy: .public)")
     }
-    let wasRunning = NSWorkspace.shared.runningApplications.contains { $0.bundleURL?.path == path }
+    // Whether the app was running is told by its process, not its path: LaunchServices brings forward a running copy with
+    // the same bundle identifier wherever it lives, as /Applications/Steam.app does the Steam client in Application Support.
+    let running = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.activates = true
-    // Only events about every window come, as none is watched. A running app reopened brings back its windows, or opens
-    // one, within 0.4 s as logged, so 2 s is all one that does neither is waited for, as Parallels Desktop with its
-    // virtual machine suspended.
-    let wait: Double = wasRunning ? 2 : 30
-    let events = WindowServer.events(for: wait)
-    let processIdentifier: pid_t
+    let opened: NSRunningApplication
     do {
-      processIdentifier = try await NSWorkspace.shared.openApplication(at: appURL, configuration: configuration)
-        .processIdentifier
+      opened = try await NSWorkspace.shared.openApplication(at: appURL, configuration: configuration)
     } catch {
       throw .openFailed(error.localizedDescription)
     }
-    guard let app = AXUIElement.guestApplication(processIdentifier) else { throw .noWindow }
+    let pid = opened.processIdentifier
+    guard let app = AXUIElement.guestApplication(pid) else { throw .noWindow }
+    let wasRunning = running.contains(pid)
     step(wasRunning ? "reopened" : "launched")
-    // An app without a Dock icon, as one in the status bar or in the background, opens no window by being opened, so
-    // only one it already has open is shown.
-    let hasDockIcon = NSRunningApplication(processIdentifier: processIdentifier)?.activationPolicy == .regular
+    // An app can show its windows from a helper app it starts, as Steam shows all of them from Steam Helper, its Chromium
+    // browser process, and keeps a single 1×1 window itself.
+    let find = {
+      app.standardWindow ?? NSWorkspace.shared.runningApplications.lazy
+        .filter { $0.processIdentifier != pid && TargetApp.dockApp(of: $0)?.processIdentifier == pid }
+        .compactMap { AXUIElementCreateApplication($0.processIdentifier).standardWindow }
+        .first
+    }
+    // Only events about every window come, as none is watched. A running app reopened brings back its windows, or opens
+    // one, within 0.4 s as logged, so 2 s is all one that does neither is waited for, as Parallels Desktop with its
+    // virtual machine suspended. The wait starts once the app runs: Steam updating itself took 30 s to open.
+    let wait: Double = wasRunning ? 2 : 30
     // A cold launch can take many seconds before its first window, and a running app without windows opens one when
     // reopened. Accessibility lists the window by the time the window server puts it on a Space, so it is looked for
     // then, or when a Space changes, as reopening an app on another Space does, or when the app itself says a window
-    // came forward.
+    // came forward. An app without a Dock icon, as one in the status bar or in the background, opens no window by being
+    // opened, so only one it already has open is shown.
+    let hasDockIcon = opened.activationPolicy == .regular
     let found = hasDockIcon
-      ? await check({ app.standardWindow }, on: events.merged(withWindowNotificationsOf: processIdentifier))
-      : app.standardWindow
+      ? await check(find, on: WindowServer.events(for: wait).merged(withWindowNotificationsOf: pid))
+      : find()
     guard let window = found else {
       let why = hasDockIcon ? "in \(Int(wait)) s" : "having no Dock icon"
       log.error("\(path, privacy: .public) showed no standard window, \(why, privacy: .public); AX lists \(app.windows.count) windows")
       throw .noWindow
     }
-    step("standard window found")
-    return try await place(window, of: app, processIdentifier: processIdentifier, in: room, step: step)
+    step("standard window of pid \(window.processIdentifier) found")
+    return try await place(window, in: room, step: step)
   }
 
   /// Puts window `id` filling the area `room` gives for it, like `open(appAt:in:)`.
   @concurrent
-  public func show(
-    window id: UInt32, of processIdentifier: pid_t? = nil, in room: WindowArea
-  ) async throws(LaunchError) -> WindowPlacement {
+  public func show(window id: UInt32, in room: WindowArea) async throws(LaunchError) -> WindowPlacement {
     guard AXIsProcessTrusted() else { throw .notTrusted }
-    guard let pid = processIdentifier ?? WindowServer.ownerPID(of: id),
-          let app = AXUIElement.guestApplication(pid)
-    else { throw .windowNotFound }
+    guard let app = WindowServer.ownerPID(of: id).flatMap(AXUIElement.guestApplication) else { throw .windowNotFound }
     // A hung app is given up on after 1 s, as the window it would show isn't going to come any sooner.
     AXUIElementSetMessagingTimeout(app, 1)
     let start = ContinuousClock.now
@@ -89,11 +94,9 @@ public struct AppLauncher: Sendable {
     let listed = current.contains { $0.windowID == id }
     // AX lists only the windows on each display's current Space; bringing the app forward switches to its Space.
     if !listed { app.set(kAXFrontmostAttribute, true as CFBoolean) }
-    guard let window = await check(find, on: events) else {
-      throw missingWindow(id, of: app, processIdentifier: pid)
-    }
+    guard let window = await check(find, on: events) else { throw missingWindow(id, of: app) }
     step(listed ? "window found" : "window found after bringing its app forward")
-    return try await place(window, of: app, processIdentifier: pid, in: room, step: step)
+    return try await place(window, in: room, step: step)
   }
 
   /// Presses the close button of window `id`. When `waitForClose` is true (as from the launcher), waits up to 2 s and
@@ -101,15 +104,11 @@ public struct AppLauncher: Sendable {
   @concurrent
   public func close(window id: UInt32, waitForClose: Bool = true) async throws(LaunchError) -> Bool {
     guard AXIsProcessTrusted() else { throw .notTrusted }
-    guard let pid = WindowServer.ownerPID(of: id),
-          let app = AXUIElement.guestApplication(pid)
-    else { throw .windowNotFound }
+    guard let app = WindowServer.ownerPID(of: id).flatMap(AXUIElement.guestApplication) else { throw .windowNotFound }
     // A hung app is given up on after 1 s, like `show`.
     AXUIElementSetMessagingTimeout(app, 1)
     guard let current = app.answeringWindows else { throw .notResponding(AXError.cannotComplete.rawValue) }
-    guard let window = app.window(id, in: current) else {
-      throw missingWindow(id, of: app, processIdentifier: pid)
-    }
+    guard let window = app.window(id, in: current) else { throw missingWindow(id, of: app) }
     guard let button = window.element(kAXCloseButtonAttribute) else { throw .cannotClose }
     let events = waitForClose ? WindowServer.events(watching: [id], for: 2) : nil
     let pressed = AXUIElementPerformAction(button, kAXPressAction as CFString)
@@ -124,14 +123,14 @@ public struct AppLauncher: Sendable {
   /// Logs what the window server and Accessibility know of window `id`, which Accessibility didn't list, and tells
   /// a window that is gone from one Accessibility can't reach. See them with
   /// `log show --last 10m --predicate 'category == "AppLauncher"'`.
-  private func missingWindow(_ id: UInt32, of app: AXUIElement, processIdentifier: pid_t) -> LaunchError {
+  private func missingWindow(_ id: UInt32, of app: AXUIElement) -> LaunchError {
     let info = WindowServer.info(of: id)
     var raw: CFTypeRef?
     let axError = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &raw)
     let listed = (raw as? [AXUIElement] ?? []).compactMap(\.windowID)
-    let running = NSRunningApplication(processIdentifier: processIdentifier)
+    let running = NSRunningApplication(processIdentifier: app.processIdentifier)
     log.error("""
-      Window \(id) of \(running?.bundleIdentifier ?? "pid \(processIdentifier)", privacy: .public) not in AX: \
+      Window \(id) of \(running?.bundleIdentifier ?? "pid \(app.processIdentifier)", privacy: .public) not in AX: \
       window server has it \(info != nil), on screen \(info?[kCGWindowIsOnscreen as String] as? Bool ?? false), \
       layer \(info?[kCGWindowLayer as String] as? Int ?? -1), \
       bounds \(String(describing: info?[kCGWindowBounds as String]), privacy: .public); \
@@ -221,8 +220,7 @@ public struct AppLauncher: Sendable {
     // As in `show`: a window on a Space that isn't current is listed only once its app is brought forward.
     if !current.contains(where: { $0.windowID == placement.windowID }) { app.set(kAXFrontmostAttribute, true as CFBoolean) }
     guard let window = await check(find, on: events) else {
-      let why = missingWindow(placement.windowID, of: app, processIdentifier: placement.processIdentifier)
-      return step("window not found, \(why.description)")
+      return step("window not found, \(missingWindow(placement.windowID, of: app).description)")
     }
     step("window found")
     // Put in full screen from the phone, it can't move until it has left.
@@ -252,8 +250,12 @@ public struct AppLauncher: Sendable {
   /// animation of about a second on the way in and again on the way out. Each step is passed to `step` to be logged
   /// with the time since the launch began.
   private func place(
-    _ window: AXUIElement, of app: AXUIElement, processIdentifier: pid_t, in room: WindowArea, step: (String) -> Void
+    _ window: AXUIElement, in room: WindowArea, step: (String) -> Void
   ) async throws(LaunchError) -> WindowPlacement {
+    // Brought forward, and later restored, through the process that owns the window, which may be a helper of the app
+    // opened.
+    let processIdentifier = window.processIdentifier
+    let app = AXUIElementCreateApplication(processIdentifier)
     // Windows without an ID can't be found again, so 0 leaves them where they end up.
     let windowID = window.windowID ?? 0
     // Asked before the window moves, so the display is already the size it needs when it arrives.
