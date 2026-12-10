@@ -18,6 +18,7 @@ private let log = Logger.host("VirtualDisplay")
 public final class VirtualDisplay {
   private static let vendorID: UInt32 = 0x5049
   private static let productID: UInt32 = 0x4E41
+  private static let serialKey = "VirtualDisplaySerial"
   private static let maxPixels = 4096
   /// macOS `CoreDisplay` synthesizes `@2x` HiDPI modes only once a virtual display's pixel side reaches 1600 px (800 pt);
   /// `area` on top of the canvas has no lower bound.
@@ -26,9 +27,11 @@ public final class VirtualDisplay {
   private static let perceptualQuantizer: UInt32 = 1
 
   private let display: CGVirtualDisplay
+  private let serial: UInt32
   /// The usable stage viewport in points requested by the operating client.
   public private(set) var viewport: DisplaySize
-  /// The active usable stage area in points (`viewport` scaled up by `pointScale` when a window needs more room).
+  /// The active usable stage area in points (`viewport` scaled up by `pointScale` when a window needs more room, or
+  /// fitted uniformly within the display's actual bounds if every serial carries a smaller saved `WindowServer` mode).
   public private(set) var areaSize: DisplaySize
   /// HDR only when the phone shows it: apps draw differently on an HDR display, and pay for it, even when the stream
   /// would show none of it.
@@ -43,7 +46,8 @@ public final class VirtualDisplay {
 
   /// Two when macOS gives the display its HiDPI mode, one on virtual machines that ignore `hiDPI = 1`.
   private var pixelsPerPoint = 2
-  /// Usable square side of the underlying `CGVirtualDisplay` canvas in points.
+  /// Usable square side of the underlying `CGVirtualDisplay` canvas in points, or `.max` once `WindowServer` refuses
+  /// mode changes on this display.
   private var canvasSide = 0
   /// Scale factor applied to `viewport` while making room for a window larger than `viewport`.
   public private(set) var pointScale = 1.0
@@ -63,33 +67,52 @@ public final class VirtualDisplay {
     descriptor.bluePrimary = CGPoint(x: 0.150, y: 0.060)
     descriptor.whitePoint = CGPoint(x: 0.3127, y: 0.3290)
     descriptor.terminationHandler = { _, _ in }
+
+    // A new `CGVirtualDisplay` starts on its 1x mode on first apply and switches to `@2x` on a subsequent mode change.
+    let initialSide = min(Self.maxPixels / 2 - Self.dockStrip, max(Self.minHiDPISide, viewport.width, viewport.height))
+    let probeWidth = max(1, initialSide - 1)
+    let probeHeight = initialSide + Self.dockStrip
     // ColorSync registers a device permanently per serial and re-reads its whole registry after display changes, so at
-    // most 4 serials are ever shared across active, spare, and departing displays.
-    guard let display = (1...4).firstNonNil({ (serial: UInt32) -> CGVirtualDisplay? in
-      descriptor.serialNum = serial
-      return CGVirtualDisplay(descriptor: descriptor)
-    }) else { return nil }
-    log.notice("Display \(display.displayID) made with serial \(descriptor.serialNum)")
-    self.display = display
+    // most 4 serials are ever shared. `WindowServer` also persists external mode overrides per serial; rotating past a
+    // serial whose probe fails to settle avoids a pinned resolution while keeping the pool bounded to 1...4.
+    let order = Self.serialOrder(startingAt: UInt32(UserDefaults.standard.integer(forKey: Self.serialKey)))
+    var picked: (display: CGVirtualDisplay, serial: UInt32, settled: Bool)?
+    for (index, candidateSerial) in order.enumerated() {
+      descriptor.serialNum = candidateSerial
+      guard let candidate = CGVirtualDisplay(descriptor: descriptor) else { continue }
+      if await Self.applyMode(
+        on: candidate, width: probeWidth, height: probeHeight, pixelsPerPoint: 2, highDynamicRange: highDynamicRange
+      ) {
+        UserDefaults.standard.set(Int(candidateSerial), forKey: Self.serialKey)
+        picked = (candidate, candidateSerial, true)
+        break
+      }
+      log.notice("Display \(candidate.displayID) on serial \(candidateSerial) kept a saved WindowServer mode")
+      if index == order.count - 1 {
+        UserDefaults.standard.set(Int(candidateSerial % 4 + 1), forKey: Self.serialKey)
+        picked = (candidate, candidateSerial, false)
+      }
+    }
+    guard let picked else { return nil }
+    log.notice("Display \(picked.display.displayID) made with serial \(picked.serial)")
+    self.display = picked.display
+    self.serial = picked.serial
     self.viewport = viewport
     self.areaSize = DisplaySize(width: max(2, viewport.width), height: max(2, viewport.height))
     self.highDynamicRange = highDynamicRange
+    if !picked.settled { self.canvasSide = .max }
     // The context only tells this instance's registration from another's, so `deinit` removes exactly this one.
     CGDisplayRegisterReconfigurationCallback(Self.arrangementChanged, Unmanaged.passUnretained(self).toOpaque())
 
-    // A new `CGVirtualDisplay` starts on its 1x mode on first apply and switches to `@2x` on a subsequent mode change.
-    let initial = clampedArea(width: viewport.width, height: viewport.height, chrome: Self.dockStrip)
-    let initialSide = max(Self.minHiDPISide, initial.width, initial.height)
-    let probeWidth = max(1, initialSide - 1)
-    await applyMode(width: probeWidth, height: initialSide + Self.dockStrip)
     Self.unmirrorPinnaceDisplays()
     menuBarHeight = measureMenuBar()
-    if let mode = CGDisplayCopyDisplayMode(id), mode.width == probeWidth, mode.pixelWidth == mode.width {
+    if let mode = CGDisplayCopyDisplayMode(id),
+       !picked.settled || mode.width != probeWidth * 2, mode.pixelWidth == mode.width {
       log.notice("Display \(self.id) has no HiDPI mode; using 1x mode")
       pixelsPerPoint = 1
     }
     await updateArea(scale: 1, restoringPhysical: savedPhysical)
-    if pixelsPerPoint == 2, let mode = CGDisplayCopyDisplayMode(id), mode.pixelWidth == mode.width {
+    if picked.settled, pixelsPerPoint == 2, let mode = CGDisplayCopyDisplayMode(id), mode.pixelWidth == mode.width {
       log.notice("Display \(self.id) has no HiDPI mode; using 1x mode")
       pixelsPerPoint = 1
       canvasSide = 0
@@ -99,6 +122,24 @@ public final class VirtualDisplay {
 
   deinit {
     CGDisplayRemoveReconfigurationCallback(Self.arrangementChanged, Unmanaged.passUnretained(self).toOpaque())
+  }
+
+  /// Serials `1...4` in ring order starting at `start` (or `1` when `start` is unset or out of range).
+  nonisolated static func serialOrder(startingAt start: UInt32) -> [UInt32] {
+    let base = (1...4).contains(start) ? start - 1 : 0
+    return (0..<4).map { (base + UInt32($0)) % 4 + 1 }
+  }
+
+  /// `size` scaled down uniformly, never up, to fit inside `bounds`, preserving aspect ratio.
+  nonisolated static func fit(_ size: DisplaySize, within bounds: DisplaySize) -> DisplaySize {
+    let w = max(2, size.width), h = max(2, size.height)
+    let bw = max(2, bounds.width), bh = max(2, bounds.height)
+    guard w > bw || h > bh else { return DisplaySize(width: w, height: h) }
+    if bw * h <= bh * w {
+      return DisplaySize(width: bw, height: max(2, min(bh, (h * bw + w / 2) / w)))
+    } else {
+      return DisplaySize(width: max(2, min(bw, (w * bh + h / 2) / h)), height: bh)
+    }
   }
 
   /// How many displays ColorSync keeps registered that aren't connected.
@@ -129,12 +170,13 @@ public final class VirtualDisplay {
   }
 
   /// Takes Pinnace's displays out of any mirror set, in either direction, writing that into the `DisplaySet` so it holds
-  /// next time.
+  /// next time. Returns whether any mirrored display was found.
   ///
   /// `WindowServer` remembers an arrangement per set of displays. A MacBook with its lid closed can bring the stage up
   /// mirrored onto its external one: that display then shows the stage, and AppKit lists only one screen for the set, the
   /// stage, so the privacy screen has nothing to cover.
-  private static func unmirrorPinnaceDisplays() {
+  @discardableResult
+  private static func unmirrorPinnaceDisplays() -> Bool {
     var online = [CGDirectDisplayID](repeating: 0, count: 16)
     var count: UInt32 = 0
     CGGetOnlineDisplayList(16, &online, &count)
@@ -143,14 +185,15 @@ public final class VirtualDisplay {
       guard target != kCGNullDirectDisplay else { return false }
       return CGDisplayVendorNumber(display) == vendorID || CGDisplayVendorNumber(target) == vendorID
     }
-    guard !mirrored.isEmpty else { return }
+    guard !mirrored.isEmpty else { return false }
     var config: CGDisplayConfigRef?
-    guard CGBeginDisplayConfiguration(&config) == .success, let config else { return }
+    guard CGBeginDisplayConfiguration(&config) == .success, let config else { return false }
     mirrored.forEach { display in
       log.notice("Display \(display) was mirrored with a Pinnace display; unmirroring")
       CGConfigureDisplayMirrorOfDisplay(config, display, kCGNullDirectDisplay)
     }
     CGCompleteDisplayConfiguration(config, .permanently)
+    return true
   }
 
   /// The part of the display where windows go, in global coordinates, top-left origin, as `CGDisplayBounds` gives them.
@@ -198,6 +241,14 @@ public final class VirtualDisplay {
     return DisplaySize(width: align(rawW * scale), height: align(rawH * scale))
   }
 
+  private var usableBounds: DisplaySize {
+    let size = CGDisplayBounds(id).size
+    return DisplaySize(
+      width: max(2, Int(size.width.rounded(.down))),
+      height: max(2, Int((size.height - CGFloat(menuBarHeight + Self.dockStrip)).rounded(.down)))
+    )
+  }
+
   private func updateArea(scale: Double, restoringPhysical saved: [CGDirectDisplayID: CGDisplayMode]? = nil) async {
     let chrome = menuBarHeight + Self.dockStrip
     let next = clampedArea(
@@ -205,51 +256,88 @@ public final class VirtualDisplay {
       height: Int((Double(max(viewport.height, 2)) * scale).rounded(.up)),
       chrome: chrome
     )
-    areaSize = next
     let maxSide = max(2, Self.maxPixels / pixelsPerPoint - chrome)
     let neededSide = min(maxSide, max(Self.minHiDPISide, next.width, next.height))
     if neededSide > canvasSide {
       let baseline = saved ?? Self.physicalModes(excluding: id)
       canvasSide = neededSide
-      await applyMode(width: neededSide, height: neededSide + chrome)
+      let settled = await Self.applyMode(
+        on: display, width: neededSide, height: neededSide + chrome,
+        pixelsPerPoint: pixelsPerPoint, highDynamicRange: highDynamicRange
+      )
+      if !settled {
+        canvasSide = .max
+        UserDefaults.standard.set(Int(serial % 4 + 1), forKey: Self.serialKey)
+      }
       Self.restorePhysicalModes(baseline)
     } else if let saved {
       Self.restorePhysicalModes(saved)
     }
+    let usable = usableBounds
+    var fitted = Self.fit(next, within: usable)
+    if fitted != next, pixelsPerPoint == 1 {
+      fitted = DisplaySize(width: max(2, fitted.width & ~1), height: max(2, fitted.height & ~1))
+    }
+    areaSize = fitted
+    if fitted != next {
+      log.error("Display \(self.id) offers \(usable.width)x\(usable.height) pt; fitted \(next.width)x\(next.height) to \(fitted.width)x\(fitted.height)")
+    }
     keepPointerInsideArea()
   }
 
-  private func applyMode(width: Int, height: Int) async {
-    guard !isSettled(width: width, height: height, allowFallback1x: false) else { return }
+  private static func applyMode(
+    on display: CGVirtualDisplay, width: Int, height: Int, pixelsPerPoint: Int, highDynamicRange: Bool
+  ) async -> Bool {
+    let id = display.displayID
+    if isSettled(id, width: width, height: height, pixelsPerPoint: pixelsPerPoint, allowFallback1x: false) {
+      return true
+    }
     let settings = CGVirtualDisplaySettings()
     settings.hiDPI = pixelsPerPoint == 2 ? 1 : 0
     settings.modes = [
       CGVirtualDisplayMode(
         width: UInt(width), height: UInt(height), refreshRate: 60,
-        transferFunction: highDynamicRange ? Self.perceptualQuantizer : 0
+        transferFunction: highDynamicRange ? perceptualQuantizer : 0
       )
     ]
     display.apply(settings)
-    for attempt in 0..<80 where !isSettled(width: width, height: height, allowFallback1x: true) {
-      if attempt == 8 { activateRegisteredMode(width: width, height: height) }
+    var unmirrored = false
+    var rejected = false
+    for attempt in 0..<80 where !isSettled(id, width: width, height: height, pixelsPerPoint: pixelsPerPoint, allowFallback1x: true) {
+      if attempt == 4, unmirrorPinnaceDisplays() {
+        unmirrored = true
+        display.apply(settings)
+      }
+      let activateAt = unmirrored ? 16 : 8
+      if attempt == activateAt, !activateRegisteredMode(on: id, width: width, height: height, pixelsPerPoint: pixelsPerPoint) {
+        rejected = true
+      }
+      // Once `CGConfigureDisplayWithDisplayMode` explicitly refuses the mode (error 1014 when `WindowServer`'s
+      // persistent store pins another resolution), waiting the remaining 1.75 s cannot succeed.
+      if rejected, attempt >= activateAt + 2 { break }
       try? await Task.sleep(for: .milliseconds(25))
     }
+    return isSettled(id, width: width, height: height, pixelsPerPoint: pixelsPerPoint, allowFallback1x: true)
   }
 
   /// Switches to the mode `apply` registered when WindowServer on Intel Macs leaves the virtual display at `1x1`.
-  private func activateRegisteredMode(width: Int, height: Int) {
+  /// Returns `false` when CoreGraphics explicitly refuses the mode change.
+  private static func activateRegisteredMode(
+    on id: CGDirectDisplayID, width: Int, height: Int, pixelsPerPoint: Int
+  ) -> Bool {
     let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
-    guard let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] else { return }
+    guard let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] else { return true }
     let candidate = modes.first {
       $0.width == width && $0.height == height
         && $0.pixelWidth == width * pixelsPerPoint && $0.pixelHeight == height * pixelsPerPoint
     } ?? modes.first { $0.width == width && $0.height == height }
-    guard let candidate, CGDisplayCopyDisplayMode(id)?.ioDisplayModeID != candidate.ioDisplayModeID else { return }
+    guard let candidate, CGDisplayCopyDisplayMode(id)?.ioDisplayModeID != candidate.ioDisplayModeID else { return true }
     var config: CGDisplayConfigRef?
-    guard CGBeginDisplayConfiguration(&config) == .success, let config else { return }
+    guard CGBeginDisplayConfiguration(&config) == .success, let config else { return true }
     CGConfigureDisplayWithDisplayMode(config, id, candidate, nil)
     let result = CGCompleteDisplayConfiguration(config, .forSession)
     log.notice("Activated virtual display mode \(candidate.width)x\(candidate.height)pt (\(candidate.pixelWidth)x\(candidate.pixelHeight)px): \(result.rawValue)")
+    return result == .success
   }
 
   /// Pulls a pointer located anywhere on this display into `area` so shrinking `area` never leaves the pointer outside
@@ -266,7 +354,9 @@ public final class VirtualDisplay {
     ))
   }
 
-  private func isSettled(width: Int, height: Int, allowFallback1x: Bool) -> Bool {
+  private static func isSettled(
+    _ id: CGDirectDisplayID, width: Int, height: Int, pixelsPerPoint: Int, allowFallback1x: Bool
+  ) -> Bool {
     let pixelWidth = width * pixelsPerPoint
     let pixelHeight = height * pixelsPerPoint
     guard let mode = CGDisplayCopyDisplayMode(id) else { return false }
