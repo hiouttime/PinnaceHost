@@ -33,7 +33,7 @@ public struct KeyInjector {
     if let code = Self.keyCodes[keysym] { return post(code, down: down, flags: held) }
     let value = keysym & 0x0100_0000 != 0 ? keysym & 0x00FF_FFFF : keysym
     guard let scalar = Unicode.Scalar(value) else { return }
-    type(Character(scalar), down: [down])
+    post(Character(scalar), down: down)
   }
 
   /// Releases every modifier still held, as when the phone went with one down. Caps Lock is a toggle the phone set on
@@ -45,24 +45,23 @@ public struct KeyInjector {
 
   /// Types `text`, with the modifiers held.
   public mutating func type(_ text: String) {
-    text.forEach { type($0, down: [true, false]) }
+    text.forEach { character in
+      post(character, down: true)
+      post(character, down: false)
+    }
   }
 
   /// Presses the character's own key when the layout has one, so shortcuts such as ⌘C work; anything else, such as
   /// Chinese, goes in as the character itself.
-  private mutating func type(_ character: Character, down: [Bool]) {
+  private mutating func post(_ character: Character, down: Bool) {
     if layout.isEmpty { layout = Self.readLayout() }
-    if character == "\n" || character == "\r" { return down.forEach { post(0x24, down: $0, flags: held) } }
-    if let key = layout[character] {
-      return down.forEach { post(key.code, down: $0, flags: key.shift ? held.union(.maskShift) : held) }
-    }
+    if character.isNewline { return post(0x24, down: down, flags: held) }
+    if let key = layout[character] { return post(key.code, down: down, flags: key.shift ? held.union(.maskShift) : held) }
     let units = Array(String(character).utf16)
-    down.forEach { isDown in
-      let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: isDown)
-      event?.flags = held
-      event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-      event?.post(tap: .cghidEventTap)
-    }
+    let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+    event?.flags = held
+    event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+    event?.post(tap: .cghidEventTap)
   }
 
   private func post(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, type: CGEventType? = nil) {
