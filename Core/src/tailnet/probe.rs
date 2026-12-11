@@ -1,7 +1,8 @@
 //! Tailscale active path discovery (`Ping` / `Pong` / `Call` + Peer Relay `0x04..0x09` & RFC 8926 Geneve framing).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
+#[cfg(unix)]
 use nix::net::if_::InterfaceFlags;
 use rand::RngCore;
 
@@ -311,6 +312,7 @@ fn take<const N: usize>(bytes: &[u8]) -> [u8; N] {
 /// This device's addresses on its physical networks, each at the port of its family's socket. They are read off the
 /// interfaces, not asked of the routes: a VPN's or a virtual machine's network can own the route, and then the OS picks
 /// that network's address as the source. As Tailscale's own nodes do, every physical address is offered.
+#[cfg(unix)]
 pub fn local_lan_endpoints(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<SocketAddr> {
     let Ok(interfaces) = nix::ifaddrs::getifaddrs() else { return Vec::new() };
     let addresses = interfaces
@@ -319,10 +321,23 @@ pub fn local_lan_endpoints(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<So
             let address = ifa.address?;
             let ip = address
                 .as_sockaddr_in()
-                .map(|v4| IpAddr::V4(Ipv4Addr::from(v4.ip())))
+                .map(|v4| IpAddr::V4(std::net::Ipv4Addr::from(v4.ip())))
                 .or_else(|| address.as_sockaddr_in6().map(|v6| IpAddr::V6(v6.ip())))?;
             Some((ifa.interface_name, ip))
         });
+    lan_endpoints_of(addresses, v4_port, v6_port)
+}
+
+/// This device's addresses on its physical networks, each at the port of its family's socket (see the Unix one).
+/// Windows names an adapter for people ("Ethernet", "Tailscale"), so the names are compared in lowercase, and a
+/// point-to-point adapter, which is how a VPN's shows, is left out.
+#[cfg(windows)]
+pub fn local_lan_endpoints(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<SocketAddr> {
+    let Ok(interfaces) = if_addrs::get_if_addrs() else { return Vec::new() };
+    let addresses = interfaces
+        .into_iter()
+        .filter(|interface| interface.is_oper_up() && !interface.is_p2p)
+        .map(|interface| (interface.name.to_lowercase(), interface.ip()));
     lan_endpoints_of(addresses, v4_port, v6_port)
 }
 
@@ -427,7 +442,7 @@ mod tests {
         assert_eq!(gp.vni, 0x026b);
         assert_eq!(gp.payload, wire.as_slice());
 
-        let src_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 41641);
+        let src_v4 = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 41641);
         let addr_v6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 51234);
         let ep = RelayEndpoint {
             server_disco: r.public_bytes(),

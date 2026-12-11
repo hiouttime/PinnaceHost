@@ -1,0 +1,502 @@
+//! The phone's touches and keys, as the PC's own mouse and keyboard, through `SendInput`. One thread takes them in the
+//! order they came, so a press never overtakes the move before it.
+//!
+//! Like the Mac host's `StagePointer`, it runs a flick's glide here rather than on the phone, so the network's jitter
+//! doesn't make it stutter. And as a Mac's ⌘ is a PC's Ctrl, ⌘C copies and ⌘V pastes.
+//!
+//! Windows doesn't let an app's input reach a window that runs as administrator unless the app does too.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use pinnace_ffi::codec::{InputEvent, MagnifyPhase, ScrollGesturePhase};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC_EX, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME,
+    VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT,
+    VK_RMENU, VK_RSHIFT, VK_TAB, VK_UP, VkKeyScanW,
+};
+use windows::Win32::Foundation::POINT;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+};
+
+use crate::capture::Stage;
+
+/// Wheel units per point scrolled: a notch is 120, and scrolls about 60 points.
+const WHEEL_PER_POINT: f64 = 2.0;
+/// Ctrl+wheel units per unit of pinch: zooming in by a tenth takes about a notch.
+const WHEEL_PER_MAGNIFICATION: f64 = 1200.0;
+
+enum Command {
+    Event(InputEvent),
+    Text(String),
+}
+
+pub struct Injector {
+    commands: mpsc::Sender<Command>,
+}
+
+impl Injector {
+    pub fn start(stage: Stage) -> Self {
+        let (commands, received) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("pinnace-input".into())
+            .spawn(move || Pointer::new(stage).run(received))
+            .expect("a thread for input");
+        Injector { commands }
+    }
+
+    pub fn event(&self, event: InputEvent) {
+        let _ = self.commands.send(Command::Event(event));
+    }
+
+    pub fn text(&self, text: String) {
+        let _ = self.commands.send(Command::Text(text));
+    }
+
+    /// Ends the thread, which lets go of every button and key still held first.
+    pub fn stop(self) {}
+}
+
+struct Glide {
+    /// Points per second.
+    velocity: (f64, f64),
+    last: Instant,
+}
+
+struct Pointer {
+    stage: Stage,
+    buttons: u8,
+    /// What scrolling has moved that didn't make a whole wheel unit yet.
+    residual: (f64, f64),
+    glide: Option<Glide>,
+    pinching: bool,
+    keys: Keys,
+}
+
+impl Pointer {
+    fn new(stage: Stage) -> Self {
+        Pointer { stage, buttons: 0, residual: (0.0, 0.0), glide: None, pinching: false, keys: Keys::default() }
+    }
+
+    fn run(mut self, commands: mpsc::Receiver<Command>) {
+        loop {
+            let command = if self.glide.is_some() {
+                match commands.recv_timeout(Duration::from_millis(8)) {
+                    Ok(command) => Some(command),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match commands.recv() {
+                    Ok(command) => Some(command),
+                    Err(_) => break,
+                }
+            };
+            match command {
+                Some(Command::Event(event)) => self.event(event),
+                Some(Command::Text(text)) => self.keys.type_text(&text),
+                None => self.glide_on(),
+            }
+        }
+        self.release();
+    }
+
+    /// The point at fractions `x`, `y` of the stage, kept inside it, as `SendInput`'s 0–65535 over the virtual desktop.
+    fn absolute(&self, x: f64, y: f64) -> (i32, i32) {
+        let stage = self.stage;
+        let px = f64::from(stage.left) + x.clamp(0.0, 1.0) * f64::from(stage.width - 1);
+        let py = f64::from(stage.top) + y.clamp(0.0, 1.0) * f64::from(stage.height - 1);
+        // SAFETY: plain metrics queries.
+        let (left, top, width, height) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
+            )
+        };
+        (
+            ((px - f64::from(left)) * 65535.0 / f64::from(width - 1)).round() as i32,
+            ((py - f64::from(top)) * 65535.0 / f64::from(height - 1)).round() as i32,
+        )
+    }
+
+    fn move_to(&self, x: f64, y: f64) -> INPUT {
+        let (dx, dy) = self.absolute(x, y);
+        mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, dx, dy, 0)
+    }
+
+    fn event(&mut self, event: InputEvent) {
+        match event {
+            InputEvent::Pointer { x, y, buttons } => {
+                let mut inputs = vec![self.move_to(x, y)];
+                for (bit, down, up) in [
+                    (1, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+                    (2, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+                    (4, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+                ] {
+                    match (self.buttons & bit != 0, buttons & bit != 0) {
+                        (false, true) => inputs.push(mouse(down, 0, 0, 0)),
+                        (true, false) => inputs.push(mouse(up, 0, 0, 0)),
+                        _ => {}
+                    }
+                }
+                self.buttons = buttons;
+                send(&inputs);
+                if log::log_enabled!(log::Level::Debug) {
+                    let mut cursor = POINT::default();
+                    // SAFETY: an out-parameter that lives for the call.
+                    let _ = unsafe { GetCursorPos(&mut cursor) };
+                    log::debug!("Pointer ({x:.4}, {y:.4}) buttons {buttons} put the cursor at ({}, {})", cursor.x, cursor.y);
+                }
+            }
+            InputEvent::Scroll { x, y, dx, dy, phase } => {
+                let points = self.stage.points();
+                let delta = (dx * points.width.0 as f64, dy * points.height.0 as f64);
+                match phase {
+                    ScrollGesturePhase::MomentumBegan => {
+                        self.glide = Some(Glide { velocity: delta, last: Instant::now() });
+                        send(&[self.move_to(x, y)]);
+                    }
+                    ScrollGesturePhase::MomentumEnded => self.glide = None,
+                    _ => {
+                        self.glide = None;
+                        send(&[self.move_to(x, y)]);
+                        self.scroll(delta);
+                    }
+                }
+            }
+            InputEvent::Magnify { x, y, amount, phase } => {
+                if !self.pinching {
+                    self.pinching = true;
+                    self.residual = (0.0, 0.0);
+                    send(&[self.move_to(x, y), key(VK_LCONTROL, true)]);
+                }
+                self.wheel(amount * WHEEL_PER_MAGNIFICATION, 0.0);
+                if phase == MagnifyPhase::Ended {
+                    self.pinching = false;
+                    send(&[key(VK_LCONTROL, false)]);
+                }
+            }
+            InputEvent::Key { keysym, down } => self.keys.key(keysym, down),
+        }
+    }
+
+    /// Scrolls by `delta` points: content following a finger that moves down scrolls up, as on a phone.
+    fn scroll(&mut self, delta: (f64, f64)) {
+        self.wheel(delta.1 * WHEEL_PER_POINT, -delta.0 * WHEEL_PER_POINT);
+    }
+
+    fn wheel(&mut self, vertical: f64, horizontal: f64) {
+        let total = (self.residual.0 + vertical, self.residual.1 + horizontal);
+        let whole = (total.0.trunc(), total.1.trunc());
+        self.residual = (total.0 - whole.0, total.1 - whole.1);
+        let mut inputs = Vec::new();
+        if whole.0 != 0.0 {
+            inputs.push(mouse(MOUSEEVENTF_WHEEL, 0, 0, whole.0 as i32));
+        }
+        if whole.1 != 0.0 {
+            inputs.push(mouse(MOUSEEVENTF_HWHEEL, 0, 0, whole.1 as i32));
+        }
+        send(&inputs);
+    }
+
+    /// One step of a flick's glide: UIScrollView's normal deceleration, which the phone also follows, keeping 0.998 of
+    /// the velocity every millisecond, until it slows to a stop.
+    fn glide_on(&mut self) {
+        let Some(glide) = self.glide.as_mut() else { return };
+        let now = Instant::now();
+        let elapsed = now.duration_since(glide.last).as_secs_f64();
+        glide.last = now;
+        let decay = 0.998f64.powf(elapsed * 1000.0);
+        glide.velocity = (glide.velocity.0 * decay, glide.velocity.1 * decay);
+        let velocity = glide.velocity;
+        if velocity.0.hypot(velocity.1) <= 20.0 {
+            self.glide = None;
+            return;
+        }
+        self.scroll((velocity.0 * elapsed, velocity.1 * elapsed));
+    }
+
+    /// Lets go of whatever is held: a phone gone mid-drag would leave it held, and the PC's own clicks with it.
+    fn release(&mut self) {
+        let mut inputs = Vec::new();
+        for (bit, up) in [(1, MOUSEEVENTF_LEFTUP), (2, MOUSEEVENTF_RIGHTUP), (4, MOUSEEVENTF_MIDDLEUP)] {
+            if self.buttons & bit != 0 {
+                inputs.push(mouse(up, 0, 0, 0));
+            }
+        }
+        if self.pinching {
+            inputs.push(key(VK_LCONTROL, false));
+        }
+        send(&inputs);
+        self.buttons = 0;
+        self.keys.release();
+    }
+}
+
+/// Keys by X11 keysym (section 8), with modifiers held across them.
+///
+/// The phone's characters go in as the characters themselves (`KEYEVENTF_UNICODE`), not as the PC's keys: the phone
+/// composed them with its own keyboard, so neither the PC's Caps Lock nor its input method may change them, and
+/// Microsoft Pinyin, in Chinese, would take letters typed on keys as pinyin and spaces as picking a word. Only a
+/// shortcut, a character with Ctrl, ⌘ or Alt held, presses the character's own key, which is what shortcuts read.
+#[derive(Default)]
+struct Keys {
+    /// What each key held down pressed, so its release lets go of the same.
+    held: HashMap<u32, Vec<INPUT>>,
+    /// When a character last went in as itself, for `send_paced`.
+    last_character: Option<Instant>,
+}
+
+/// The least time between two halves of characters typed as themselves (see `send_paced`).
+const CHARACTER_GAP: Duration = Duration::from_millis(8);
+
+/// The modifier keys. ⌘ is Ctrl, so a Mac's shortcuts do on a PC what they do on a Mac.
+fn modifier(keysym: u32) -> Option<VIRTUAL_KEY> {
+    Some(match keysym {
+        0xFFE1 => VK_LSHIFT,
+        0xFFE2 => VK_RSHIFT,
+        0xFFE3 | 0xFFEB => VK_LCONTROL,
+        0xFFE4 | 0xFFEC => VK_RCONTROL,
+        0xFFE7 | 0xFFE9 => VK_LMENU,
+        0xFFE8 | 0xFFEA => VK_RMENU,
+        0xFFE5 => VK_CAPITAL,
+        _ => return None,
+    })
+}
+
+fn named(keysym: u32) -> Option<VIRTUAL_KEY> {
+    Some(match keysym {
+        0xFF08 => VK_BACK,
+        0xFF09 => VK_TAB,
+        0xFF0D | 0xFF8D => VK_RETURN,
+        0xFF1B => VK_ESCAPE,
+        0xFFFF => VK_DELETE,
+        0xFF63 => VK_INSERT,
+        0xFF50 => VK_HOME,
+        0xFF57 => VK_END,
+        0xFF55 => VK_PRIOR,
+        0xFF56 => VK_NEXT,
+        0xFF51 => VK_LEFT,
+        0xFF52 => VK_UP,
+        0xFF53 => VK_RIGHT,
+        0xFF54 => VK_DOWN,
+        0xFFBE..=0xFFC9 => VIRTUAL_KEY(VK_F1.0 + (keysym - 0xFFBE) as u16),
+        _ => return None,
+    })
+}
+
+/// The character a keysym types: Latin-1 as itself, anything else as `0x0100_0000 | scalar`.
+fn character(keysym: u32) -> Option<char> {
+    let value = if keysym & 0x0100_0000 != 0 { keysym & 0x00FF_FFFF } else { keysym };
+    match value {
+        0x20..=0x7E | 0xA0..=0xFF => char::from_u32(value),
+        0x0100.. if keysym & 0x0100_0000 != 0 => char::from_u32(value),
+        _ => None,
+    }
+}
+
+impl Keys {
+    fn key(&mut self, keysym: u32, down: bool) {
+        if !down {
+            if let Some(pressed) = self.held.remove(&keysym) {
+                let released: Vec<INPUT> = pressed.iter().rev().map(released).collect();
+                self.send_paced(&released);
+            }
+            return;
+        }
+        if self.held.contains_key(&keysym) {
+            // A repeat of a key already down: press its key again, as holding it would.
+            if let Some(pressed) = self.held.get(&keysym) {
+                let again = pressed.iter().filter(|input| !is_shift(input)).copied().collect::<Vec<_>>();
+                self.send_paced(&again);
+            }
+            return;
+        }
+        let pressed = if let Some(vk) = modifier(keysym).or_else(|| named(keysym)) {
+            vec![key(vk, true)]
+        } else if let Some(character) = character(keysym) {
+            if self.shortcut_held() { self.shortcut_down(character) } else { unicode_down(character) }
+        } else {
+            log::debug!("No key for keysym {keysym:#x}");
+            return;
+        };
+        self.send_paced(&pressed);
+        self.held.insert(keysym, pressed);
+    }
+
+    /// Sends `inputs`, a moment after the last character typed as itself: an app reading
+    /// through the Text Services Framework, as Notepad does, takes a quicker run of such characters in out of order,
+    /// or as copies of one, as it does from a burst.
+    fn send_paced(&mut self, inputs: &[INPUT]) {
+        let characters = inputs.iter().any(is_character);
+        // Any key right after a character waits too, so that Enter doesn't overtake the word before it.
+        if let Some(last) = self.last_character {
+            std::thread::sleep(CHARACTER_GAP.saturating_sub(last.elapsed()));
+        }
+        send(inputs);
+        if characters {
+            self.last_character = Some(Instant::now());
+        }
+    }
+
+    fn shift_held(&self) -> bool {
+        self.held.contains_key(&0xFFE1) || self.held.contains_key(&0xFFE2)
+    }
+
+    /// Ctrl, ⌘, Alt or Meta down: the next key is a shortcut, not typing.
+    fn shortcut_held(&self) -> bool {
+        [0xFFE3, 0xFFE4, 0xFFE7, 0xFFE8, 0xFFE9, 0xFFEA, 0xFFEB, 0xFFEC].iter().any(|keysym| self.held.contains_key(keysym))
+    }
+
+    /// Presses the character's own key, as the shortcut it is part of reads it: ⌘W is Ctrl+W, never Ctrl+Shift+W,
+    /// whatever the letter's case or the PC's Caps Lock. Shift comes only from the phone's own Shift key, or for a sign
+    /// that needs it, as ⌘+ does. A character the layout has no key for goes in as itself.
+    fn shortcut_down(&self, character: char) -> Vec<INPUT> {
+        let mut units = [0u16; 2];
+        let encoded = character.encode_utf16(&mut units);
+        if encoded.len() == 1 {
+            // SAFETY: a plain layout query.
+            let scan = unsafe { VkKeyScanW(encoded[0]) };
+            let (vk, shift_state) = ((scan & 0xFF) as u16, ((scan >> 8) & 0xFF) as u8);
+            // -1 is no key; a key that needs Ctrl or Alt to type the character (AltGr layouts) goes in as the character.
+            if scan != -1 && shift_state & !1 == 0 {
+                let cased = character.is_alphabetic() && character.to_lowercase().ne(character.to_uppercase());
+                let mut inputs = Vec::new();
+                if shift_state & 1 != 0 && !cased && !self.shift_held() {
+                    inputs.push(key(VK_LSHIFT, true));
+                }
+                inputs.push(key(VIRTUAL_KEY(vk), true));
+                return inputs;
+            }
+        }
+        unicode_down(character)
+    }
+
+    /// Types `text` as characters, whatever the keyboard layout, a character at a time (see `send_paced`). A line
+    /// break is Enter.
+    fn type_text(&mut self, text: &str) {
+        for character in text.chars() {
+            let pressed =
+                if character == '\n' || character == '\r' { vec![key(VK_RETURN, true)] } else { unicode_down(character) };
+            self.send_paced(&pressed);
+            self.send_paced(&pressed.iter().map(released).collect::<Vec<_>>());
+        }
+    }
+
+    fn release(&mut self) {
+        let held: Vec<_> = self.held.drain().flat_map(|(_, pressed)| pressed.into_iter().rev()).collect();
+        // Caps Lock is a toggle the phone set on purpose, so it stays: releasing its key doesn't change it.
+        send(&held.iter().map(released).collect::<Vec<_>>());
+    }
+}
+
+/// The presses that type `character` as itself.
+fn unicode_down(character: char) -> Vec<INPUT> {
+    let mut units = [0u16; 2];
+    character.encode_utf16(&mut units).iter().map(|unit| unicode(*unit, true)).collect()
+}
+
+fn is_character(input: &INPUT) -> bool {
+    // SAFETY: the union is read as the keyboard input its type says it is.
+    input.r#type == INPUT_KEYBOARD && unsafe { input.Anonymous.ki.dwFlags } & KEYEVENTF_UNICODE == KEYEVENTF_UNICODE
+}
+
+fn is_shift(input: &INPUT) -> bool {
+    // SAFETY: every INPUT these keep is a keyboard one.
+    input.r#type == INPUT_KEYBOARD && unsafe { input.Anonymous.ki.wVk } == VK_LSHIFT
+}
+
+/// The release of a key press.
+fn released(input: &INPUT) -> INPUT {
+    let mut release = *input;
+    // SAFETY: every INPUT these keep is a keyboard one.
+    unsafe {
+        release.Anonymous.ki.dwFlags |= KEYEVENTF_KEYUP;
+    }
+    release
+}
+
+fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+        },
+    }
+}
+
+/// A key by its virtual key, with its scan code too, which games and remote sessions read rather than the virtual key.
+fn key(vk: VIRTUAL_KEY, down: bool) -> INPUT {
+    // SAFETY: a plain layout query.
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk.0), MAPVK_VK_TO_VSC_EX) };
+    let mut flags = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
+    // The arrows, Home, End, Page Up and Down, Insert, Delete and the right-hand Ctrl and Alt are extended keys.
+    if scan & 0xFF00 == 0xE000
+        || [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_INSERT, VK_DELETE, VK_RCONTROL, VK_RMENU]
+            .contains(&vk)
+    {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: vk, wScan: (scan & 0xFF) as u16, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+        },
+    }
+}
+
+fn unicode(unit: u16, down: bool) -> INPUT {
+    let flags = if down { KEYEVENTF_UNICODE } else { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+    }
+}
+
+fn send(inputs: &[INPUT]) {
+    if inputs.is_empty() {
+        return;
+    }
+    // SAFETY: `inputs` is a live slice of initialized INPUTs.
+    let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        // Blocked by UIPI: the window in front runs as administrator, or the secure desktop shows.
+        log::debug!("Windows took {sent} of {} input events", inputs.len());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keysyms_name_their_keys() {
+        assert_eq!(modifier(0xFFEB), Some(VK_LCONTROL), "⌘ is Ctrl");
+        assert_eq!(modifier(0xFFE7), Some(VK_LMENU), "⌥ is Alt");
+        assert_eq!(named(0xFFBE), Some(VK_F1));
+        assert_eq!(named(0xFFC9), Some(VIRTUAL_KEY(VK_F1.0 + 11)));
+        assert_eq!(character(0x61), Some('a'));
+        assert_eq!(character(0xE9), Some('é'));
+        assert_eq!(character(0x0100_4E2D), Some('中'));
+        assert_eq!(character(0x1F), None);
+    }
+
+    #[test]
+    fn releases_mirror_presses() {
+        let press = key(VK_LEFT, true);
+        let release = released(&press);
+        // SAFETY: keyboard inputs.
+        unsafe {
+            assert_eq!(release.Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, KEYEVENTF_KEYUP);
+            assert_eq!(release.Anonymous.ki.dwFlags & KEYEVENTF_EXTENDEDKEY, KEYEVENTF_EXTENDEDKEY);
+        }
+    }
+}

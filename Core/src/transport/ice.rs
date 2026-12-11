@@ -458,6 +458,12 @@ fn probe_targets(ip: IpAddr) -> Vec<SocketAddr> {
 }
 
 /// Raises the soft open-file limit to the hard one, up to 4096: a spray is a socket per port. Apple's start at 256.
+/// Windows has no such limit on sockets, so there is nothing to raise.
+#[cfg(windows)]
+fn raise_open_files() {}
+
+/// Raises the soft open-file limit to the hard one, up to 4096: a spray is a socket per port. Apple's start at 256.
+#[cfg(unix)]
 fn raise_open_files() {
     use nix::sys::resource::{Resource, getrlimit, setrlimit};
     let Ok((soft, hard)) = getrlimit(Resource::RLIMIT_NOFILE) else { return };
