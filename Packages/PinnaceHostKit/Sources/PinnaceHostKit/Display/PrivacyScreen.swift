@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// Covers the Mac's own displays while a phone uses it, so no one at the Mac sees the session: a window above
-/// everything, the menu bar and the Dock included, on every display but the phone's, saying what is going on.
+/// everything, the menu bar and the Dock included, on every display but the phone's, saying what is going on: that a
+/// phone uses the Mac, or, once its connection dropped, that the Mac waits for it and a key gives the Mac back.
 ///
 /// The windows belong to this app, so they go when it quits or crashes.
 ///
@@ -12,6 +13,8 @@ import SwiftUI
 @MainActor
 public final class PrivacyScreen {
   private var windows: [CGDirectDisplayID: NSWindow] = [:]
+  /// What every cover says, shared by their views.
+  private let state = CoverState()
 
   public init() {
     let connection = CGSDefaultConnection()
@@ -20,7 +23,9 @@ public final class PrivacyScreen {
   }
 
   /// Covers every display but `kept`, and follows displays that came, went or changed size since the last call.
-  public func cover(keeping kept: Set<CGDirectDisplayID>) {
+  /// `waiting`: no phone is connected, and the Mac holds the stage for one that dropped.
+  public func cover(keeping kept: Set<CGDirectDisplayID>, waiting: Bool) {
+    state.waiting = waiting
     let screens = Dictionary(
       NSScreen.screens.compactMap { screen in
         screen.displayID.map { ($0, screen) }
@@ -32,7 +37,7 @@ public final class PrivacyScreen {
       windows[$0.key] = nil
     }
     screens.forEach { id, screen in
-      let window = windows[id] ?? Self.window()
+      let window = windows[id] ?? Self.window(state)
       // Display changes come with every resize of the phone's display, and redrawing a cover that is already right flickers.
       if window.frame != screen.frame { window.setFrame(screen.frame, display: true) }
       if !window.isVisible { window.orderFrontRegardless() }
@@ -48,7 +53,7 @@ public final class PrivacyScreen {
     NSCursor.arrow.set()
   }
 
-  private static func window() -> NSWindow {
+  private static func window(_ state: CoverState) -> NSWindow {
     let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
     window.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
     window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
@@ -56,7 +61,7 @@ public final class PrivacyScreen {
     window.isOpaque = true
     window.isReleasedWhenClosed = false
     window.animationBehavior = .none
-    window.contentView = ClearPointerView(content: NSHostingView(rootView: Cover()))
+    window.contentView = ClearPointerView(content: NSHostingView(rootView: Cover(state: state)))
     return window
   }
 }
@@ -86,16 +91,26 @@ private final class ClearPointerView: NSView {
   override func mouseMoved(with event: NSEvent) { Self.clear.set() }
 }
 
+@MainActor @Observable
+private final class CoverState {
+  var waiting = false
+}
+
 private struct Cover: View {
+  let state: CoverState
+
   var body: some View {
     VStack(spacing: 18) {
-      Image(systemName: "iphone.gen3.radiowaves.left.and.right")
+      Image(systemName: state.waiting ? "dot.radiowaves.left.and.right" : "iphone.gen3.radiowaves.left.and.right")
         .font(.system(size: 64, weight: .light))
         .foregroundStyle(.white.opacity(0.85))
-      Text(.HostKit.privacyCoverTitle)
+        .symbolEffect(.variableColor.iterative, isActive: state.waiting)
+      // People who close the app to leave drop the connection instead, which keeps the Mac covered for a minute: the
+      // cover says how to have it back sooner.
+      Text(state.waiting ? LocalizedStringResource.HostKit.privacyCoverWaitingTitle : .HostKit.privacyCoverTitle)
         .font(.title.weight(.semibold))
         .foregroundStyle(.white)
-      Text(.HostKit.privacyCoverDetail)
+      Text(state.waiting ? LocalizedStringResource.HostKit.privacyCoverWaitingDetail : .HostKit.privacyCoverDetail)
         .font(.body)
         .foregroundStyle(.white.opacity(0.6))
     }

@@ -294,6 +294,90 @@
           }
         }
       }
+    },
+    "privacyCoverWaitingDetail" : {
+      "comment" : "Text under the title on the cover while the Mac waits for a dropped phone: any key, click or trackpad touch ends the wait.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Press any key to keep using this Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按下任意键以继续使用这台 Mac"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按下任意鍵以繼續使用這台 Mac"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この Mac を引き続き使用するには、いずれかのキーを押してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нажмите любую клавишу, чтобы продолжить работу с этим Mac."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu Mac'i kullanmaya devam etmek için herhangi bir tuşa basın."
+          }
+        }
+      }
+    },
+    "privacyCoverWaitingTitle" : {
+      "comment" : "Large text on the black cover over the Mac's own screen after the phone's connection dropped, while the Mac waits a minute for it to come back.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for the device to connect"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待设备连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待裝置連線"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスの接続を待っています"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидание подключения устройства"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cihazın bağlanması bekleniyor"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

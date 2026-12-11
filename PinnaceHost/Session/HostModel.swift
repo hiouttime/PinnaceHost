@@ -386,6 +386,7 @@ final class HostModel {
       }
     }
     held = (key, timer)
+    applyPrivacyScreen()
   }
 
   /// Ends a hold for good: the stage is put away, and the Mac locks again if it was locked for the phone.
@@ -485,7 +486,7 @@ final class HostModel {
       return
     }
     let keeping = Set([stage?.id, spareDisplay?.id].compactMap { $0 })
-    privacyScreen.cover(keeping: keeping)
+    privacyScreen.cover(keeping: keeping, waiting: viewers.isEmpty)
     if keyboardLayout == nil { keyboardLayout = KeyboardLayoutHold() }
     if dock == nil { dock = DockHold() }
   }
