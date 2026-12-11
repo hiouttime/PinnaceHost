@@ -19,13 +19,14 @@ final class StageWindows {
   /// A window was put on the stage, and the input focus may be on the stage with it.
   private let onPlaced: () -> Void
 
-  /// Where the window last put on the stage came from.
+  /// The window shown on the stage.
   private var placement: WindowPlacement?
-  /// Where the windows shown before the current one came from. They stay on the stage, behind the current one, so
-  /// showing one again only brings it forward; all go back when the last session ends.
+  /// The windows shown before the current one. They stay on the stage, behind the current one, so showing one again only
+  /// brings it forward; all go back when the last session ends.
   private var kept: [WindowPlacement] = []
-  /// Every window's frame just before the stage was last made. Making it brings back the windows macOS remembers on a
-  /// display with its ID, and their frames from then are where they go back to.
+  /// Where windows go back to: every window's frame just before the stage was last made or the spare taken for it, as
+  /// making it brings back the windows macOS remembers on a display with its ID, and each window's before it was last put
+  /// on the stage from the phone.
   private var homes: [CGWindowID: CGRect] = [:]
   /// Every window that existed when the last one was put on the stage: a window not among them is new.
   private var windowsAtPlacement: Set<CGWindowID>?
@@ -110,7 +111,8 @@ final class StageWindows {
     }
   }
 
-  /// The stage is about to be made: the windows' frames now are where those macOS brings onto it go back to.
+  /// The stage is about to be made, or the spare taken for it: the windows' frames now are where those that come onto it
+  /// go back to.
   func stageWillBeMade() {
     homes = WindowServer.frames()
   }
@@ -129,28 +131,26 @@ final class StageWindows {
     await syncButtons()
   }
 
-  /// The last session ended and the stage is no longer shown.
-  func stageClosed() {
-    cancelFollow(uncover: false)
-    windowsAtPlacement = nil
-    settling?.cancel()
-    settling = nil
-    clearControls()
-  }
-
-  /// Puts every window shown on the stage back where it came from, off `stageBounds`, and returns how many.
+  /// The last session ended and the stage is no longer shown: puts every window shown on it back where it came from, off
+  /// `stageBounds`, and returns how many. Those are the windows put there from the phone, and every other one there, as
+  /// macOS brings back the windows it remembers on a display with the stage's ID, and apps open new ones on it.
   func restoreAll(offStage stageBounds: CGRect) async -> Int {
     cancelFollow(uncover: false)
+    settling?.cancel()
+    settling = nil
+    windowsAtPlacement = nil
     let placed = [placement].compactMap { $0 } + kept
     placement = nil
     kept = []
     clearControls()
-    guard !placed.isEmpty else { return 0 }
     watchPlacements()
-    for placement in placed {
-      await launcher.restore(placement, to: homeFrame(of: placement, offStage: stageBounds))
+    let others = await launcher.windowsShown(in: stageBounds).filter { shown in
+      !placed.contains { $0.windowID == shown.windowID }
     }
-    return placed.count
+    for placement in placed + others {
+      await launcher.restore(placement, to: home(of: placement.windowID, offStage: stageBounds))
+    }
+    return placed.count + others.count
   }
 
   /// Runs `body` with the stage's usable area, made ready for the window it places, and replies `launched`, or
@@ -174,8 +174,7 @@ final class StageWindows {
       if let previous = placement, previous.windowID != windowID {
         placement = nil
         clearControls()
-        // Without an ID it can't be found again anyway.
-        if previous.windowID != 0 { kept.append(previous) }
+        kept.append(previous)
       }
       extraRoom = .zero
       let placed = try await body { [self] id in
@@ -183,8 +182,9 @@ final class StageWindows {
         return stage.area
       }
       step("window \(placed.windowID) placed")
-      // A window shown before keeps its first placement, which still knows where it came from; so does the shown one
-      // shown again.
+      if let frame = placed.frame { homes[placed.windowID] = frame }
+      // A window shown before keeps its first placement, which knows whether it was minimized or full screen; so does
+      // the shown one shown again.
       let earlier = kept.first { $0.windowID == placed.windowID }
       kept.removeAll { $0.windowID == placed.windowID }
       if placement == nil { placement = earlier ?? placed }
@@ -207,8 +207,7 @@ final class StageWindows {
   /// its launcher; when an earlier window is still on the stage underneath, it takes over instead.
   private func watchPlacements() {
     placementWatch?.cancel()
-    // A window without an ID was never found again anyway.
-    guard let windowID = placement?.windowID, windowID != 0 else { return placementWatch = nil }
+    guard let windowID = placement?.windowID else { return placementWatch = nil }
     placementWatch = Task {
       for await event in WindowServer.events(watching: [windowID]) where event == .closed(windowID) {
         guard placement?.windowID == windowID else { return }
@@ -239,7 +238,7 @@ final class StageWindows {
   private func settle() {
     settling?.cancel()
     clearControls()
-    guard let windowID = placement?.windowID, windowID != 0 else { return }
+    guard let windowID = placement?.windowID else { return }
     // Made before the task starts, so no change is missed meanwhile.
     let events = WindowServer.events(watching: [windowID], for: 15)
     settling = Task {
@@ -260,7 +259,7 @@ final class StageWindows {
   /// Fills the shown window to the stage's area, after the stage changed size or the window was placed. When its app
   /// answers and still keeps the window larger than the area, the stage gets more points so the rest of it shows.
   private func fitPlacedWindow(resized: Bool = false) async {
-    guard let stage = stage(), let placement, placement.windowID != 0 else { return }
+    guard let stage = stage(), let placement else { return }
     defer { placeButtons() }
     await makeRoom(for: placement.windowID, notify: !resized)
     guard let kept = await launcher.fill(placement, in: stage.area, resized: resized),
@@ -445,9 +444,7 @@ final class StageWindows {
   }
 
   private func isStillShowing(_ placed: WindowPlacement) -> Bool {
-    guard placed.windowID != 0,
-          let owner = NSRunningApplication(processIdentifier: placed.processIdentifier),
-          !owner.isTerminated, !owner.isHidden
+    guard let owner = NSRunningApplication(processIdentifier: placed.processIdentifier), !owner.isTerminated, !owner.isHidden
     else { return false }
     return WindowServer.isOnScreen(placed.windowID)
   }
@@ -467,15 +464,15 @@ final class StageWindows {
     return (focus.id, owner)
   }
 
-  /// Where `placement`'s window goes back to, off the stage. macOS remembers the display a window was on by its ID, so a
-  /// stage made again with the same ID brings the window back onto it, and its frame then is on the stage: its frame
-  /// from before the stage was made is used, or else, for a window that came after, it is centered on the Mac's display.
-  private func homeFrame(of placement: WindowPlacement, offStage stageBounds: CGRect) -> CGRect? {
-    guard let frame = placement.frame else { return nil }
-    if !stageBounds.contains(CGPoint(x: frame.midX, y: frame.midY)) { return frame }
-    if let home = homes[placement.windowID] { return home }
-    let display = CGDisplayBounds(CGMainDisplayID())
-    let size = CGSize(width: min(frame.width, display.width), height: min(frame.height, display.height))
-    return CGRect(x: display.midX - size.width / 2, y: display.midY - size.height / 2, width: size.width, height: size.height)
+  /// Window `id`'s home, unless it is off the Mac's own displays: off every display, or where the stage is, as for a
+  /// window an app parked left of the main display to keep for later, or one left on the spare when it was taken. Nil
+  /// also for a window opened on the stage.
+  private func home(of id: CGWindowID, offStage stageBounds: CGRect) -> CGRect? {
+    homes[id].flatMap { home in
+      let center = CGPoint(x: home.midX, y: home.midY)
+      var displays: UInt32 = 0
+      CGGetDisplaysWithPoint(center, 0, nil, &displays)
+      return displays > 0 && !stageBounds.contains(center) ? home : nil
+    }
   }
 }

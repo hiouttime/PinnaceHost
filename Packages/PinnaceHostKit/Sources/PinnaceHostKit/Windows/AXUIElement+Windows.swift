@@ -14,37 +14,26 @@ extension AXUIElement {
   /// The attribute and the frame Accessibility reports change as the animation starts, but the window server takes the
   /// window off screen until it ends, then brings it back in its new Space. A window moved before then snaps back to its
   /// old frame, or stays in the phone display's Space while drawn on another display, and disappears when the next
-  /// full-screen window takes that display. A window without an ID can't be followed, so it is left animating.
+  /// full-screen window takes that display.
   func setFullScreen(_ isOn: Bool) async -> Bool {
-    guard let id = windowID else {
-      set(fullScreenAttribute, isOn as CFBoolean)
-      return false
-    }
+    let id = windowID ?? 0
     let events = WindowServer.events(watching: [id], for: 3)
-    let begin = ContinuousClock.now
     set(fullScreenAttribute, isOn as CFBoolean)
-    let setDuration = ContinuousClock.now - begin
     // The window can come on screen once more as the animation starts, before it leaves; only a return counts.
     var hasLeftScreen = false
     for await event in events {
       if event == .orderedOut(id) { hasLeftScreen = true }
       if hasLeftScreen, event == .orderedIn(id) { return true }
     }
-    let waitDuration = ContinuousClock.now - begin
-    // A window already off screen, such as one on a Space that isn't shown, may never leave or return.
-    let axFullScreen = value(fullScreenAttribute) as? Bool
+    // A window already off screen, such as one on a Space that isn't shown, may never leave: it settled when it is on
+    // screen where Accessibility says, in the state asked for.
+    let fullScreen = value(fullScreenAttribute) as? Bool
     let axFrame = frame
-    let info = WindowServer.info(of: id)
-    let onScreen = info?[kCGWindowIsOnscreen as String] as? Bool == true
-    let serverFrame = info.flatMap(WindowServer.frame(in:))
-    let diagnosisDuration = ContinuousClock.now - begin - waitDuration
-    guard axFullScreen != isOn || !onScreen || serverFrame != axFrame else { return true }
+    let serverFrame = WindowServer.isOnScreen(id) ? WindowServer.frame(of: id) : nil
+    if fullScreen == isOn, serverFrame != nil, serverFrame == axFrame { return true }
     log.error("""
-      Window \(id) full screen \(isOn) not settled in 3 s: AX full screen \(axFullScreen.map(String.init) ?? "no answer", privacy: .public), \
-      AX frame \(String(describing: axFrame), privacy: .public); window server \
-      \(info == nil ? "doesn't list it" : onScreen ? "on screen at \(String(describing: serverFrame))" : "off screen", privacy: .public); \
-      timing: AX set \(setDuration, privacy: .public), events until \(waitDuration, privacy: .public), \
-      diagnosis \(diagnosisDuration, privacy: .public)
+      Window \(id) full screen \(isOn) not settled in 3 s: AX full screen \(String(describing: fullScreen), privacy: .public) \
+      at \(String(describing: axFrame), privacy: .public), window server \(String(describing: serverFrame), privacy: .public)
       """)
     return false
   }

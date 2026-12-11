@@ -209,6 +209,7 @@ final class HostModel {
     if stage == nil {
       let making = stageMaking ?? Task {
         defer { stageMaking = nil }
+        windows.stageWillBeMade()
         if let spareDisplay, spareDisplay.highDynamicRange == options.hdr {
           self.spareDisplay = nil
           await spareDisplay.resize(to: options.display)
@@ -217,7 +218,6 @@ final class HostModel {
         }
         // A spare of the other dynamic range, the phone's HDR setting changed since, goes first.
         spareDisplay = nil
-        windows.stageWillBeMade()
         stage = await VirtualDisplay(options.display, highDynamicRange: options.hdr)
       }
       stageMaking = making
@@ -333,7 +333,6 @@ final class HostModel {
     guard let stage else { return }
     let start = ContinuousClock.now
     self.stage = nil
-    windows.stageClosed()
     // Left on the stage, kept as the spare, the pointer would keep the Mac's attention on a display nobody sees: the
     // menu bar, the Dock and the windows of apps brought up next would go there. A posted move, unlike a warp, also
     // moves that attention.

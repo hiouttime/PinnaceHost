@@ -2,11 +2,11 @@ import ApplicationServices
 import CoreGraphics
 import PinnaceProtocol
 
-/// Where a window was before the launcher put it on the phone's display, so `AppLauncher.restore(_:to:)` can put it back.
+/// A window on the phone's display and how it was before it came, so `AppLauncher.restore(_:to:)` can put it back.
 public struct WindowPlacement: Sendable {
   public let processIdentifier: pid_t
   public let windowID: CGWindowID
-  /// Its frame outside full screen; nil when Accessibility didn't give one.
+  /// Its frame outside full screen before it came; nil when it was there already.
   public let frame: CGRect?
   let wasFullScreen: Bool
   let wasMinimized: Bool

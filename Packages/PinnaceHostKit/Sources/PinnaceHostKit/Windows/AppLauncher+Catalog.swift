@@ -111,8 +111,8 @@ extension AppLauncher {
         titles.merge(found, uniquingKeysWith: { first, _ in first })
       }
     }
-    // Apps such as WeChat and QQ keep windows ordered out that carry the app's title and show nothing; WeChat tells AX
-    // of no window at all, its main one included.
+    // Apps such as WeChat and QQ keep windows ordered out that carry the app's title, show nothing, and aren't listed to
+    // AX.
     let restorable = WindowServer.restorable(candidates.compactMap { window in
       window[kCGWindowIsOnscreen as String] as? Bool == true ? nil : window[kCGWindowNumber as String] as? UInt32
     })

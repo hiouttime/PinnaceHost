@@ -16,7 +16,7 @@ public struct AppLauncher: Sendable {
   public init() {}
 
   /// Where a window goes: the usable part of the phone's display, in global coordinates, top-left origin, as
-  /// `CGDisplayBounds` gives them, once the display is made ready for the window with the ID passed, 0 for none.
+  /// `CGDisplayBounds` gives them, once the display is made ready for the window with the ID passed.
   public typealias WindowArea = @MainActor @Sendable (CGWindowID) async -> CGRect
 
   /// Opens the app at `path` and puts its front window filling the area `room` gives for it.
@@ -85,18 +85,20 @@ public struct AppLauncher: Sendable {
     let step = { (name: String) in
       log.notice("Show window \(id): \(name, privacy: .public) at \(ContinuousClock.now - start, privacy: .public)")
     }
-    let find = { app.window(id) }
-    let events = WindowServer.events(watching: [id], for: 2)
-    guard let current = app.answeringWindows else {
-      step("app didn't answer")
-      throw .notResponding(AXError.cannotComplete.rawValue)
-    }
-    let listed = current.contains { $0.windowID == id }
-    // AX lists only the windows on each display's current Space; bringing the app forward switches to its Space.
-    if !listed { app.set(kAXFrontmostAttribute, true as CFBoolean) }
-    guard let window = await check(find, on: events) else { throw missingWindow(id, of: app) }
-    step(listed ? "window found" : "window found after bringing its app forward")
+    let window = try await reach(id, of: app)
+    step("window found")
     return try await place(window, in: room, step: step)
+  }
+
+  /// Window `id` of `app`. Accessibility lists only the windows on each display's current Space, so when it isn't listed
+  /// its app is brought forward, which switches to its Space, and it is waited for up to 2 s. A hung app is given up on
+  /// at once, as the window isn't going to come any sooner.
+  private func reach(_ id: CGWindowID, of app: AXUIElement) async throws(LaunchError) -> AXUIElement {
+    let events = WindowServer.events(watching: [id], for: 2)
+    guard let listed = app.answeringWindows else { throw .notResponding(AXError.cannotComplete.rawValue) }
+    if !listed.contains(where: { $0.windowID == id }) { app.set(kAXFrontmostAttribute, true as CFBoolean) }
+    guard let window = await check({ app.window(id) }, on: events) else { throw missingWindow(id, of: app) }
+    return window
   }
 
   /// Presses the close button of window `id`. When `waitForClose` is true (as from the launcher), waits up to 2 s and
@@ -204,45 +206,60 @@ public struct AppLauncher: Sendable {
     if window.frame.map({ !area.insetBy(dx: -2, dy: -2).contains($0) }) == true { place() }
   }
 
-  /// Puts a window back where it was before `open` or `show` moved it: at `frame`, then full screen or minimized again.
+  /// The windows on screen whose centers are in `bounds` and whose apps list them to Accessibility, so `restore(_:to:)`
+  /// can move them: the windows a person sees there, not the menu bars and helper windows apps keep there too.
   @concurrent
-  public func restore(_ placement: WindowPlacement, to frame: CGRect?) async {
+  public func windowsShown(in bounds: CGRect) async -> [WindowPlacement] {
+    let shown = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []).compactMap { info -> (id: CGWindowID, owner: pid_t)? in
+      guard info[kCGWindowLayer as String] as? Int == 0, let id = info[kCGWindowNumber as String] as? CGWindowID,
+            let owner = info[kCGWindowOwnerPID as String] as? pid_t, let frame = WindowServer.frame(in: info),
+            bounds.contains(CGPoint(x: frame.midX, y: frame.midY))
+      else { return nil }
+      return (id, owner)
+    }
+    return Dictionary(grouping: shown, by: \.owner).flatMap { owner, windows in
+      let app = AXUIElementCreateApplication(owner)
+      AXUIElementSetMessagingTimeout(app, 1)
+      let listed = Set((app.answeringWindows ?? []).compactMap(\.windowID))
+      return windows.filter { listed.contains($0.id) }.map {
+        WindowPlacement(processIdentifier: owner, windowID: $0.id, frame: nil, wasFullScreen: false, wasMinimized: false)
+      }
+    }
+  }
+
+  /// Puts the window of `placement` off the phone's display: out of full screen, at `home`, or else centered on the main
+  /// display at its size, then full screen or minimized again as it was before it came.
+  @concurrent
+  public func restore(_ placement: WindowPlacement, to home: CGRect?) async {
+    let id = placement.windowID
     let start = ContinuousClock.now
     let step = { (name: String) in
-      log.notice("Restore window \(placement.windowID): \(name, privacy: .public) at \(ContinuousClock.now - start, privacy: .public)")
+      log.notice("Restore window \(id): \(name, privacy: .public) at \(ContinuousClock.now - start, privacy: .public)")
     }
     let app = AXUIElementCreateApplication(placement.processIdentifier)
     AXUIElementSetMessagingTimeout(app, 1)
-    let find = { app.windows.first { $0.windowID == placement.windowID } }
-    let events = WindowServer.events(watching: [placement.windowID], for: 2)
-    // A hung app's window stays where it is, and the next window to come over doesn't wait on it.
-    guard let current = app.answeringWindows else { return step("app didn't answer, window left as it is") }
-    // As in `show`: a window on a Space that isn't current is listed only once its app is brought forward.
-    if !current.contains(where: { $0.windowID == placement.windowID }) { app.set(kAXFrontmostAttribute, true as CFBoolean) }
-    guard let window = await check(find, on: events) else {
-      return step("window not found, \(missingWindow(placement.windowID, of: app).description)")
+    let window: AXUIElement
+    do throws(LaunchError) {
+      window = try await reach(id, of: app)
+    } catch {
+      // A hung app's window stays where it is, and the next window to go back doesn't wait on it.
+      return step("\(error.description), left as it is")
     }
-    step("window found")
     // Put in full screen from the phone, it can't move until it has left.
     if window.value(fullScreenAttribute) as? Bool == true {
-      guard await window.setFullScreen(false) else {
-        return step("full screen exit didn't settle in 3 s, window left as it is")
-      }
+      guard await window.setFullScreen(false) else { return step("full screen exit didn't settle in 3 s, left as it is") }
       step("left full screen")
     }
-    guard let frame else { return step("done, no frame to restore") }
-    let tries = await window.setFrame(frame) { window.frame == frame }
-    // Whether the app took the frame and the window server didn't follow, or the app kept the window where it was.
-    step(tries.map { "frame \(frame) set \($0) times" } ?? """
-      frame \(frame) set 6 times, doesn't match: AX has \(String(describing: window.frame)), window server has \
-      \(String(describing: WindowServer.frame(of: placement.windowID))), position settable \
-      \(String(describing: window.isSettable(kAXPositionAttribute))), size settable \
-      \(String(describing: window.isSettable(kAXSizeAttribute))), app active \
-      \(NSRunningApplication(processIdentifier: placement.processIdentifier)?.isActive ?? false)
-      """)
+    let display = CGDisplayBounds(CGMainDisplayID())
+    guard let frame = home ?? WindowServer.frame(of: id).map({ frame in
+      let size = CGSize(width: min(frame.width, display.width), height: min(frame.height, display.height))
+      return CGRect(origin: origin(of: size, centeredIn: display), size: size)
+    }) else { return step("gone") }
+    let tries = await window.setFrame(frame) { self.matches(id, frame) }
+    step(tries.map { "\(frame) set \($0) times" } ?? "\(frame) set 6 times, at \(String(describing: WindowServer.frame(of: id)))")
     if placement.wasMinimized { window.set(kAXMinimizedAttribute, true as CFBoolean) }
     if placement.wasFullScreen { window.set(fullScreenAttribute, true as CFBoolean) }
-    step("done")
   }
 
   /// Moves the window into `area`, filling it, and brings it forward. It doesn't go full screen: with the Mac's
@@ -256,24 +273,22 @@ public struct AppLauncher: Sendable {
     // opened.
     let processIdentifier = window.processIdentifier
     let app = AXUIElementCreateApplication(processIdentifier)
-    // Windows without an ID can't be found again, so 0 leaves them where they end up.
-    let windowID = window.windowID ?? 0
+    // Found again by its ID alone, to be filled, followed and put back.
+    guard let windowID = window.windowID else { throw .cannotMove }
     // Asked before the window moves, so the display is already the size it needs when it arrives.
     let area = await room(windowID)
     let isInArea = { window.frame.map { area.contains(CGPoint(x: $0.midX, y: $0.midY)) } ?? false }
     let wasFullScreen = window.value(fullScreenAttribute) as? Bool == true
     let wasMinimized = window.value(kAXMinimizedAttribute) as? Bool == true
 
-    // Already on the phone's display, full screen or shown earlier in the session: it only comes forward. The session's
-    // first placement of it is kept.
+    // Already on the phone's display, full screen or shown earlier in the session: it only comes forward.
     if isInArea(), !wasMinimized {
       if !wasFullScreen { await fill(window, in: area, step: step) }
       AXUIElementPerformAction(window, kAXRaiseAction as CFString)
       app.set(kAXFrontmostAttribute, true as CFBoolean)
       step("window \(windowID) already here, raised")
       return WindowPlacement(
-        processIdentifier: processIdentifier, windowID: windowID, frame: wasFullScreen ? nil : window.frame,
-        wasFullScreen: false, wasMinimized: false
+        processIdentifier: processIdentifier, windowID: windowID, frame: nil, wasFullScreen: false, wasMinimized: false
       )
     }
 
