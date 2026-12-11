@@ -38,6 +38,8 @@ final class HostModel {
   @ObservationIgnored private var frontApp: FrontAppFeed?
   /// Tells the operating phone of the Mac's authentication prompt, which it can answer in place of the Mac.
   @ObservationIgnored private var authPrompt: AuthPromptFeed?
+  /// Keeps the Mac's pasteboard and the operating phone's in step; made while a display session runs.
+  @ObservationIgnored private var pasteboard: PasteboardFeed?
   /// Makes `stage` while sessions begin without one; they all wait for it.
   private var stageMaking: Task<Void, Never>?
   /// Sessions waiting for `stage`, which leave the set if their phone goes meanwhile.
@@ -412,6 +414,7 @@ final class HostModel {
       tellController: { [weak self] in self?.tellController($0) }
     )
     authPrompt = AuthPromptFeed(tellController: { [weak self] in self?.tellController($0) })
+    pasteboard = PasteboardFeed(tellController: { [weak self] in self?.tellController($0) })
     focusWatcher.start()
   }
 
@@ -446,6 +449,8 @@ final class HostModel {
     frontApp = nil
     authPrompt?.stop()
     authPrompt = nil
+    pasteboard?.stop()
+    pasteboard = nil
     return focusWatcher.stop()
   }
 
@@ -490,7 +495,7 @@ final class HostModel {
     switch request {
     // A Dock menu shows on the Mac as it is read, so only the operating phone opens one.
     case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem, .setTouchBarValue,
-      .unlock, .fetchDockMenu, .pressDockMenuItem:
+      .unlock, .fetchDockMenu, .pressDockMenuItem, .setPasteboard:
       guard id == controller else { return }
     case .sendPrompt, .answerRequest, .interruptThread, .renameThread, .forkThread, .revertThread, .compactThread,
       .startReview, .sendTerminalInput, .startThread:
@@ -559,6 +564,8 @@ final class HostModel {
       }
     case .pressDockMenuItem(let path, let item):
       await windows.pressDockMenuItem(item, ofAppAt: path, reply: reply.control)
+    case .setPasteboard(let text):
+      pasteboard?.write(text)
     case .fetchTouchBar:
       await frontApp?.fetchTouchBar(reply: reply)
     case .pressTouchBarItem(let processIdentifier, let path):

@@ -164,6 +164,7 @@ private struct Vectors: Codable, Equatable {
       .fetchItemImage(provider: "codex", id: "thr_1", path: "/tmp/a.png"),
       .sendTerminalInput(provider: "codex", id: "thr_1", item: "item_4", text: "y\n"),
       .leave,
+      .setPasteboard(text: "从手机复制"),
     ]
     let responses: [ControlResponse] = [
       .sessionReady(display: DisplaySize(width: 1180, height: 2556), videoCodec: .hevc, audioCodec: .aacEld),
@@ -175,6 +176,7 @@ private struct Vectors: Codable, Equatable {
       .unlockFailed(reason: .promptGone),
       .authPrompt(text: "“Safari”正在尝试自动填充密码。"),
       .authPrompt(text: nil),
+      .pasteboard(text: "Copied on the Mac"),
       .captureWanted(camera: CameraWant(size: DisplaySize(width: 1280, height: 720), fps: 30, codecs: [.hevc, .h264])),
       .captureWanted(camera: nil),
       .requestCameraKeyframe,

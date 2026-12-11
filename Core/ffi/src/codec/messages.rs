@@ -197,6 +197,8 @@ pub enum ControlRequest {
     /// Ends the session on purpose, as leaving it in the app does: the host locks the Mac at once. A dropped connection
     /// leaves the Mac unlocked for a while, in case the client comes back. Heard from `admitted` on.
     Leave {},
+    /// Puts `text` on the Mac's pasteboard, as copying it there would; only the operating session's is heard.
+    SetPasteboard { text: String },
 }
 
 /// Host → client control messages, the CBOR on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.2). Pictures of
@@ -327,6 +329,8 @@ pub enum ControlResponse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
+    /// Text was copied on the Mac, sent to the operating session for the client's own pasteboard.
+    Pasteboard { text: String },
 }
 
 /// How a session takes part. Only one session operates the Mac at a time; the others watch the same display.
@@ -1400,6 +1404,7 @@ mod tests {
                 text: "y\n".into(),
             },
             ControlRequest::Leave {},
+            ControlRequest::SetPasteboard { text: "从手机复制".into() },
         ]
     }
 
@@ -1579,6 +1584,7 @@ mod tests {
             ControlResponse::ThreadError { provider: "claude".into(), id: None, failure: Failure::RequestGone {} },
             ControlResponse::AuthPrompt { text: Some("“Safari”正在尝试自动填充密码。".into()) },
             ControlResponse::AuthPrompt { text: None },
+            ControlResponse::Pasteboard { text: "Copied on the Mac".into() },
         ]
     }
 

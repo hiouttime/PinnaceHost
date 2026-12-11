@@ -16,7 +16,7 @@ extension ControlRequest {
     case .takeControl, .resizeDisplay, .requestKeyframe, .setMaxBitrate, .setFitsContent, .text, .leaveTextInput,
       .fetchMenuBar, .fetchMenu, .pressMenuItem, .fetchTouchBar, .pressTouchBarItem, .setTouchBarValue, .fetchLauncher,
       .openApp, .showWindow, .closeWindow, .unlock, .setAudio, .captureFailed,
-      .fetchDockMenu, .pressDockMenuItem: [.session]
+      .fetchDockMenu, .pressDockMenuItem, .setPasteboard: [.session]
     }
   }
 }
