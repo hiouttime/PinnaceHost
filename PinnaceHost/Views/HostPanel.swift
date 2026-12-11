@@ -20,7 +20,7 @@ struct HostPanel: View {
   }
 
   private enum Channel {
-    case lan, icloud, tailscale, cloudflare
+    case lan, icloud, tailscale, cloudflare, nat
   }
 
   let model: HostModel
@@ -32,6 +32,9 @@ struct HostPanel: View {
   @State private var didOpenOnce = false
   @State private var expanded: Channel?
   @State private var lastPairingWindow: DeviceTrust.PairingWindow?
+  @State private var nat: NatReport?
+  @State private var natProbing = false
+  @State private var natFailed = false
 
   var body: some View {
     TopAnchoredLayout {
@@ -202,6 +205,81 @@ struct HostPanel: View {
         Divider()
         cloudflareRow(remote)
       }
+      Divider()
+      natRow
+    }
+  }
+
+  /// The NAT as punching from afar sees it, probed when the row opens rather than each time the panel does.
+  private var natRow: some View {
+    let summary: LocalizedStringResource =
+      if natProbing {
+        .Panel.natProbing
+      } else if let nat {
+        nat.kind.title
+      } else if natFailed {
+        .Panel.natProbeFailed
+      } else {
+        .Panel.natNotProbed
+      }
+
+    return DisclosureChannelRow(
+      isExpanded: expanded == .nat,
+      onToggle: {
+        toggle(.nat)
+        if expanded == .nat, nat == nil, !natProbing { probeNat() }
+      }
+    ) {
+      Image(systemName: "point.3.filled.connected.trianglepath.dotted")
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .frame(width: 18, height: 18)
+      ChannelTitle(
+        title: Text(.Panel.natTitle),
+        subtitle: Text(summary),
+        monospacedSubtitle: false,
+        warns: !natProbing && (nat?.kind.warns ?? natFailed)
+      )
+      Spacer(minLength: 4)
+    } detail: {
+      VStack(alignment: .leading, spacing: 5) {
+        if let nat, !natProbing {
+          Text(nat.kind.detail)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          if let ip = nat.publicIP {
+            HStack {
+              Text(.Panel.natPublicIP)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+              Text(ip)
+                .font(.system(size: 11, design: .monospaced))
+                .textSelection(.enabled)
+              Spacer()
+              CopyIconButton(text: ip)
+            }
+          }
+          Text(nat.hasIPv6 ? LocalizedStringResource.Panel.natIPv6Available : .Panel.natIPv6None)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        HStack {
+          Spacer()
+          Button(String(localized: .Panel.natProbeAgain)) { probeNat() }
+            .controlSize(.small)
+            .disabled(natProbing)
+        }
+      }
+    }
+  }
+
+  private func probeNat() {
+    natProbing = true
+    Task {
+      nat = try? await NatReport.probe()
+      natFailed = nat == nil
+      natProbing = false
     }
   }
 

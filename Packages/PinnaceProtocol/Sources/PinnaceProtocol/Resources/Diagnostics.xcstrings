@@ -1,0 +1,426 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "natBlocked" : {
+      "comment" : "NAT type when no STUN server answered, in a connection diagnosis.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP Blocked"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP 受阻"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP 受阻"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP がブロック"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP заблокирован"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP Engellendi"
+          }
+        }
+      }
+    },
+    "natBlockedDetail" : {
+      "comment" : "What no STUN answer means for connecting from afar, in a connection diagnosis.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No STUN server answered: outgoing UDP is blocked, or there's no internet. Only relays get through."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有 STUN 服务器回应：出站 UDP 被阻断或无法上网，只能通过中继连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有 STUN 伺服器回應：外送 UDP 被阻擋或無法上網，只能經由中繼連線。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "STUN サーバから応答がありません。送信 UDP がブロックされているか、インターネットに接続されていません。リレー経由でのみ接続できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ни один STUN-сервер не ответил: исходящий UDP заблокирован или нет интернета. Подключиться можно только через ретранслятор."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiçbir STUN sunucusu yanıt vermedi: giden UDP engelli ya da internet yok. Yalnızca aktarıcılar üzerinden bağlanılabilir."
+          }
+        }
+      }
+    },
+    "natCone" : {
+      "comment" : "NAT type where every STUN server saw the same mapping (endpoint-independent), in a connection diagnosis.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cone NAT"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "锥形 NAT"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "錐形 NAT"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コーン型 NAT"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Конусный NAT"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koni NAT"
+          }
+        }
+      }
+    },
+    "natConeDetail" : {
+      "comment" : "What a cone NAT means for connecting from afar, in a connection diagnosis.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Easy to punch: a direct connection works with almost any network on the other side."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "容易打洞：与对端几乎任何网络都能直连。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "容易打洞：與對端幾乎任何網路都能直接連線。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ホールパンチングしやすい：相手側がほぼどんなネットワークでも直接接続できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пробивается легко: прямое подключение работает почти с любой сетью на другой стороне."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delmesi kolay: karşı taraftaki hemen her ağla doğrudan bağlantı kurulur."
+          }
+        }
+      }
+    },
+    "natOpen" : {
+      "comment" : "NAT type of a device with a public address of its own, in a connection diagnosis on the phone and on the Mac.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No NAT"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无 NAT（公网）"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無 NAT（公網）"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "NAT なし"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Без NAT"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "NAT Yok"
+          }
+        }
+      }
+    },
+    "natOpenDetail" : {
+      "comment" : "What a public address means for connecting from afar, in a connection diagnosis.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device has a public address of its own, so there's nothing to punch through."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机拥有公网地址，无需打洞即可直连。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本機擁有公網位址，無需打洞即可直接連線。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスはグローバルアドレスを持っているため、ホールパンチングなしで直接接続できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У устройства собственный публичный адрес, пробивать NAT не нужно."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu aygıtın kendi genel adresi var; delinecek bir NAT yok."
+          }
+        }
+      }
+    },
+    "natSymmetric" : {
+      "comment" : "NAT type where each STUN server saw a different mapping (endpoint-dependent), in a connection diagnosis.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Symmetric NAT"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对称型 NAT"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "對稱型 NAT"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対称型 NAT"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Симметричный NAT"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Simetrik NAT"
+          }
+        }
+      }
+    },
+    "natSymmetricDetail" : {
+      "comment" : "What a symmetric NAT means for connecting from afar, in a connection diagnosis.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hard to punch: a direct connection works only when the other side is behind a cone NAT. Otherwise it goes through a relay."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "较难打洞：仅当对端是锥形 NAT 时才能直连，否则走中继。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "較難打洞：僅當對端是錐形 NAT 時才能直接連線，否則經由中繼。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ホールパンチングしにくい：相手側がコーン型 NAT のときだけ直接接続でき、それ以外はリレー経由になります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пробивается трудно: прямое подключение возможно, только если другая сторона за конусным NAT. Иначе — через ретранслятор."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delmesi zor: doğrudan bağlantı yalnızca karşı taraf koni NAT arkasındaysa kurulur; aksi hâlde aktarıcı üzerinden gider."
+          }
+        }
+      }
+    },
+    "natUnknown" : {
+      "comment" : "NAT type when only one STUN server answered, in a connection diagnosis.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Undetermined"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法判断"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法判斷"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "判定できません"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не определён"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Belirlenemedi"
+          }
+        }
+      }
+    },
+    "natUnknownDetail" : {
+      "comment" : "Why the NAT type couldn't be told, in a connection diagnosis.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only one STUN server answered, too few to tell the NAT type. Try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有一台 STUN 服务器回应，无法判断类型，请重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有一台 STUN 伺服器回應，無法判斷類型，請重試。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "応答した STUN サーバが 1 台だけのため、タイプを判定できません。もう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ответил только один STUN-сервер — этого мало, чтобы определить тип. Попробуйте ещё раз."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yalnızca bir STUN sunucusu yanıt verdi; tür belirlenemedi. Yeniden deneyin."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}
