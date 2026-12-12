@@ -616,7 +616,7 @@ pub struct StreamQuality {
     pub full_chroma: bool,
     /// Resolution tier (`1.0`, `0.75`, `0.5`) relative to the stage's native capture size.
     pub scale: f64,
-    /// HDR: 10-bit Display P3 with the HLG transfer function; otherwise 8-bit SDR.
+    /// HDR: 10-bit BT.2100 with the HLG transfer function; otherwise SDR in sRGB.
     pub hdr: bool,
     /// Encoded video dimensions in pixels.
     pub size: DisplaySize,

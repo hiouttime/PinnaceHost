@@ -18,7 +18,7 @@ private let log = Logger.host("ScreenStreamer")
 /// without swamping a slower link. It holds while the screen is still, drops in one step to what the phone received
 /// once frames queue, and climbs back whenever a large frame or steady motion shows room. The frame rate follows the
 /// bitrate; the video's size and chroma only step down once it has stayed low. For a phone with an HDR screen the video
-/// is 10-bit Display P3 with HLG throughout, from ScreenCaptureKit's canonical HDR capture. Everything runs on `queue`,
+/// is 10-bit BT.2100 HLG throughout, from ScreenCaptureKit's canonical HDR capture. Everything runs on `queue`,
 /// the session's own, which callers must be on too.
 public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
   private static let minimumBitrate = 400_000
@@ -379,6 +379,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       // Frames that only say nothing changed carry no picture.
       guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue, let frame = sample.imageBuffer
       else { return }
+      // ScreenCaptureKit labels its 4:2:0 sRGB frames BT.709, and the encoder would convert them by that label to the
+      // sRGB it declares; unlabelled, every frame is encoded as it is.
+      CVBufferRemoveAttachment(frame, kCVImageBufferTransferFunctionKey)
       if pending != nil {
         second.skipped[held, default: 0] += 1
         if held == .backlog { skippedForBacklog += 1 }
@@ -535,9 +538,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       kVTCompressionPropertyKey_AverageBitRate: quality.bitrate,
       kVTCompressionPropertyKey_DataRateLimits: Self.burstLimit(quality.bitrate),
       kVTCompressionPropertyKey_ColorPrimaries: highDynamicRange
-        ? kCVImageBufferColorPrimaries_P3_D65 : kCVImageBufferColorPrimaries_ITU_R_709_2,
+        ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2,
+      // SDR declares the sRGB curve it is captured in: declared BT.709, the phone shows its middle tones up to 9 levels lighter.
       kVTCompressionPropertyKey_TransferFunction: highDynamicRange
-        ? kCVImageBufferTransferFunction_ITU_R_2100_HLG : kCVImageBufferTransferFunction_ITU_R_709_2,
+        ? kCVImageBufferTransferFunction_ITU_R_2100_HLG : kCVImageBufferTransferFunction_sRGB,
+      // ScreenCaptureKit's own matrix, which it keeps to in HDR whatever it is asked for.
       kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
     ].forEach { VTSessionSetProperty(session, key: $0.key, value: $0.value as CFTypeRef) }
     // Text at QP 22 already looks right; below it the encoder only spends more. On a still screen and on scrolling text
@@ -711,8 +716,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     case (false, true): kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
     case (false, false): kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     }
-    configuration.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
-    configuration.colorSpaceName = highDynamicRange ? CGColorSpace.displayP3_HLG : CGColorSpace.sRGB
+    // HLG in Display P3 comes out black wherever a color lies beyond P3, as Messages' sent bubbles and the glass over them
+    // do on an HDR display; BT.2100 holds them.
+    configuration.colorSpaceName = highDynamicRange ? CGColorSpace.itur_2100_HLG : CGColorSpace.sRGB
     if highDynamicRange { configuration.captureDynamicRange = .hdrCanonicalDisplay }
     // ScreenCaptureKit draws the pointer by default; the video never has it, the phone drawing its own where needed.
     configuration.showsCursor = false
