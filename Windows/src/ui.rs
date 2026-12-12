@@ -17,11 +17,9 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowRect, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    GetCursorPos, GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
 };
-use windows::core::{HSTRING, w};
 
 use crate::i18n::{T, t, tf};
 use crate::server::Host;
@@ -114,6 +112,15 @@ struct App {
     /// What was copied last, and when, for the button's "Copied".
     copied: Option<(String, Instant)>,
     autostart: Arc<Mutex<Autostart>>,
+    /// Whether the system service is installed, as last looked at, and turning it on under way or failed.
+    service: Arc<Mutex<ServiceSetup>>,
+}
+
+#[derive(Default)]
+struct ServiceSetup {
+    installed: Option<bool>,
+    busy: bool,
+    failed: bool,
 }
 
 impl App {
@@ -164,7 +171,12 @@ impl App {
             TextureOptions::LINEAR,
         );
         let autostart: Arc<Mutex<Autostart>> = Arc::default();
-        look_at_autostart(Arc::clone(&autostart), cc.egui_ctx.clone());
+        let service: Arc<Mutex<ServiceSetup>> = Arc::default();
+        // The system service starts its host itself: opening at sign-in is for a host the user runs.
+        if !crate::system::is_agent() {
+            look_at_autostart(Arc::clone(&autostart), cc.egui_ctx.clone());
+            look_at_service(Arc::clone(&service), cc.egui_ctx.clone());
+        }
         Ok(App {
             visible: !panel.background,
             // Opened to pair (`--pair`), it shows the code.
@@ -182,6 +194,7 @@ impl App {
             renaming: None,
             copied: None,
             autostart,
+            service,
         })
     }
 
@@ -441,30 +454,35 @@ impl App {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui) {
-        caption(ui, t(T::General));
         let ctx = ui.ctx().clone();
-        card(ui, |ui| {
-            let (on, busy, failed) = {
-                let autostart = self.autostart.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                (autostart.on, autostart.busy, autostart.failed)
-            };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(t(T::OpenAtLogin)).size(12.5));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if busy || on.is_none() {
-                        ui.spinner();
-                    } else {
-                        let mut wanted = on == Some(true);
-                        if ui.add(toggle(&mut wanted)).changed() {
-                            change_autostart(Arc::clone(&self.autostart), ctx.clone(), wanted);
+        caption(ui, t(T::SystemService));
+        card(ui, |ui| self.system_service(ui));
+
+        if !crate::system::is_agent() {
+            caption(ui, t(T::General));
+            card(ui, |ui| {
+                let (on, busy, failed) = {
+                    let autostart = self.autostart.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    (autostart.on, autostart.busy, autostart.failed)
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(t(T::OpenAtLogin)).size(12.5));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if busy || on.is_none() {
+                            ui.spinner();
+                        } else {
+                            let mut wanted = on == Some(true);
+                            if ui.add(toggle(&mut wanted)).changed() {
+                                change_autostart(Arc::clone(&self.autostart), ctx.clone(), wanted);
+                            }
                         }
-                    }
+                    });
                 });
+                if failed {
+                    ui.label(RichText::new(t(T::NeedsApproval)).size(11.0).color(Color32::from_rgb(255, 159, 10)));
+                }
             });
-            if failed {
-                ui.label(RichText::new(t(T::NeedsApproval)).size(11.0).color(Color32::from_rgb(255, 159, 10)));
-            }
-        });
+        }
 
         caption(ui, "Tailscale");
         card(ui, |ui| {
@@ -524,12 +542,40 @@ impl App {
                 let path = self.panel.log_file.display().to_string();
                 ui.add(egui::Label::new(RichText::new(&path).monospace().size(10.5).weak()).truncate());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(t(T::Open)).clicked() {
+                    // The system service's log is kept where only it and administrators may read it.
+                    if !crate::system::is_agent() && ui.button(t(T::Open)).clicked() {
                         open_file(&self.panel.log_file);
                     }
                 });
             });
         });
+    }
+
+    /// The system service: on, as in this host it starts, or a button that turns it on, as an administrator.
+    fn system_service(&mut self, ui: &mut egui::Ui) {
+        if crate::system::is_agent() {
+            status_line(ui, t(T::ServiceOn), false);
+            ui.label(RichText::new(t(T::ServiceHowToTurnOff)).size(10.5).weak());
+            return;
+        }
+        let (installed, busy, failed) = {
+            let service = self.service.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            (service.installed, service.busy, service.failed)
+        };
+        ui.horizontal(|ui| {
+            let text = if installed == Some(true) { t(T::ServiceInstalled) } else { t(T::ServiceOff) };
+            status_line(ui, text, false);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if busy || installed.is_none() {
+                    ui.spinner();
+                } else if installed == Some(false) && ui.button(t(T::ServiceTurnOn)).clicked() {
+                    turn_on_service(Arc::clone(&self.service), ui.ctx().clone());
+                }
+            });
+        });
+        if failed {
+            ui.label(RichText::new(t(T::NeedsApproval)).size(11.0).color(Color32::from_rgb(255, 159, 10)));
+        }
     }
 
     fn copy_button(&mut self, ui: &mut egui::Ui, text: &str) {
@@ -744,10 +790,8 @@ fn place_by_tray(window: HWND) {
 }
 
 fn open_file(path: &std::path::Path) {
-    let file = HSTRING::from(path.as_os_str());
-    // SAFETY: the strings live for the call.
-    unsafe {
-        ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL);
+    if let Err(error) = crate::system::open_for_user(&path.to_string_lossy()) {
+        log::warn!("Couldn't open {}: {error}", path.display());
     }
 }
 
@@ -771,6 +815,37 @@ fn look_at_autostart(autostart: Arc<Mutex<Autostart>>, ctx: egui::Context) {
     std::thread::spawn(move || {
         let on = crate::autostart::is_on();
         autostart.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).on = Some(on);
+        ctx.request_repaint();
+    });
+}
+
+fn look_at_service(service: Arc<Mutex<ServiceSetup>>, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let installed = crate::service::is_installed();
+        service.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).installed = Some(installed);
+        ctx.request_repaint();
+    });
+}
+
+/// Installs and starts the system service, which Windows asks an administrator to approve, then quits: the service
+/// starts the host again, as `SYSTEM`, and it takes the port this one leaves.
+fn turn_on_service(service: Arc<Mutex<ServiceSetup>>, ctx: egui::Context) {
+    service.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).busy = true;
+    std::thread::spawn(move || {
+        let installed = std::env::current_exe()
+            .map_err(anyhow::Error::from)
+            .and_then(|program| crate::autostart::run_as_administrator(&program, "--install-service"));
+        match installed {
+            Ok(0) => {
+                log::info!("The system service is on; this host quits for it");
+                std::process::exit(0);
+            }
+            Ok(code) => log::warn!("Installing the system service failed ({code})"),
+            Err(error) => log::warn!("Installing the system service failed: {error}"),
+        }
+        let mut state = service.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *state = ServiceSetup { installed: Some(crate::service::is_installed()), busy: false, failed: true };
+        drop(state);
         ctx.request_repaint();
     });
 }

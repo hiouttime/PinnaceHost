@@ -398,6 +398,30 @@ impl Keys {
     }
 }
 
+/// Types `password` into the lock screen, then Enter, on a thread of its own: first Ctrl, which lifts the lock screen's
+/// picture to show the password field without typing into it, then, once it shows, the password a character at a time.
+/// Only the system service's process can reach the lock screen (`input_desktop`).
+pub fn type_into_lock_screen(password: String) {
+    let spawned = std::thread::Builder::new().name("pinnace-unlock".into()).spawn(move || {
+        let mut password = password;
+        send(&[key(VK_LCONTROL, true), key(VK_LCONTROL, false)]);
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        for character in password.chars() {
+            let pressed = unicode_down(character);
+            send(&pressed);
+            send(&pressed.iter().map(released).collect::<Vec<_>>());
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        send(&[key(VK_RETURN, true), key(VK_RETURN, false)]);
+        // Don't leave the password lying in freed memory.
+        // SAFETY: zeroes are valid UTF-8.
+        unsafe { password.as_bytes_mut().fill(0) };
+    });
+    if let Err(error) = spawned {
+        log::error!("No thread to unlock with: {error}");
+    }
+}
+
 /// The presses that type `character` as itself.
 fn unicode_down(character: char) -> Vec<INPUT> {
     let mut units = [0u16; 2];
@@ -465,6 +489,8 @@ fn send(inputs: &[INPUT]) {
     if inputs.is_empty() {
         return;
     }
+    // Onto the lock screen or a UAC prompt, when they show and the host may reach them.
+    crate::input_desktop::follow();
     // SAFETY: `inputs` is a live slice of initialized INPUTs.
     let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {

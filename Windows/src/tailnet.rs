@@ -169,12 +169,7 @@ fn open_in_browser(url: &str) {
         log::warn!("Tailscale gave no sign-in page to open");
         return;
     }
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{HSTRING, w};
-    let url = HSTRING::from(url);
-    // SAFETY: the strings outlive the call.
-    unsafe {
-        ShellExecuteW(None, w!("open"), &url, None, None, SW_SHOWNORMAL);
+    if let Err(error) = system::open_for_user(url) {
+        log::warn!("Couldn't open the sign-in page: {error}");
     }
 }

@@ -28,15 +28,14 @@ use windows::Win32::UI::Accessibility::{
     TextUnit_Character, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_PaneControlTypeId, UIA_TextPattern2Id,
     UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
-use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GA_ROOTOWNER, GUITHREADINFO, GWL_STYLE, GetAncestor, GetForegroundWindow, GetGUIThreadInfo,
     GetWindowLongW, GetWindowPlacement, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    PostMessageW, SC_CLOSE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA, SW_SHOWNORMAL,
+    PostMessageW, SC_CLOSE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA,
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow,
     WINDOWPLACEMENT, WM_SYSCOMMAND, WS_MAXIMIZEBOX,
 };
-use windows::core::{BOOL, HSTRING, PCWSTR};
+use windows::core::BOOL;
 
 use crate::capture::Stage;
 use crate::launcher;
@@ -536,18 +535,9 @@ impl Worker {
     fn open(&mut self, path: &str) {
         let before: Vec<isize> = launcher::app_windows().iter().map(|window| window.0 as isize).collect();
         let front_before = front_window().map(|window| window.0 as isize);
-        let file = HSTRING::from(path);
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
-            lpFile: PCWSTR(file.as_ptr()),
-            nShow: SW_SHOWNORMAL.0,
-            ..Default::default()
-        };
-        // SAFETY: `info` and the string it points at live for the call.
-        if let Err(error) = unsafe { ShellExecuteExW(&mut info) } {
+        if let Err(error) = crate::system::open_for_user(path) {
             log::info!("Couldn't open {path}: {error}");
-            return (self.send)(ControlResponse::LaunchFailed { failure: Failure::OpenFailed { detail: error.message() } });
+            return (self.send)(ControlResponse::LaunchFailed { failure: Failure::OpenFailed { detail: error } });
         }
         let name = launcher::shell_name(path).unwrap_or_else(|| {
             std::path::Path::new(path).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()

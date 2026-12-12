@@ -22,11 +22,41 @@ pub fn use_data_dir(dir: PathBuf) {
 }
 
 pub fn data_dir() -> PathBuf {
-    let dir = DATA_DIR.get().cloned().unwrap_or_else(|| {
-        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Pinnace")
-    });
+    let dir = DATA_DIR.get().cloned().unwrap_or_else(|| roaming_app_data().join("Pinnace"));
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// This account's roaming application data: the user's own, or `SYSTEM`'s for the service, which has no `APPDATA` in
+/// its environment.
+fn roaming_app_data() -> PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    // SAFETY: the path the call allocates is read, then freed.
+    let known = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None).ok().map(|path| {
+            let read = path.to_string().ok();
+            CoTaskMemFree(Some(path.0.cast()));
+            read
+        })
+    };
+    known
+        .flatten()
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Whether this process is the one the system service starts (`--agent`): running as `SYSTEM` in the console's
+/// session, for the user signed in there.
+static AGENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_agent() {
+    AGENT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn is_agent() -> bool {
+    AGENT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Mixed into every seal, so a blob another app sealed for this user doesn't open as one of ours.
@@ -107,8 +137,12 @@ pub fn computer_name() -> String {
     }
 }
 
-/// The signed-in user's account name, which their login password goes with.
+/// The signed-in user's account name, which their login password goes with. For the system service's process, the
+/// user signed in at the console, if any.
 pub fn user_name() -> String {
+    if is_agent() {
+        return session_account().map(|(_, user)| user).unwrap_or_default();
+    }
     let mut buffer = [0u16; 257];
     let mut size = buffer.len() as u32;
     // SAFETY: `buffer` holds `size` units.
@@ -121,6 +155,9 @@ pub fn user_name() -> String {
 /// The signed-in account as `DOMAIN\user`: the computer's name for a local account (a Microsoft account included),
 /// the domain's for a domain account, so its password is checked where it lives.
 fn account() -> (String, String) {
+    if is_agent() {
+        return session_account().unwrap_or_default();
+    }
     let mut buffer = [0u16; 512];
     let mut size = buffer.len() as u32;
     // SAFETY: `buffer` holds `size` units.
@@ -132,6 +169,93 @@ fn account() -> (String, String) {
         }
     }
     (".".to_owned(), user_name())
+}
+
+/// The domain (the computer's name for a local account) and name of the user signed in to this process's session.
+fn session_account() -> Option<(String, String)> {
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SESSION, WTS_INFO_CLASS, WTSDomainName, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
+    };
+    let query = |class: WTS_INFO_CLASS| {
+        let mut buffer = PWSTR::null();
+        let mut bytes = 0u32;
+        // SAFETY: the buffer the call allocates is a NUL-terminated string, read before it is freed.
+        unsafe {
+            WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, class, &mut buffer, &mut bytes).ok()?;
+            let text = buffer.to_string().ok();
+            WTSFreeMemory(buffer.0.cast());
+            text.filter(|text| !text.is_empty())
+        }
+    };
+    Some((query(WTSDomainName)?, query(WTSUserName)?))
+}
+
+/// Opens `target` (an app, a page or a file, as Explorer opens them) for the user. The system service's process opens
+/// it as the user signed in at the console, never as `SYSTEM`, by having Explorer open it in their name.
+pub fn open_for_user(target: &str) -> Result<(), String> {
+    if target.contains('"') || target.contains('\0') {
+        return Err("not a path".into());
+    }
+    if !is_agent() {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        // SAFETY: the strings outlive the call.
+        let file = HSTRING::from(target);
+        let opened = unsafe { ShellExecuteW(None, windows::core::w!("open"), &file, None, None, SW_SHOWNORMAL) };
+        // ShellExecuteW returns a value above 32 when it succeeds.
+        return if opened.0 as isize > 32 { Ok(()) } else { Err(format!("ShellExecute said {}", opened.0 as isize)) };
+    }
+    open_as_console_user(target).map_err(|error| error.message())
+}
+
+fn open_as_console_user(target: &str) -> windows::core::Result<()> {
+    use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
+    use windows::Win32::System::Threading::{
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcessId, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let explorer = root.join("explorer.exe");
+    let mut command: Vec<u16> =
+        format!("\"{}\" \"{target}\"", explorer.display()).encode_utf16().chain(Some(0)).collect();
+    // SAFETY: every handle is closed below; strings and blocks outlive the calls that read them.
+    unsafe {
+        let mut session = 0u32;
+        ProcessIdToSessionId(GetCurrentProcessId(), &mut session)?;
+        let mut token = HANDLE::default();
+        WTSQueryUserToken(session, &mut token)?;
+        let opened = (|| {
+            let mut environment = std::ptr::null_mut();
+            CreateEnvironmentBlock(&mut environment, Some(token), false)?;
+            let desktop = windows::core::w!("winsta0\\default");
+            let startup = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32,
+                lpDesktop: PWSTR(desktop.as_ptr() as *mut u16),
+                ..Default::default()
+            };
+            let mut process = PROCESS_INFORMATION::default();
+            let created = CreateProcessAsUserW(
+                Some(token),
+                &HSTRING::from(explorer.as_os_str()),
+                Some(PWSTR(command.as_mut_ptr())),
+                None,
+                None,
+                false,
+                CREATE_UNICODE_ENVIRONMENT,
+                Some(environment),
+                PCWSTR::null(),
+                &startup,
+                &mut process,
+            );
+            let _ = DestroyEnvironmentBlock(environment);
+            created?;
+            let _ = CloseHandle(process.hThread);
+            let _ = CloseHandle(process.hProcess);
+            Ok(())
+        })();
+        let _ = CloseHandle(token);
+        opened
+    }
 }
 
 /// Whether `password` is the signed-in user's login password, checked the way the sign-in screen checks it. Every

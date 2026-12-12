@@ -23,11 +23,13 @@ mod hub;
 mod i18n;
 mod identity;
 mod input;
+mod input_desktop;
 mod launcher;
 mod menus;
 mod preview;
 mod rate;
 mod server;
+mod service;
 mod session;
 mod stream;
 mod system;
@@ -59,7 +61,21 @@ Commands:
   s          list connections
   q          quit";
 
+/// What this run of the program is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The host, run by the user.
+    Host,
+    /// The host, run by the system service as `SYSTEM` in the console's session (`service`).
+    Agent,
+    /// The system service itself, started by Windows.
+    Service,
+    InstallService,
+    UninstallService,
+}
+
 struct Options {
+    mode: Mode,
     port: u16,
     pair: bool,
     console: bool,
@@ -78,7 +94,7 @@ fn is_test_password(password: &str) -> bool {
 
 fn options() -> anyhow::Result<Options> {
     let mut options =
-        Options { port: DEFAULT_PORT, pair: false, console: false, background: false, data_dir: None, test_password: None };
+        Options { mode: Mode::Host, port: DEFAULT_PORT, pair: false, console: false, background: false, data_dir: None, test_password: None };
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -86,6 +102,10 @@ fn options() -> anyhow::Result<Options> {
                 options.port = arguments.next().ok_or_else(|| anyhow::anyhow!("--port needs a number"))?.parse()?;
             }
             "--pair" => options.pair = true,
+            service::AGENT => options.mode = Mode::Agent,
+            service::SERVICE => options.mode = Mode::Service,
+            "--install-service" => options.mode = Mode::InstallService,
+            "--uninstall-service" => options.mode = Mode::UninstallService,
             "--console" => options.console = true,
             autostart::IN_BACKGROUND => options.background = true,
             "--data-dir" => {
@@ -98,7 +118,7 @@ fn options() -> anyhow::Result<Options> {
             }
             "-h" | "--help" => {
                 println!(
-                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n\nIn a console:\n{HELP}"
+                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install-service    run as a system service, which reaches the lock screen and UAC prompts (as administrator)\n  --uninstall-service  remove the system service (as administrator)\n\nIn a console:\n{HELP}"
                 );
                 std::process::exit(0);
             }
@@ -129,16 +149,26 @@ fn main() -> anyhow::Result<()> {
     if let Some(dir) = options.data_dir.clone() {
         system::use_data_dir(dir);
     }
-    let log_file = system::data_dir().join("host.log");
+    match options.mode {
+        Mode::InstallService => return exit_with(service::install()),
+        Mode::UninstallService => return exit_with(service::uninstall()),
+        Mode::Agent => system::set_agent(),
+        Mode::Service | Mode::Host => {}
+    }
+    let log_name = if options.mode == Mode::Service { "service" } else { "host" };
+    let log_file = system::data_dir().join(format!("{log_name}.log"));
     let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,mdns_sd=warn"));
     if !options.console {
         // The tray app has no console: its log goes to a file, the one before it kept beside.
-        let _ = std::fs::rename(&log_file, system::data_dir().join("host.1.log"));
+        let _ = std::fs::rename(&log_file, system::data_dir().join(format!("{log_name}.1.log")));
         if let Ok(file) = std::fs::File::create(&log_file) {
             logger.target(env_logger::Target::Pipe(Box::new(file)));
         }
     }
     logger.init();
+    if options.mode == Mode::Service {
+        return service::run();
+    }
     if !options.console && !first_instance() {
         log::info!("Pinnace Host is running already");
         return Ok(());
@@ -172,10 +202,25 @@ fn main() -> anyhow::Result<()> {
     started.trust.close_pairing_window();
     if let Err(error) = &result {
         log::error!("{error}");
+        // The system service's host serves phones without its panel, as before the user signs in, when Windows shows
+        // no taskbar for its icon.
+        if system::is_agent() {
+            log::warn!("Serving without the panel");
+            runtime.block_on(std::future::pending::<()>());
+        }
     }
     log::info!("Quit");
     // The server's tasks and threads end with the process.
     std::process::exit(if result.is_ok() { 0 } else { 1 });
+}
+
+/// Ends an install or uninstall run with its outcome, for whoever ran it: the panel, through its exit code.
+fn exit_with(result: anyhow::Result<()>) -> anyhow::Result<()> {
+    if let Err(error) = &result {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 /// Whether no other Pinnace Host runs in this session, which would hold the port.
@@ -208,7 +253,7 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
         move |text| hub.copied(text)
     });
     let mut bound = None;
-    let listening = match Listener::bind(identity, options.port).await {
+    let listening = match bind(identity, options.port).await {
         Ok(listener) => {
             let port = listener.port();
             bound = Some(Arc::clone(&listener));
@@ -236,6 +281,22 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
     let remote = remote::Access::start(bound.as_ref(), key.clone(), computer_name.clone(), Arc::clone(&host.hub));
     let tailnet = tailnet::Access::start(bound, computer_name.clone());
     Ok(Started { host, trust, listening, computer_name, key, tailnet, remote })
+}
+
+/// Listens on `port`. The system service's host waits for it, as a host the user ran may still hold it while the
+/// service starts.
+async fn bind(identity: Arc<pinnace_ffi::Identity>, port: u16) -> Result<Arc<Listener>, pinnace_ffi::PinnaceError> {
+    let mut tries = 0;
+    loop {
+        match Listener::bind(Arc::clone(&identity), port).await {
+            Err(error) if system::is_agent() && tries < 30 => {
+                tries += 1;
+                log::info!("Port {port} isn't free yet ({error}); trying again");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            bound => return bound,
+        }
+    }
 }
 
 /// Serves from a console: its commands, and what it prints.

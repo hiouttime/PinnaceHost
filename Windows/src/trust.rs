@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pinnace_ffi::codec::{AuthenticationFailure, ClientInfo, DeviceKind, pairing_code};
+use pinnace_ffi::codec::{AuthenticationFailure, ClientInfo, DeviceKind, UnlockFailure, pairing_code};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -545,6 +545,49 @@ impl Trust {
         // One phone per window: the next one needs the person at the PC to open it again.
         self.close_pairing_window();
         None
+    }
+}
+
+impl Trust {
+    /// Checks `unlock`'s password for a phone already let in (section 6): as at pairing, the way the sign-in screen
+    /// checks it, one at a time, and limited the same way, each wrong one making the phone and its address wait twice as
+    /// long as the last and three in a row stopping every check until the host is relaunched. Hands the password back
+    /// once it is right, to be typed.
+    pub async fn check_unlock(&self, key: &str, source: &str, password: String) -> Result<String, UnlockFailure> {
+        if password.is_empty() {
+            return Err(UnlockFailure::WrongPassword);
+        }
+        if !self.state().limiter.may_ask(key, source, Instant::now()) {
+            return Err(UnlockFailure::TooManyAttempts);
+        }
+        for _ in 0..50 {
+            if !self.state().limiter.checking {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        {
+            let mut state = self.state();
+            if state.limiter.checking || !state.limiter.may_check_password() {
+                return Err(UnlockFailure::TooManyAttempts);
+            }
+            state.limiter.checking = true;
+        }
+        let check = self.password_check;
+        let checked = tokio::task::spawn_blocking(move || (check(&password), password)).await;
+        let mut state = self.state();
+        state.limiter.checking = false;
+        if let Ok((true, password)) = checked {
+            state.limiter.succeeded(key, source);
+            Ok(password)
+        } else {
+            state.limiter.failed(key, source, Instant::now());
+            Err(if state.limiter.may_check_password() {
+                UnlockFailure::WrongPassword
+            } else {
+                UnlockFailure::TooManyAttempts
+            })
+        }
     }
 }
 

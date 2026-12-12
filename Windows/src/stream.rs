@@ -166,6 +166,9 @@ fn run(config: Config, shared: &Shared) {
 
     while !shared.stopped.load(Ordering::Relaxed) {
         let Some(screen) = duplicator.as_mut() else {
+            // A duplication is of the desktop taking input: the lock screen's or a UAC prompt's while they show, when
+            // the host may reach them.
+            crate::input_desktop::follow();
             match Duplicator::new(stage) {
                 Ok(new) => {
                     duplicator = Some(new);

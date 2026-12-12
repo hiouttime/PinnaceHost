@@ -52,7 +52,7 @@ pub fn set(on: bool) -> anyhow::Result<()> {
     let mut code = run(&arguments)?;
     // SAFETY: a plain query.
     if code != 0 && !unsafe { IsUserAnAdmin() }.as_bool() {
-        code = run_as_administrator(&arguments)?;
+        code = run_as_administrator(&schtasks(), &arguments)?;
     }
     if code != 0 {
         anyhow::bail!("Task Scheduler said {code}");
@@ -66,10 +66,11 @@ fn run(arguments: &str) -> anyhow::Result<u32> {
     Ok(status.code().unwrap_or(1) as u32)
 }
 
-/// Runs `schtasks` with `arguments` as an administrator, which Windows asks the person to approve.
-fn run_as_administrator(arguments: &str) -> anyhow::Result<u32> {
+/// Runs `program` with `arguments` as an administrator, which Windows asks the person to approve, and waits for its
+/// exit code.
+pub fn run_as_administrator(program: &std::path::Path, arguments: &str) -> anyhow::Result<u32> {
     let parameters = HSTRING::from(arguments);
-    let program = HSTRING::from(schtasks().as_os_str());
+    let program = HSTRING::from(program.as_os_str());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
@@ -84,14 +85,14 @@ fn run_as_administrator(arguments: &str) -> anyhow::Result<u32> {
         ShellExecuteExW(&mut info).map_err(|error| anyhow::anyhow!("not approved: {}", error.message()))?;
         let process = info.hProcess;
         if process.is_invalid() {
-            anyhow::bail!("Task Scheduler didn't start");
+            anyhow::bail!("it didn't start");
         }
         let waited = WaitForSingleObject(process, INFINITE);
         let mut code = 1u32;
         let _ = GetExitCodeProcess(process, &mut code);
         let _ = CloseHandle(process);
         if waited != WAIT_OBJECT_0 {
-            anyhow::bail!("Task Scheduler didn't finish");
+            anyhow::bail!("it didn't finish");
         }
         Ok(code)
     }

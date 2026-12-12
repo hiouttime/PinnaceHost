@@ -476,14 +476,18 @@ impl Session {
                     });
                 }
             }
-            // Typing into the lock screen or an elevation prompt takes the system service this host doesn't have yet,
-            // and `hello` doesn't offer it. The phone hears that nothing was typed: no prompt, or the screen as it is.
-            ControlRequest::Unlock { target, .. } => {
+            // The lock screen takes the password only from the system service's process (`service`), which `hello`
+            // offers `unlock` from; a UAC prompt shows on the phone as the rest of the screen does, to be answered there.
+            // Otherwise the phone hears that nothing was typed: no prompt, or the screen as it is.
+            ControlRequest::Unlock { target, password } => {
                 if self.observing {
                     return;
                 }
                 let reply = match target {
                     UnlockTarget::Prompt => ControlResponse::UnlockFailed { reason: UnlockFailure::PromptGone },
+                    UnlockTarget::Screen if crate::system::screen_locked() && crate::system::is_agent() => {
+                        return self.unlock(password);
+                    }
                     UnlockTarget::Screen if crate::system::screen_locked() => {
                         ControlResponse::ScreenLocked { user: self.user() }
                     }
@@ -564,7 +568,7 @@ impl Session {
             computer_name: self.host.computer_name.clone(),
             platform: HostPlatform::Windows,
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            features: vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TextInput, HostFeature::Audio],
+            features: features(),
             agent_providers: vec![],
             controller: self.host.hub.operating_name(&self.peer_key),
             locked: crate::system::screen_locked().then(|| self.user()),
@@ -604,7 +608,27 @@ impl Session {
 
     /// Whose login password the PC takes.
     fn user(&self) -> MacUser {
-        MacUser { name: self.host.user_name.clone(), picture: None, computer_name: self.host.computer_name.clone() }
+        // The system service's host serves whoever is signed in at the console, which changes as people sign in and out.
+        let name = if crate::system::is_agent() { crate::system::user_name() } else { self.host.user_name.clone() };
+        MacUser { name, picture: None, computer_name: self.host.computer_name.clone() }
+    }
+
+    /// Checks `password` as the login password, then types it into the lock screen. The screen unlocking is the answer,
+    /// which the desktop tells; a wrong or refused password is answered here.
+    fn unlock(&mut self, password: String) {
+        let (trust, key, source, events) =
+            (Arc::clone(&self.host.trust), self.peer_key.clone(), self.source.clone(), self.events.clone());
+        tokio::spawn(async move {
+            match trust.check_unlock(&key, &source, password).await {
+                Ok(password) => {
+                    log::info!("Unlocking the screen for {key}");
+                    crate::input::type_into_lock_screen(password);
+                }
+                Err(reason) => {
+                    let _ = events.send(Event::Tell(ControlResponse::UnlockFailed { reason }));
+                }
+            }
+        });
     }
 
     /// Asks for the login password, naming whose it is.
@@ -1131,6 +1155,16 @@ impl Session {
 
 fn control_frame(response: ControlResponse) -> Frame {
     Frame { channel: Channel::Control, payload: encode_response(response), took_us: 0 }
+}
+
+/// What this host offers in `hello`: unlocking the screen only from the system service's process, which alone reaches
+/// the lock screen.
+fn features() -> Vec<HostFeature> {
+    let mut features = vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TextInput, HostFeature::Audio];
+    if crate::system::is_agent() {
+        features.push(HostFeature::Unlock);
+    }
+    features
 }
 
 #[cfg(test)]

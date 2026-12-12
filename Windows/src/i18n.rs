@@ -376,6 +376,40 @@ texts! {
         "Не удалось связаться с Cloudflare: {}",
         "Cloudflare'e ulaşılamadı: {}"
     ],
+    SystemService => ["System Service", "系统服务", "系統服務", "システムサービス", "Системная служба", "Sistem Hizmeti"],
+    ServiceOff => [
+        "Off: the lock screen and administrator prompts can’t be seen or used from the phone",
+        "未开启：手机看不到也操作不了锁屏和管理员确认框",
+        "未開啟：手機看不到也操作不了鎖定畫面和系統管理員確認框",
+        "オフ：ロック画面と管理者の確認画面はスマートフォンから見ることも操作することもできません",
+        "Выкл.: экран блокировки и запросы администратора не видны и недоступны с телефона",
+        "Kapalı: kilit ekranı ve yönetici onayları telefondan görülemez ve kullanılamaz"
+    ],
+    ServiceTurnOn => ["Turn On", "开启", "開啟", "オンにする", "Включить", "Aç"],
+    ServiceOn => [
+        "On: the phone sees and works the lock screen and administrator prompts",
+        "已开启：手机可以看到并操作锁屏和管理员确认框",
+        "已開啟：手機可以看到並操作鎖定畫面和系統管理員確認框",
+        "オン：スマートフォンでロック画面と管理者の確認画面を見て操作できます",
+        "Вкл.: телефон видит экран блокировки и запросы администратора и управляет ими",
+        "Açık: telefon kilit ekranını ve yönetici onaylarını görür ve kullanır"
+    ],
+    ServiceHowToTurnOff => [
+        "To turn it off, run pinnace-host --uninstall-service as an administrator.",
+        "如需关闭，请以管理员身份运行 pinnace-host --uninstall-service。",
+        "如需關閉，請以系統管理員身分執行 pinnace-host --uninstall-service。",
+        "オフにするには、管理者として pinnace-host --uninstall-service を実行してください。",
+        "Чтобы выключить, запустите pinnace-host --uninstall-service от имени администратора.",
+        "Kapatmak için pinnace-host --uninstall-service komutunu yönetici olarak çalıştırın."
+    ],
+    ServiceInstalled => [
+        "The system service is installed and starts its own copy of the host",
+        "系统服务已安装，它会自行启动 Pinnace Host",
+        "系統服務已安裝，它會自行啟動 Pinnace Host",
+        "システムサービスはインストール済みで、自身で Pinnace Host を起動します",
+        "Системная служба установлена и сама запускает Pinnace Host",
+        "Sistem hizmeti yüklü ve Pinnace Host'u kendisi başlatır"
+    ],
     Log => ["Log", "日志", "記錄", "ログ", "Журнал", "Günlük"],
     Open => ["Open", "打开", "打開", "開く", "Открыть", "Aç"],
     OpenPanel => ["Open Pinnace Host", "打开 Pinnace Host", "打開 Pinnace Host", "Pinnace Host を開く", "Открыть Pinnace Host", "Pinnace Host’u Aç"],
