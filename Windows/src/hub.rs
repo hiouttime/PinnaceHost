@@ -35,6 +35,8 @@ pub enum Told {
     Stage { stage: Stage, resized: bool },
     /// Who operates the PC, as this session sees it.
     Controller(Controller),
+    /// Text was copied on the PC, for the operating session's phone.
+    Pasteboard(String),
 }
 
 /// How a session hears from the hub.
@@ -287,6 +289,14 @@ impl Hub {
     }
 
     /// Makes session `id` the one operating the PC, and tells every session.
+    /// Text copied on the PC goes to the operating phone, and no other.
+    pub fn copied(&self, text: String) {
+        let inner = self.inner();
+        if let Some(viewer) = inner.controller.and_then(|id| inner.viewers.get(&id)) {
+            (viewer.tell)(Told::Pasteboard(text));
+        }
+    }
+
     pub fn take_control(&self, id: u64) {
         let mut inner = self.inner();
         if inner.viewers.contains_key(&id) {

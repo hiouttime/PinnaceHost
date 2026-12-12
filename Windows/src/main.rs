@@ -13,6 +13,7 @@ mod advertise;
 mod audio;
 mod autostart;
 mod capture;
+mod clipboard;
 mod desk;
 #[cfg(test)]
 mod e2e;
@@ -195,6 +196,10 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
     };
     let computer_name = system::computer_name();
     let host = Host::new(key.clone(), Arc::clone(&trust), computer_name.clone(), system::user_name());
+    clipboard::watch({
+        let hub = Arc::clone(&host.hub);
+        move |text| hub.copied(text)
+    });
     let listening = match Listener::bind(identity, options.port).await {
         Ok(listener) => {
             let port = listener.port();

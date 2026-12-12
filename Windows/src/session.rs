@@ -467,6 +467,15 @@ impl Session {
             ControlRequest::ShowWindow { id } => self.tell_desk(desk::Request::ShowWindow(id)),
             ControlRequest::CloseWindow { id } => self.tell_desk(desk::Request::CloseWindow(id)),
             ControlRequest::SetFitsContent { .. } => {}
+            ControlRequest::SetPasteboard { text } => {
+                if !self.observing && text.len() <= crate::clipboard::MAX_TEXT {
+                    tokio::task::spawn_blocking(move || {
+                        if !crate::clipboard::set_text(&text) {
+                            log::info!("The clipboard was busy: the phone's text isn't on it");
+                        }
+                    });
+                }
+            }
             // Typing into the lock screen or an elevation prompt takes the system service this host doesn't have yet,
             // and `hello` doesn't offer it. The phone hears that nothing was typed: no prompt, or the screen as it is.
             ControlRequest::Unlock { target, .. } => {
@@ -970,6 +979,8 @@ impl Session {
             match told {
                 Told::Stage { stage, .. } => self.held_stage = Some(stage),
                 Told::Controller(controller) => self.held_controller = Some(controller),
+                // Copied before the session was ready: the phone pastes what it has.
+                Told::Pasteboard(_) => {}
             }
             return;
         }
@@ -996,6 +1007,11 @@ impl Session {
                 }
                 let shows_window = self.desk.as_ref().is_some_and(Desk::shows_window);
                 self.send_control(ControlResponse::Controller { controller, shows_window }, false);
+            }
+            Told::Pasteboard(text) => {
+                if !self.observing {
+                    self.send_control(ControlResponse::Pasteboard { text }, false);
+                }
             }
         }
     }
