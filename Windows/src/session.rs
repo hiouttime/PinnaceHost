@@ -87,8 +87,12 @@ fn phases(request: &ControlRequest) -> &'static [Phase] {
     }
 }
 
-/// The request's case, for the log: never its fields, as an `authenticate` carries a password.
+/// The request's case, for the log: never its fields, as an `authenticate` carries a password, which is not even
+/// formatted.
 fn name(request: &ControlRequest) -> String {
+    if matches!(request, ControlRequest::Authenticate { .. }) {
+        return "Authenticate".to_owned();
+    }
     let described = format!("{request:?}");
     described.split([' ', '(', '{']).next().unwrap_or_default().to_owned()
 }
@@ -411,10 +415,18 @@ impl Session {
                     streamer.request_keyframe();
                 }
             }
-            ControlRequest::SetMaxBitrate { bitrate } => {
+            ControlRequest::SetMaxBitrate { bitrate, max_fps } => {
                 self.max_bitrate = bitrate.0;
                 if let Some(streamer) = &self.streamer {
                     streamer.set_max_bitrate(bitrate.0);
+                }
+                // A new frame rate needs a new encoder, so the stream starts over at it.
+                if let Some(fps) = max_fps.map(|fps| fps.0).filter(|fps| *fps != self.max_fps) {
+                    self.max_fps = fps;
+                    if let (Some(streamer), Some(stage)) = (self.streamer.take(), self.stage) {
+                        streamer.stop();
+                        self.start_streaming(stage);
+                    }
                 }
             }
             ControlRequest::Text(text) => {
@@ -522,10 +534,12 @@ impl Session {
         let info = HostInfo {
             computer_name: self.host.computer_name.clone(),
             platform: HostPlatform::Windows,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
             features: vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TextInput, HostFeature::Audio],
+            agent_providers: vec![],
             controller: self.host.hub.operating_name(&self.peer_key),
             locked: crate::system::screen_locked().then(|| self.user()),
-            agent_providers: None,
+            update: None,
         };
         self.send_control(ControlResponse::Hello { host: info }, false);
     }

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use pinnace_core::wire::UpdateStage;
 use pinnace_ffi::{Connection, Listener, PinnaceError};
 use tokio::sync::watch;
 
@@ -64,11 +65,43 @@ impl Host {
         self.connections.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Takes clients from `listener` until it closes, each into a session of its own.
+    /// Takes clients from `listener` until it closes, each into a session of its own, and answers the update requests
+    /// that arrive on it.
     pub async fn serve(self: Arc<Self>, listener: Arc<Listener>) -> Result<(), PinnaceError> {
-        loop {
-            let connection = listener.accept().await?;
-            self.welcome(connection);
+        let updates = tokio::spawn({
+            let (host, listener) = (Arc::clone(&self), Arc::clone(&listener));
+            async move {
+                while let Ok(request) = listener.next_update().await {
+                    let stage = host.update_stage(&request.peer_key());
+                    tokio::spawn(async move {
+                        let _ = request.send(stage).await;
+                    });
+                }
+            }
+        });
+        let accepted = async {
+            loop {
+                let connection = listener.accept().await?;
+                self.welcome(connection);
+            }
+        }
+        .await;
+        updates.abort();
+        accepted
+    }
+
+    /// A phone asks this host to update itself (section 3, update stream). A device not approved is refused, as on a Mac; this host
+    /// has no updater yet, so an approved one hears that the update failed and updates the host by hand.
+    fn update_stage(&self, key: &str) -> UpdateStage {
+        match self.trust.standing(key) {
+            crate::trust::Standing::Approved => {
+                log::info!("An approved device asked to update the host, which can't update itself yet");
+                UpdateStage::Failed
+            }
+            crate::trust::Standing::Unknown => {
+                log::info!("Refused an update request from a device not approved");
+                UpdateStage::Refused
+            }
         }
     }
 
