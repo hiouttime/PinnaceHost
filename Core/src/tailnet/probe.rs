@@ -2,11 +2,10 @@
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
-use nix::net::if_::InterfaceFlags;
 use rand::RngCore;
 
 use super::Error;
-use crate::transport::ice::{VIRTUAL_INTERFACES, sockaddr_ip};
+use crate::interfaces;
 use super::keys::{PrivateKey, nacl_box_open, nacl_box_seal};
 
 pub const PROBE_MAGIC: [u8; 6] = [0x54, 0x53, 0xf0, 0x9f, 0x92, 0xac];
@@ -313,10 +312,10 @@ fn take<const N: usize>(bytes: &[u8]) -> [u8; N] {
 /// interfaces, not asked of the routes: a VPN's or a virtual machine's network can own the route, and then the OS picks
 /// that network's address as the source. As Tailscale's own nodes do, every physical address is offered.
 pub fn local_lan_endpoints(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<SocketAddr> {
-    let Ok(interfaces) = nix::ifaddrs::getifaddrs() else { return Vec::new() };
-    let addresses = interfaces
-        .filter(|ifa| ifa.flags.contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING))
-        .filter_map(|ifa| Some((ifa.interface_name, ifa.address.as_ref().and_then(sockaddr_ip)?)));
+    let addresses = interfaces::all()
+        .into_iter()
+        .filter(|interface| interface.running)
+        .map(|interface| (interface.name, interface.ip));
     lan_endpoints_of(addresses, v4_port, v6_port)
 }
 
@@ -328,7 +327,7 @@ fn lan_endpoints_of(
 ) -> Vec<SocketAddr> {
     let mut endpoints: Vec<SocketAddr> = addresses
         .into_iter()
-        .filter(|(name, ip)| !VIRTUAL_INTERFACES.iter().any(|prefix| name.starts_with(prefix)) && is_lan_address(*ip))
+        .filter(|(name, ip)| !interfaces::is_virtual(name) && is_lan_address(*ip))
         .filter_map(|(_, ip)| (if ip.is_ipv4() { v4_port } else { v6_port }).map(|port| SocketAddr::new(ip, port)))
         .collect();
     endpoints.sort_unstable();

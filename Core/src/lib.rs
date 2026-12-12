@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod identity;
+mod interfaces;
 pub mod mlkem768;
 pub mod tailnet;
 pub mod tls;

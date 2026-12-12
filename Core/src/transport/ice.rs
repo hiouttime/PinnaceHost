@@ -32,6 +32,7 @@ use webrtc_ice::url::Url;
 use webrtc_util::Conn;
 
 use super::{Connection, Error, Inbound, PathKind, Paths, Port, Reply, Sink, Way};
+use crate::interfaces;
 
 /// How long the client checks pairs once it has the answer, when both ends have relay candidates.
 const ICE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -52,11 +53,6 @@ const DIRECT_DNS: [SocketAddr; 2] = [
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 53)),
 ];
 const DNS_TIMEOUT: Duration = Duration::from_millis(800);
-/// Tunnels, overlays (Tailscale has its own way), VM bridges, and Apple peer-to-peer links (`awdl`, `llw`, `anpi`):
-/// none carries general LAN or WAN hole-punch traffic, and a `utun` proxy's userspace NAT isolates inbound punches.
-pub(crate) const VIRTUAL_INTERFACES: &[&str] = &[
-    "utun", "tun", "tap", "tailscale", "wg", "ipsec", "ppp", "gif", "stf", "bridge", "vmenet", "awdl", "llw", "anpi",
-];
 /// The sockets sprayed toward a peer's server-reflexive candidate: one file descriptor each. Against M = 96 mapped
 /// ports among N = 64512, a round of K = 448 random probes hits with 1 - e^(-MK/N), about 49%; four rounds about
 /// 93%, and all seven rounds over 99%.
@@ -341,7 +337,7 @@ fn server_url(server: &IceServer) -> Result<Url, webrtc_ice::Error> {
 }
 
 fn is_physical_interface(name: &str) -> bool {
-    !name.starts_with("lo") && !VIRTUAL_INTERFACES.iter().any(|prefix| name.starts_with(prefix))
+    !name.starts_with("lo") && !interfaces::is_virtual(name)
 }
 
 /// Unicast addresses a peer or STUN server can live at: leaves out link-local, loopback, broadcast, multicast, and
@@ -364,31 +360,22 @@ fn is_fake_ip(v4: Ipv4Addr) -> bool {
     matches!(v4.octets(), [198, 18 | 19, ..])
 }
 
-pub(crate) fn sockaddr_ip(address: &nix::sys::socket::SockaddrStorage) -> Option<IpAddr> {
-    address
-        .as_sockaddr_in()
-        .map(|v4| IpAddr::V4(Ipv4Addr::from(v4.ip())))
-        .or_else(|| address.as_sockaddr_in6().map(|v6| IpAddr::V6(v6.ip())))
-}
-
 /// Every up physical interface with a usable unicast IP (plus loopback when `include_loopback`), each IP once.
 fn active_interfaces(include_loopback: bool) -> Vec<(String, IpAddr)> {
-    use nix::net::if_::InterfaceFlags;
-    let Ok(addrs) = nix::ifaddrs::getifaddrs() else { return Vec::new() };
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for ifaddr in addrs {
-        if !ifaddr.flags.contains(InterfaceFlags::IFF_UP) {
+    for interface in interfaces::all() {
+        if !interface.up {
             continue;
         }
-        let Some(ip) = ifaddr.address.as_ref().and_then(sockaddr_ip) else { continue };
-        let keep = if ifaddr.flags.contains(InterfaceFlags::IFF_LOOPBACK) || ip.is_loopback() {
+        let ip = interface.ip;
+        let keep = if interface.loopback || ip.is_loopback() {
             include_loopback && ip.is_loopback()
         } else {
-            is_physical_interface(&ifaddr.interface_name) && is_usable_ip(ip)
+            is_physical_interface(&interface.name) && is_usable_ip(ip)
         };
         if keep && seen.insert(ip) {
-            out.push((ifaddr.interface_name, ip));
+            out.push((interface.name, ip));
         }
     }
     out
@@ -416,7 +403,7 @@ fn bypass_interface(interfaces: &[(String, IpAddr)], include_loopback: bool) -> 
         .iter()
         .filter(|(_, ip)| ip.is_ipv4())
         .min_by_key(|(name, _)| (!name.starts_with("en"), name.as_str()))?;
-    let index = nix::net::if_::if_nametoindex(name.as_str()).ok()?;
+    let index = interfaces::index_of(name)?;
     log::info!("default route runs through a tunnel; binding STUN and punch sockets to {name} (#{index})");
     Some(index)
 }
@@ -424,14 +411,14 @@ fn bypass_interface(interfaces: &[(String, IpAddr)], include_loopback: bool) -> 
 /// Scopes `socket` to one link with `IP_BOUND_IF` / `IPV6_BOUND_IF`, so outbound checks ignore system-wide `0.0.0.0/1`
 /// or `::/1` utun routes.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn bind_interface(socket: &impl std::os::fd::AsFd, index: u32, ipv6: bool) -> std::io::Result<()> {
+fn bind_interface(socket: &UdpSocket, index: u32, ipv6: bool) -> std::io::Result<()> {
     let socket = socket2::SockRef::from(socket);
     let index = std::num::NonZeroU32::new(index);
     if ipv6 { socket.bind_device_by_index_v6(index) } else { socket.bind_device_by_index_v4(index) }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-fn bind_interface(_: &impl std::os::fd::AsFd, _: u32, _: bool) -> std::io::Result<()> {
+fn bind_interface(_: &UdpSocket, _: u32, _: bool) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -442,7 +429,7 @@ async fn gather_hosts(agent: &Agent, interfaces: &[(String, IpAddr)]) -> Result<
     for (name, ip) in interfaces {
         let Ok(socket) = UdpSocket::bind(SocketAddr::new(*ip, 0)).await else { continue };
         if !ip.is_loopback()
-            && let Ok(index) = nix::net::if_::if_nametoindex(name.as_str())
+            && let Some(index) = interfaces::index_of(name)
         {
             let _ = bind_interface(&socket, index, ip.is_ipv6());
         }
@@ -760,6 +747,7 @@ fn probe_targets(ip: IpAddr) -> Vec<SocketAddr> {
 }
 
 /// Raises the soft open-file limit to the hard one, up to 4096: a spray is a socket per port. Apple's start at 256.
+#[cfg(unix)]
 fn raise_open_files() {
     use nix::sys::resource::{Resource, getrlimit, setrlimit};
     let Ok((soft, hard)) = getrlimit(Resource::RLIMIT_NOFILE) else { return };
@@ -768,6 +756,10 @@ fn raise_open_files() {
         let _ = setrlimit(Resource::RLIMIT_NOFILE, wanted, hard);
     }
 }
+
+/// Windows limits sockets by memory, not by a count per process: there is nothing to raise.
+#[cfg(windows)]
+fn raise_open_files() {}
 
 /// Closes the agent on the runtime it was created on when its owner lets go, even if dropped from an app thread
 /// (such as UniFFI freeing a cancelled `join` future on Swift's executor).

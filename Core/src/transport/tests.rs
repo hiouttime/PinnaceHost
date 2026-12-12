@@ -147,6 +147,33 @@ async fn after_bottle(connected: &mut Connection) -> Frame {
     }
 }
 
+/// A host listens on every IPv6 address, as the apps' `Listener` does; phones on the local network mostly come by
+/// IPv4, which on Windows an IPv6 socket refuses unless it was made dual-stack. Skipped where the machine has no IPv6.
+#[tokio::test]
+async fn a_host_on_every_ipv6_address_takes_ipv4_clients_by_both_carriers() {
+    if std::net::UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, 0)).is_err() {
+        return;
+    }
+    let (host, client) = host_and_client();
+    let any: SocketAddr = (std::net::Ipv6Addr::UNSPECIFIED, 0).into();
+    let mut listener = Listener::bind(any, host_config(&host, AcceptedKeys::only([client.key()]))).await.unwrap();
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, listener.local_addr().port()));
+    for carrier in [Carrier::Stream, Carrier::Quic] {
+        let connecting = async {
+            match carrier {
+                Carrier::Stream => connect_tcp(address, client_side(&client, &host)).await,
+                Carrier::Quic => connect_quic(address, client_side(&client, &host)).await,
+            }
+        };
+        let (accepted, connected) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(listener.accept(), connecting) })
+                .await
+                .unwrap_or_else(|_| panic!("an IPv4 client gets through by {carrier:?}"));
+        assert_eq!(accepted.unwrap().carrier(), carrier);
+        assert_eq!(connected.unwrap().carrier(), carrier);
+    }
+}
+
 #[tokio::test]
 async fn stream_carrier_pins_both_keys_and_exchanges_frames() {
     let (host, client) = host_and_client();
