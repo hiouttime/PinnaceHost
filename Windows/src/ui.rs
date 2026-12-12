@@ -467,7 +467,7 @@ impl App {
                 (t(T::DisplayInUse), false)
             } else if !crate::vdisplay::adapter_installed() {
                 (t(T::DisplayMissing), true)
-            } else if !crate::autostart::is_elevated() {
+            } else if crate::vdisplay::adapter_disabled_now() && !crate::autostart::is_elevated() {
                 (t(T::DisplayNeedsAdmin), true)
             } else {
                 (t(T::DisplayIdle), false)

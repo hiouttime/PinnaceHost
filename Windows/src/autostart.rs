@@ -1,6 +1,6 @@
 //! Opening at sign-in, as the Mac host's "Open at Login": a scheduled task that starts the host in the user's desktop
-//! when they sign in, elevated, since enabling the virtual display adapter takes an administrator. Making or removing
-//! the task takes one too, which Windows asks for when the host doesn't run as one.
+//! when they sign in, with the user's own rights, not elevated: every app a phone opens would be elevated with it.
+//! Windows asks an administrator to approve making or removing the task only when it won't let the user do it.
 
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -17,9 +17,15 @@ const TASK: &str = "Pinnace Host";
 /// The argument the task starts the host with: in the tray, its panel closed.
 pub const IN_BACKGROUND: &str = "--background";
 
+/// Task Scheduler's own program, by its full path, so no `schtasks.exe` beside the host or on the path stands in.
+fn schtasks() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    std::path::PathBuf::from(root).join("System32").join("schtasks.exe")
+}
+
 /// Whether the host opens at sign-in.
 pub fn is_on() -> bool {
-    Command::new("schtasks")
+    Command::new(schtasks())
         .raw_arg(format!("/query /tn \"{TASK}\""))
         .creation_flags(CREATE_NO_WINDOW.0)
         .output()
@@ -36,14 +42,18 @@ pub fn set(on: bool) -> anyhow::Result<()> {
             _ => anyhow::bail!("no signed-in user"),
         };
         format!(
-            "/create /tn \"{TASK}\" /tr \"\\\"{}\\\" {IN_BACKGROUND}\" /sc onlogon /ru \"{user}\" /it /rl highest /f",
+            "/create /tn \"{TASK}\" /tr \"\\\"{}\\\" {IN_BACKGROUND}\" /sc onlogon /ru \"{user}\" /it /rl limited /f",
             program.display()
         )
     } else {
         format!("/delete /tn \"{TASK}\" /f")
     };
+    // A task in the user's own name usually needs no administrator; Windows asks for one only if it does.
+    let mut code = run(&arguments)?;
     // SAFETY: a plain query.
-    let code = if unsafe { IsUserAnAdmin() }.as_bool() { run(&arguments)? } else { run_as_administrator(&arguments)? };
+    if code != 0 && !unsafe { IsUserAnAdmin() }.as_bool() {
+        code = run_as_administrator(&arguments)?;
+    }
     if code != 0 {
         anyhow::bail!("Task Scheduler said {code}");
     }
@@ -52,18 +62,19 @@ pub fn set(on: bool) -> anyhow::Result<()> {
 }
 
 fn run(arguments: &str) -> anyhow::Result<u32> {
-    let status = Command::new("schtasks").raw_arg(arguments).creation_flags(CREATE_NO_WINDOW.0).status()?;
+    let status = Command::new(schtasks()).raw_arg(arguments).creation_flags(CREATE_NO_WINDOW.0).status()?;
     Ok(status.code().unwrap_or(1) as u32)
 }
 
 /// Runs `schtasks` with `arguments` as an administrator, which Windows asks the person to approve.
 fn run_as_administrator(arguments: &str) -> anyhow::Result<u32> {
     let parameters = HSTRING::from(arguments);
+    let program = HSTRING::from(schtasks().as_os_str());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
         lpVerb: w!("runas"),
-        lpFile: w!("schtasks.exe"),
+        lpFile: PCWSTR(program.as_ptr()),
         lpParameters: PCWSTR(parameters.as_ptr()),
         nShow: SW_HIDE.0,
         ..Default::default()
@@ -86,7 +97,7 @@ fn run_as_administrator(arguments: &str) -> anyhow::Result<u32> {
     }
 }
 
-/// Whether the host runs as an administrator, which enabling the virtual display adapter takes.
+/// Whether the host runs as an administrator, which enabling a disabled virtual display adapter takes.
 pub fn is_elevated() -> bool {
     // SAFETY: a plain query.
     unsafe { IsUserAnAdmin() }.as_bool()

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use pinnace_ffi::codec::DisplaySize;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_DEVNODE_STATUS_FLAGS, CM_DISABLE_PERSIST, CM_DISABLE_UI_NOT_OK, CM_Disable_DevNode, CM_Enable_DevNode,
+    CM_DEVNODE_STATUS_FLAGS, CM_DISABLE_UI_NOT_OK, CM_Disable_DevNode, CM_Enable_DevNode,
     CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_DevNode_Status, CM_Get_Device_Interface_ListW,
     CM_Get_Device_Interface_List_SizeW, CM_PROB, CM_PROB_DISABLED, CR_ACCESS_DENIED, CR_SUCCESS, DIGCF_PRESENT,
     GUID_DEVCLASS_DISPLAY, SP_DEVINFO_DATA, SPDRP_HARDWAREID, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
@@ -117,6 +117,9 @@ const ADAPTER_ID: &str = "root\\sudomaker\\sudovda";
 static IN_USE: Mutex<usize> = Mutex::new(0);
 /// How long a removed display's handles on the driver get to close before its adapter is disabled.
 const ADAPTER_IDLE: Duration = Duration::from_secs(2);
+/// The longest side a display is made with, in points: 4096 pixels, past the biggest tablet's.
+const MAX_POINTS: i64 = 2048;
+
 /// How long an adapter just enabled gets to start its driver.
 const ADAPTER_STARTS: Duration = Duration::from_secs(10);
 
@@ -159,12 +162,18 @@ pub fn idle_adapter() {
         return;
     }
     // SAFETY: a plain call on the adapter's device node.
-    let result = unsafe { CM_Disable_DevNode(node, CM_DISABLE_UI_NOT_OK | CM_DISABLE_PERSIST) };
+    // Not persisted: should the host stop without enabling it again, the adapter is back after a restart.
+    let result = unsafe { CM_Disable_DevNode(node, CM_DISABLE_UI_NOT_OK) };
     match result {
         CR_SUCCESS => log::info!("Disabled the virtual display adapter until a phone streams"),
-        CR_ACCESS_DENIED => log::warn!("The virtual display adapter stays on: disabling it takes running as administrator"),
+        CR_ACCESS_DENIED => log::debug!("The virtual display adapter stays on, as the host doesn't run as administrator"),
         other => log::warn!("The virtual display adapter stays on: {other:?}"),
     }
+}
+
+/// Whether SudoVDA is installed and its adapter disabled, which only an administrator can undo.
+pub fn adapter_disabled_now() -> bool {
+    adapter_node().is_some_and(adapter_disabled)
 }
 
 /// Whether SudoVDA is installed, its adapter enabled or not.
@@ -349,8 +358,9 @@ impl VirtualDisplay {
         let driver = Arc::new(Driver::open()?);
         let monitor = MONITORS[slot % MONITORS.len()];
         // Twice the points in pixels, as even numbers, which every encoder takes.
-        let width = ((points.width.0.max(320) as u32) * 2 + 1) & !1;
-        let height = ((points.height.0.max(320) as u32) * 2 + 1) & !1;
+        // A phone says how big it is; a size past any phone's or tablet's is cut down, not asked of the driver.
+        let width = ((points.width.0.clamp(320, MAX_POINTS) as u32) * 2 + 1) & !1;
+        let height = ((points.height.0.clamp(320, MAX_POINTS) as u32) * 2 + 1) & !1;
         let mut params = AddParams {
             width,
             height,
