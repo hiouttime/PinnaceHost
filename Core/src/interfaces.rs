@@ -8,7 +8,8 @@ pub(crate) struct Interface {
     /// The system's name for the interface: `en0` on a Mac, the adapter's name for people (`Ethernet`, `Wi-Fi`) on
     /// Windows.
     pub name: String,
-    /// The interface's index, for scoping a socket to it.
+    /// The interface's index, for scoping a socket to it; only Windows reads it from here, Unix asks by name.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub index: Option<u32>,
     pub ip: IpAddr,
     /// Turned on.
