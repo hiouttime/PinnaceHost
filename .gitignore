@@ -15,6 +15,8 @@ DerivedData/
 
 # Rust build output
 Core/target/
+Windows/target/
+Windows/probe/target/
 
 # Built by Core/ffi/build-apple.sh
 Packages/PinnaceCore/pinnace_ffiFFI.xcframework/

@@ -1,0 +1,665 @@
+//! A display of the phone's own shape, as the Mac host's `VirtualDisplay`, made by the SudoVDA virtual display driver
+//! (an Indirect Display Driver; Windows has no API of its own for one). The operating session's stage is this display:
+//! its pictures are streamed, windows shown from the launcher are moved onto it, and it goes away with the session.
+//!
+//! The display is twice the phone's points in pixels, and Windows scales it as near 200 % as it lets a display of that
+//! size be scaled, so the phone gets a display of its own shape with text as large as Windows allows.
+//!
+//! The driver keeps a display only while someone pings it (its watchdog, 3 s by default): one that this host left
+//! behind, as when it crashed, goes away on its own.
+//!
+//! Its adapter stays disabled in Device Manager while no phone streams, and is enabled for the first display: an
+//! adapter Windows keeps can count as a 60 Hz display beside a faster monitor, which games stutter on. Enabling and
+//! disabling it takes an administrator, so the host runs elevated.
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use pinnace_ffi::codec::DisplaySize;
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_DEVNODE_STATUS_FLAGS, CM_DISABLE_PERSIST, CM_DISABLE_UI_NOT_OK, CM_Disable_DevNode, CM_Enable_DevNode,
+    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_DevNode_Status, CM_Get_Device_Interface_ListW,
+    CM_Get_Device_Interface_List_SizeW, CM_PROB, CM_PROB_DISABLED, CR_ACCESS_DENIED, CR_SUCCESS, DIGCF_PRESENT,
+    GUID_DEVCLASS_DISPLAY, SP_DEVINFO_DATA, SPDRP_HARDWAREID, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
+    SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW,
+};
+use windows::Win32::Devices::Display::{
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_TYPE,
+    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo,
+    DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    SDC_APPLY, SDC_TOPOLOGY_EXTEND, SetDisplayConfig,
+};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, LUID,
+};
+use windows::Win32::Graphics::Gdi::{
+    CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT,
+    DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::core::{GUID, HSTRING, PCWSTR};
+
+use crate::capture::{self, Stage};
+
+/// The driver's device interface, `SUVDA_INTERFACE_GUID` in its `sudovda-ioctl.h`.
+const INTERFACE: GUID = GUID::from_u128(0xe5bcc234_1e0c_418a_a0d4_ef8b7501414d);
+
+/// `CTL_CODE(FILE_DEVICE_UNKNOWN, function, METHOD_BUFFERED, FILE_ANY_ACCESS)`.
+const fn control_code(function: u32) -> u32 {
+    (0x22 << 16) | (function << 2)
+}
+const ADD_DISPLAY: u32 = control_code(0x800);
+const REMOVE_DISPLAY: u32 = control_code(0x801);
+const PING: u32 = control_code(0x888);
+
+/// The two displays this host makes, one at a time but for the moment a turned phone's display takes over from the
+/// last one: each a monitor of its own to Windows, which remembers its scaling.
+const MONITORS: [GUID; 2] = [
+    GUID::from_u128(0x50494e4e_4143_4501_8000_000000000001),
+    GUID::from_u128(0x50494e4e_4143_4502_8000_000000000002),
+];
+
+/// Windows' scaling steps, in percent, which its display settings take by their place in this list.
+const SCALES: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+/// The place of 200 % in `SCALES`: twice the phone's points, as a Mac's HiDPI display.
+const WANTED_SCALE: i32 = 4;
+
+/// How long Windows gets to show a display the driver made, and to apply its mode and scaling.
+const SETTLES: Duration = Duration::from_secs(8);
+
+#[repr(C)]
+struct AddParams {
+    width: u32,
+    height: u32,
+    refresh_rate: u32,
+    monitor: GUID,
+    device_name: [u8; 14],
+    serial_number: [u8; 14],
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct AddOut {
+    adapter: LUID,
+    target: u32,
+}
+
+#[repr(C)]
+struct RemoveParams {
+    monitor: GUID,
+}
+
+/// The scaling a display may have, as places in `SCALES` from the one Windows recommends for it. Not in Windows' own
+/// headers: `DISPLAYCONFIG_DEVICE_INFO_TYPE` -3, which Settings › Display uses.
+#[repr(C)]
+struct ScaleRange {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    min: i32,
+    current: i32,
+    max: i32,
+}
+
+/// Sets a display's scaling, as a place in `SCALES` from the recommended one: type -4.
+#[repr(C)]
+struct ScaleSet {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    scale: i32,
+}
+
+/// The adapter's hardware ID, as its INF installs it.
+const ADAPTER_ID: &str = "root\\sudomaker\\sudovda";
+/// How many displays there are or are being made: the adapter is enabled while there are any.
+static IN_USE: Mutex<usize> = Mutex::new(0);
+/// How long a removed display's handles on the driver get to close before its adapter is disabled.
+const ADAPTER_IDLE: Duration = Duration::from_secs(2);
+/// How long an adapter just enabled gets to start its driver.
+const ADAPTER_STARTS: Duration = Duration::from_secs(10);
+
+/// One display's hold on the adapter, which is enabled for the first and disabled again after the last.
+struct Claim;
+
+impl Claim {
+    fn take() -> anyhow::Result<Claim> {
+        let mut in_use = IN_USE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *in_use == 0 {
+            enable_adapter()?;
+        }
+        *in_use += 1;
+        Ok(Claim)
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut in_use = IN_USE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *in_use = in_use.saturating_sub(1);
+        if *in_use == 0 {
+            let _ = std::thread::Builder::new().name("pinnace-adapter".into()).spawn(|| {
+                std::thread::sleep(ADAPTER_IDLE);
+                idle_adapter();
+            });
+        }
+    }
+}
+
+/// Disables the adapter unless a display holds it, as at the host's start and after the last display.
+pub fn idle_adapter() {
+    // Held while it is disabled, so that no display is made meanwhile.
+    let in_use = IN_USE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if *in_use > 0 {
+        return;
+    }
+    let Some(node) = adapter_node() else { return };
+    if adapter_disabled(node) {
+        return;
+    }
+    // SAFETY: a plain call on the adapter's device node.
+    let result = unsafe { CM_Disable_DevNode(node, CM_DISABLE_UI_NOT_OK | CM_DISABLE_PERSIST) };
+    match result {
+        CR_SUCCESS => log::info!("Disabled the virtual display adapter until a phone streams"),
+        CR_ACCESS_DENIED => log::warn!("The virtual display adapter stays on: disabling it takes running as administrator"),
+        other => log::warn!("The virtual display adapter stays on: {other:?}"),
+    }
+}
+
+/// Whether SudoVDA is installed, its adapter enabled or not.
+pub fn adapter_installed() -> bool {
+    adapter_node().is_some()
+}
+
+/// Enables the adapter when it is disabled.
+fn enable_adapter() -> anyhow::Result<()> {
+    let Some(node) = adapter_node() else { return Ok(()) };
+    if !adapter_disabled(node) {
+        return Ok(());
+    }
+    // SAFETY: a plain call on the adapter's device node.
+    match unsafe { CM_Enable_DevNode(node, 0) } {
+        CR_SUCCESS => {
+            log::info!("Enabled the virtual display adapter");
+            Ok(())
+        }
+        CR_ACCESS_DENIED => {
+            anyhow::bail!("the virtual display adapter is disabled, and enabling it takes running as administrator")
+        }
+        other => anyhow::bail!("the virtual display adapter won't be enabled: {other:?}"),
+    }
+}
+
+/// The adapter's device node, when SudoVDA is installed.
+fn adapter_node() -> Option<u32> {
+    // SAFETY: the device list is destroyed once read; each property is read into a buffer of its stated size.
+    unsafe {
+        let devices = SetupDiGetClassDevsW(Some(&GUID_DEVCLASS_DISPLAY), PCWSTR::null(), None, DIGCF_PRESENT).ok()?;
+        let mut found = None;
+        for index in 0.. {
+            let mut device = SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            if SetupDiEnumDeviceInfo(devices, index, &mut device).is_err() {
+                break;
+            }
+            let mut buffer = [0u8; 1024];
+            if SetupDiGetDeviceRegistryPropertyW(devices, &device, SPDRP_HARDWAREID, None, Some(&mut buffer), None).is_err() {
+                continue;
+            }
+            let units: Vec<u16> = buffer.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            let ids = String::from_utf16_lossy(&units).to_lowercase();
+            if ids.split('\0').any(|id| id == ADAPTER_ID) {
+                found = Some(device.DevInst);
+                break;
+            }
+        }
+        let _ = SetupDiDestroyDeviceInfoList(devices);
+        found
+    }
+}
+
+fn adapter_disabled(node: u32) -> bool {
+    let mut status = CM_DEVNODE_STATUS_FLAGS::default();
+    let mut problem = CM_PROB::default();
+    // SAFETY: both outputs live for the call.
+    let result = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) };
+    result == CR_SUCCESS && problem == CM_PROB_DISABLED
+}
+
+/// An open handle on the driver.
+struct Driver(HANDLE);
+
+// SAFETY: a file handle may be used from any thread; the driver serializes its requests.
+unsafe impl Send for Driver {}
+unsafe impl Sync for Driver {}
+
+impl Driver {
+    /// Opens the driver, which fails when SudoVDA isn't installed; an adapter just enabled gets time to start it.
+    fn open() -> anyhow::Result<Self> {
+        let started = Instant::now();
+        loop {
+            match Self::open_now() {
+                Ok(driver) => return Ok(driver),
+                Err(error) if started.elapsed() >= ADAPTER_STARTS || adapter_node().is_none() => return Err(error),
+                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+            }
+        }
+    }
+
+    fn open_now() -> anyhow::Result<Self> {
+        let mut size = 0u32;
+        // SAFETY: `size` lives for the call; the list is read within the buffer the size asked for.
+        let path = unsafe {
+            if CM_Get_Device_Interface_List_SizeW(&mut size, &INTERFACE, PCWSTR::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT)
+                != CR_SUCCESS
+                || size <= 1
+            {
+                anyhow::bail!("the SudoVDA virtual display driver isn't installed");
+            }
+            let mut list = vec![0u16; size as usize];
+            if CM_Get_Device_Interface_ListW(&INTERFACE, PCWSTR::null(), &mut list, CM_GET_DEVICE_INTERFACE_LIST_PRESENT)
+                != CR_SUCCESS
+            {
+                anyhow::bail!("the SudoVDA virtual display driver can't be listed");
+            }
+            let end = list.iter().position(|&unit| unit == 0).unwrap_or(list.len());
+            if end == 0 {
+                anyhow::bail!("the SudoVDA virtual display driver isn't running");
+            }
+            list.truncate(end + 1);
+            list
+        };
+        // SAFETY: `path` is NUL-terminated and outlives the call.
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(path.as_ptr()),
+                (GENERIC_READ | GENERIC_WRITE).0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }?;
+        Ok(Driver(handle))
+    }
+
+    /// Sends request `code` with `input`, reading the answer into `output`.
+    fn request<I, O>(&self, code: u32, input: Option<&I>, output: Option<&mut O>) -> windows::core::Result<()> {
+        let mut returned = 0u32;
+        let (input_pointer, input_size) = match input {
+            Some(input) => (Some(input as *const I as *const c_void), size_of::<I>() as u32),
+            None => (None, 0),
+        };
+        let (output_pointer, output_size) = match output {
+            Some(output) => (Some(output as *mut O as *mut c_void), size_of::<O>() as u32),
+            None => (None, 0),
+        };
+        // SAFETY: the buffers are what their sizes say and live for the call, which is synchronous.
+        unsafe {
+            DeviceIoControl(
+                self.0,
+                code,
+                input_pointer,
+                input_size,
+                output_pointer,
+                output_size,
+                Some(&mut returned),
+                None,
+            )
+        }
+    }
+
+    fn ping(&self) -> windows::core::Result<()> {
+        self.request::<(), ()>(PING, None, None)
+    }
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        // SAFETY: the handle `open` got, closed once.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// A display of the phone's shape, there until this is dropped.
+pub struct VirtualDisplay {
+    driver: Arc<Driver>,
+    monitor: GUID,
+    stage: Stage,
+    /// Its GDI name, such as `\\.\DISPLAY5`, which stays while Windows moves it about the desktop.
+    name: String,
+    /// Its source, and the mode it was made in: Windows puts back a mode it remembers for a set of displays when one
+    /// of them comes or goes, which `settle` undoes.
+    source: (LUID, u32),
+    mode: (u32, u32, u32),
+    pinging: Arc<AtomicBool>,
+    /// Its hold on the adapter, let go after the display is removed.
+    _claim: Claim,
+}
+
+impl VirtualDisplay {
+    /// Makes a display for a phone of `points`, at `fps`, as monitor `slot` (0 or 1) of the two this host has. Slow:
+    /// Windows takes a second or two to show it. Call off the async threads.
+    pub fn create(points: DisplaySize, fps: u32, slot: usize) -> anyhow::Result<Self> {
+        let started = Instant::now();
+        let claim = Claim::take()?;
+        let driver = Arc::new(Driver::open()?);
+        let monitor = MONITORS[slot % MONITORS.len()];
+        // Twice the points in pixels, as even numbers, which every encoder takes.
+        let width = ((points.width.0.max(320) as u32) * 2 + 1) & !1;
+        let height = ((points.height.0.max(320) as u32) * 2 + 1) & !1;
+        let mut params = AddParams {
+            width,
+            height,
+            refresh_rate: fps.clamp(30, 240),
+            monitor,
+            device_name: [0; 14],
+            serial_number: [0; 14],
+        };
+        params.device_name[..7].copy_from_slice(b"Pinnace");
+        params.serial_number[..8].copy_from_slice(if slot % 2 == 0 { b"PINNACE1" } else { b"PINNACE2" });
+        let pinging = Arc::new(AtomicBool::new(true));
+        // The watchdog counts from the first ping on, so pinging starts before the display is there.
+        start_pinging(Arc::clone(&driver), Arc::clone(&pinging));
+        let mut added = AddOut::default();
+        if let Err(error) = driver.request(ADD_DISPLAY, Some(&params), Some(&mut added)) {
+            pinging.store(false, Ordering::Relaxed);
+            anyhow::bail!("SudoVDA made no display: {error}");
+        }
+        // From here, dropping it removes the display again.
+        let mut display = VirtualDisplay {
+            driver,
+            monitor,
+            stage: Stage { left: 0, top: 0, width, height, scale: 1.0 },
+            name: String::new(),
+            source: (LUID::default(), 0),
+            mode: (width, height, params.refresh_rate),
+            pinging,
+            _claim: claim,
+        };
+        let (source, name) = display.wait_for_source(added)?;
+        display.name = name.clone();
+        display.source = source;
+        set_mode(&name, width, height, params.refresh_rate);
+        let scale = set_scale(source);
+        display.stage = wait_for_stage(&name, width, height, scale)?;
+        log::info!(
+            "Made a {width}x{height} display at {} % for the phone's {}x{} points, {name}, in {} ms",
+            (display.stage.scale * 100.0).round(),
+            points.width.0,
+            points.height.0,
+            started.elapsed().as_millis()
+        );
+        Ok(display)
+    }
+
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    /// Where the display is on the desktop now: Windows moves it when another display comes or goes, as the phone's
+    /// old one does after the phone turns. `None` while it isn't on the desktop.
+    pub fn stage_now(&self) -> Option<Stage> {
+        crate::capture::stage_named(&self.name)
+    }
+
+    /// Where the display is now, put back in its own mode and scaling if Windows changed them, as it does when another
+    /// display comes or goes. Slow when it has to: call off the async threads.
+    pub fn settle(&mut self) -> Option<Stage> {
+        let now = self.stage_now()?;
+        let (width, height, fps) = self.mode;
+        if (now.width, now.height) == (width, height) && (now.scale - self.stage.scale).abs() < 0.01 {
+            self.stage = now;
+            return Some(now);
+        }
+        log::info!(
+            "Windows made {} {}x{} at {} %; putting it back to {width}x{height}",
+            self.name,
+            now.width,
+            now.height,
+            (now.scale * 100.0).round()
+        );
+        set_mode(&self.name, width, height, fps);
+        let scale = set_scale(self.source);
+        self.stage = wait_for_stage(&self.name, width, height, scale).ok()?;
+        Some(self.stage)
+    }
+
+    /// The display's source once Windows shows it: its adapter and id, and its GDI name, such as `\\.\DISPLAY5`.
+    /// Windows extends the desktop onto a display it hasn't seen before; one it was told to leave off is put on.
+    fn wait_for_source(&self, added: AddOut) -> anyhow::Result<((LUID, u32), String)> {
+        let deadline = Instant::now() + SETTLES;
+        let mut extended = false;
+        loop {
+            if let Some(found) = source_of(added.adapter, added.target) {
+                return Ok(found);
+            }
+            if !extended && Instant::now() + SETTLES / 2 > deadline {
+                // Not on the desktop after a while: Windows was told to show only some displays.
+                log::info!("The phone's display isn't on the desktop; extending the desktop onto it");
+                // SAFETY: no paths or modes are passed; the flags ask for the extended topology.
+                let _ = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+                extended = true;
+            }
+            if Instant::now() >= deadline {
+                anyhow::bail!("Windows didn't show the phone's display");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for VirtualDisplay {
+    fn drop(&mut self) {
+        let params = RemoveParams { monitor: self.monitor };
+        if let Err(error) = self.driver.request::<_, ()>(REMOVE_DISPLAY, Some(&params), None) {
+            log::warn!("SudoVDA didn't remove the phone's display: {error}; its watchdog will");
+        }
+        self.pinging.store(false, Ordering::Relaxed);
+        log::info!("Removed the phone's display");
+    }
+}
+
+/// Pings the driver every second while `pinging`, so its watchdog keeps the display.
+fn start_pinging(driver: Arc<Driver>, pinging: Arc<AtomicBool>) {
+    std::thread::Builder::new()
+        .name("pinnace-display".into())
+        .spawn(move || {
+            while pinging.load(Ordering::Relaxed) {
+                if let Err(error) = driver.ping() {
+                    log::warn!("SudoVDA didn't take a ping: {error}");
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        })
+        .expect("a thread for the display's pings");
+}
+
+/// The active source showing target `target` of adapter `adapter`, with its GDI name.
+fn source_of(adapter: LUID, target: u32) -> Option<((LUID, u32), String)> {
+    let (mut path_count, mut mode_count) = (0u32, 0u32);
+    // SAFETY: the arrays are as long as the counts given; the counts come back as what was filled.
+    unsafe {
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count) != ERROR_SUCCESS {
+            return None;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        ) != ERROR_SUCCESS
+        {
+            return None;
+        }
+        paths.truncate(path_count as usize);
+        let path = paths.iter().find(|path| {
+            path.targetInfo.adapterId.LowPart == adapter.LowPart
+                && path.targetInfo.adapterId.HighPart == adapter.HighPart
+                && path.targetInfo.id == target
+        })?;
+        let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                adapterId: path.sourceInfo.adapterId,
+                id: path.sourceInfo.id,
+            },
+            ..Default::default()
+        };
+        if DisplayConfigGetDeviceInfo(&mut name.header) != 0 {
+            return None;
+        }
+        let units = &name.viewGdiDeviceName;
+        let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+        Some(((path.sourceInfo.adapterId, path.sourceInfo.id), String::from_utf16_lossy(&units[..end])))
+    }
+}
+
+/// Puts display `name` in the mode asked for: Windows may give a display it has seen before the mode it had then.
+fn set_mode(name: &str, width: u32, height: u32, fps: u32) {
+    let device = HSTRING::from(name);
+    let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    // SAFETY: `mode` and `device` live for the calls.
+    unsafe {
+        if !EnumDisplaySettingsW(&device, ENUM_CURRENT_SETTINGS, &mut mode).as_bool() {
+            log::warn!("No mode to read for {name}");
+            return;
+        }
+        if mode.dmPelsWidth == width && mode.dmPelsHeight == height {
+            return;
+        }
+        mode.dmPelsWidth = width;
+        mode.dmPelsHeight = height;
+        mode.dmDisplayFrequency = fps;
+        mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+        let result = ChangeDisplaySettingsExW(&device, Some(&mode), None, CDS_UPDATEREGISTRY, None);
+        if result != DISP_CHANGE_SUCCESSFUL {
+            log::warn!("{name} didn't take {width}x{height}: {}", result.0);
+        }
+    }
+}
+
+/// Scales `source` as near 200 % as Windows lets it, and returns the scaling it gets.
+fn set_scale((adapter, id): (LUID, u32)) -> f64 {
+    let header = |kind: i32, size: usize| DISPLAYCONFIG_DEVICE_INFO_HEADER {
+        r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(kind),
+        size: size as u32,
+        adapterId: adapter,
+        id,
+    };
+    let mut range = ScaleRange { header: header(-3, size_of::<ScaleRange>()), min: 0, current: 0, max: 0 };
+    // SAFETY: `range` starts with its header, whose size says how long it is.
+    if unsafe { DisplayConfigGetDeviceInfo(&mut range.header) } != 0 {
+        log::warn!("Windows didn't say how the phone's display may be scaled");
+        return 1.0;
+    }
+    // Places in `SCALES`: the recommended one is `-min` from the start.
+    let recommended = -range.min;
+    let wanted = WANTED_SCALE.min(recommended + range.max).max(0);
+    let set = ScaleSet { header: header(-4, size_of::<ScaleSet>()), scale: wanted - recommended };
+    // SAFETY: as above.
+    if wanted != recommended + range.current && unsafe { DisplayConfigSetDeviceInfo(&set.header) } != 0 {
+        log::warn!("Windows didn't scale the phone's display to {} %", SCALES[wanted as usize]);
+        return f64::from(SCALES[(recommended + range.current).clamp(0, 11) as usize]) / 100.0;
+    }
+    f64::from(SCALES[wanted.clamp(0, 11) as usize]) / 100.0
+}
+
+/// The stage of display `name` once it has its size and scaling, or as it is when Windows takes too long.
+fn wait_for_stage(name: &str, width: u32, height: u32, scale: f64) -> anyhow::Result<Stage> {
+    let deadline = Instant::now() + SETTLES;
+    loop {
+        let stage = capture::stage_named(name);
+        if let Some(stage) = stage {
+            if (stage.width == width && stage.height == height && (stage.scale - scale).abs() < 0.01)
+                || Instant::now() >= deadline
+            {
+                return Ok(stage);
+            }
+        } else if Instant::now() >= deadline {
+            anyhow::bail!("{name} has no pictures to capture");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pinnace_ffi::codec::Integer;
+
+    #[test]
+    #[ignore = "enables and disables SudoVDA's adapter: run elevated, on a PC with SudoVDA and no phone streaming"]
+    fn the_adapter_is_enabled_only_while_a_display_holds_it() {
+        let node = adapter_node().expect("SudoVDA is installed");
+        idle_adapter();
+        assert!(adapter_disabled(node), "disabled while nothing holds it");
+        {
+            let _claim = Claim::take().expect("the adapter is enabled");
+            assert!(!adapter_disabled(node));
+            drop(Driver::open().expect("its driver starts"));
+        }
+        std::thread::sleep(ADAPTER_IDLE + Duration::from_secs(3));
+        assert!(adapter_disabled(node), "disabled again after the last display");
+    }
+
+    #[test]
+    fn control_codes_are_the_drivers() {
+        assert_eq!(ADD_DISPLAY, 0x0022_2000);
+        assert_eq!(REMOVE_DISPLAY, 0x0022_2004);
+        assert_eq!(PING, 0x0022_2220);
+    }
+
+    #[test]
+    fn requests_are_laid_out_as_the_driver_reads_them() {
+        assert_eq!(size_of::<AddParams>(), 56);
+        assert_eq!(size_of::<AddOut>(), 12);
+        assert_eq!(size_of::<ScaleRange>(), 32);
+        assert_eq!(size_of::<ScaleSet>(), 24);
+    }
+
+    /// Makes a display on this PC, which needs SudoVDA and a desktop: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_display_of_the_phones_shape_comes_and_goes() {
+        // As the host runs: in physical pixels, with the log on.
+        // SAFETY: before any window or monitor query of this test.
+        unsafe {
+            let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            );
+        }
+        let _ = env_logger::builder().is_test(true).filter_level(log::LevelFilter::Debug).try_init();
+        let wide = DisplaySize { width: Integer(1180), height: Integer(820) };
+        let display = VirtualDisplay::create(wide, 60, 0).expect("a display");
+        assert_eq!((display.stage().width, display.stage().height), (2360, 1640));
+        // The phone turns: the other slot's display, in the other shape, comes before this one goes.
+        let tall = DisplaySize { width: Integer(393), height: Integer(852) };
+        let turned = VirtualDisplay::create(tall, 60, 1).expect("a turned display");
+        println!("{:?} then {:?}", display.stage(), turned.stage());
+        assert_eq!((turned.stage().width, turned.stage().height), (786, 1704));
+        let wide_left = display.stage().left;
+        drop(display);
+        // Windows closes the gap: the turned display moves where the first one was, and is found there by its name.
+        let mut turned = turned;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let moved = loop {
+            let now = turned.settle();
+            if now.is_some_and(|now| now.left == wide_left) || Instant::now() >= deadline {
+                break now;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        println!("after the first went: {moved:?}");
+        assert_eq!(moved.map(|stage| (stage.left, stage.width, stage.height)), Some((wide_left, 786, 1704)));
+        drop(turned);
+    }
+}

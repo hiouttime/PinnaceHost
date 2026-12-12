@@ -1,0 +1,22 @@
+[package]
+name = "pinnace-probe"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "A stand-in phone that tests a Pinnace host from another machine: pairing, video, input"
+publish = false
+
+[dependencies]
+pinnace-ffi = { path = "../../Core/ffi" }
+pinnace-core = { path = "../../Core" }
+anyhow = "1"
+hex = "0.4"
+rand = "0.9"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+# A workspace of its own, with the core's patches (see ../../Core/Cargo.toml).
+[workspace]
+
+[patch.crates-io]
+nix = { path = "../../Core/vendor/nix" }
+webrtc-ice = { path = "../../Core/vendor/webrtc-ice" }
