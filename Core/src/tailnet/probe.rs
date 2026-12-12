@@ -2,11 +2,10 @@
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
-use nix::net::if_::InterfaceFlags;
 use rand::RngCore;
 
 use super::Error;
-use crate::transport::ice::{VIRTUAL_INTERFACES, sockaddr_ip};
+use crate::transport::link::physical_addresses;
 use super::keys::{PrivateKey, nacl_box_open, nacl_box_seal};
 
 pub const PROBE_MAGIC: [u8; 6] = [0x54, 0x53, 0xf0, 0x9f, 0x92, 0xac];
@@ -309,38 +308,17 @@ fn take<const N: usize>(bytes: &[u8]) -> [u8; N] {
     bytes[..N].try_into().expect("a length checked before")
 }
 
-/// This device's addresses on its physical networks, each at the port of its family's socket. They are read off the
-/// interfaces, not asked of the routes: a VPN's or a virtual machine's network can own the route, and then the OS picks
-/// that network's address as the source. As Tailscale's own nodes do, every physical address is offered.
+/// This device's addresses on its physical networks, each at the port of its family's socket, sorted so one network
+/// always lists the same way. They are read off the interfaces, not asked of the routes: a VPN's or a virtual machine's
+/// network can own the route, and then the OS picks that network's address as the source. As Tailscale's own nodes do,
+/// every physical address is offered.
 pub fn local_lan_endpoints(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<SocketAddr> {
-    let Ok(interfaces) = nix::ifaddrs::getifaddrs() else { return Vec::new() };
-    let addresses = interfaces
-        .filter(|ifa| ifa.flags.contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING))
-        .filter_map(|ifa| Some((ifa.interface_name, ifa.address.as_ref().and_then(sockaddr_ip)?)));
-    lan_endpoints_of(addresses, v4_port, v6_port)
-}
-
-/// The LAN endpoints among `addresses`, each at its family's port, sorted so one network always lists the same way.
-fn lan_endpoints_of(
-    addresses: impl IntoIterator<Item = (String, IpAddr)>,
-    v4_port: Option<u16>,
-    v6_port: Option<u16>,
-) -> Vec<SocketAddr> {
-    let mut endpoints: Vec<SocketAddr> = addresses
+    let mut endpoints: Vec<SocketAddr> = physical_addresses(false)
         .into_iter()
-        .filter(|(name, ip)| !VIRTUAL_INTERFACES.iter().any(|prefix| name.starts_with(prefix)) && is_lan_address(*ip))
         .filter_map(|(_, ip)| (if ip.is_ipv4() { v4_port } else { v6_port }).map(|port| SocketAddr::new(ip, port)))
         .collect();
     endpoints.sort_unstable();
     endpoints
-}
-
-/// Not unspecified, loopback or link-local: an address another device on the same network can reach.
-fn is_lan_address(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => !(v4.is_unspecified() || v4.is_loopback() || v4.is_link_local()),
-        IpAddr::V6(v6) => !(v6.is_unspecified() || v6.is_loopback() || v6.is_unicast_link_local()),
-    }
 }
 
 #[cfg(test)]
@@ -354,48 +332,6 @@ mod tests {
         assert!(endpoints.iter().all(|endpoint| endpoint.port() == if endpoint.is_ipv4() { 1111 } else { 2222 }));
         assert!(local_lan_endpoints(Some(1111), None).iter().all(SocketAddr::is_ipv4));
         assert!(local_lan_endpoints(None, None).is_empty());
-    }
-
-    /// The interfaces of a Mac on a home router, with a VPN, a Parallels network and a link-local address per family.
-    fn interfaces_of_a_mac() -> Vec<(String, IpAddr)> {
-        [
-            ("en0", "192.168.31.254"),
-            ("en0", "2408:8352:611:3fd1::ce2"),
-            ("en0", "fe80::871:5fd5:e235:ceef"),
-            ("en0", "169.254.7.1"),
-            ("en1", "192.168.31.103"),
-            ("utun8", "198.18.0.1"),
-            ("utun8", "2001:2:0:6152::1"),
-            ("utun8", "fe80::d211:e5ff:fe1b:2f2e"),
-            ("tailscale0", "100.100.1.2"),
-            ("bridge101", "10.211.55.2"),
-            ("bridge101", "fdb2:2c26:f4e4::1"),
-            ("vmenet0", "192.168.64.1"),
-            ("lo0", "127.0.0.1"),
-            ("lo0", "::1"),
-            ("en2", "0.0.0.0"),
-        ]
-        .into_iter()
-        .map(|(name, ip)| (name.to_owned(), ip.parse::<IpAddr>().unwrap()))
-        .collect()
-    }
-
-    #[test]
-    fn lan_endpoints_are_the_physical_addresses_at_their_family_ports() {
-        assert_eq!(
-            lan_endpoints_of(interfaces_of_a_mac(), Some(1111), Some(2222)),
-            ["192.168.31.103:1111", "192.168.31.254:1111", "[2408:8352:611:3fd1::ce2]:2222"]
-                .map(|ep| ep.parse::<SocketAddr>().unwrap())
-                .to_vec()
-        );
-    }
-
-    #[test]
-    fn lan_endpoints_are_only_for_the_families_bound() {
-        let v4_only = lan_endpoints_of(interfaces_of_a_mac(), Some(1111), None);
-        assert_eq!(v4_only.len(), 2);
-        assert!(v4_only.iter().all(|ep| ep.is_ipv4() && ep.port() == 1111));
-        assert!(lan_endpoints_of(interfaces_of_a_mac(), None, None).is_empty());
     }
 
     #[test]

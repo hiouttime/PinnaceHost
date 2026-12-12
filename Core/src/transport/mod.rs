@@ -2,7 +2,8 @@
 //! connection answers pings itself, sends one after 15 idle seconds, and reports the peer dead after 45 seconds
 //! without anything from it; in the `session` phase the times are 2 and 6 seconds.
 
-pub(crate) mod ice;
+mod ice;
+pub(crate) mod link;
 mod paths;
 mod port;
 mod quic;

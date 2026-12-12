@@ -24,7 +24,7 @@ mod wireguard;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
@@ -204,9 +204,7 @@ impl TailnetNode {
         persisted.node_key()?;
         persisted.machine_key()?;
         persisted.nl_public()?;
-        let udp4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok().map(Arc::new);
-        let udp6 = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await.ok().map(Arc::new);
-        let node = Self::new(persisted, udp4, udp6)?;
+        let node = Self::new(persisted, overlay::bind_udp(false).await, overlay::bind_udp(true).await)?;
         node.refresh_lan();
         let control = Arc::clone(&node);
         node.lock_tasks().push(tokio::spawn(async move { control.run_control_loop().await }));
