@@ -60,8 +60,8 @@ final class HostModel {
   private var pointerHome: CGPoint?
   /// Whether the screen was locked when the first session began, so it is locked again when the last one ends.
   private var relocks = false
-  /// The phone whose dropped session keeps the Mac unlocked for it to come back to: its key, and the timer ending the hold.
-  /// Only while `relocks`, and no viewers; see `startHold`.
+  /// The phone whose dropped session keeps the stage for it to come back to, the Mac unlocked if it was: its key, and the
+  /// timer ending the hold. Only while there are no viewers; see `startHold`.
   private var held: (key: String, timer: Task<Void, Never>)?
   /// Whether a phone has the stage: a session runs, or a dropped one is held.
   private var hasSessions: Bool { !viewers.isEmpty || held != nil }
@@ -322,7 +322,7 @@ final class HostModel {
       announceController()
     }
     guard viewers.isEmpty, stage != nil else { return }
-    if relocks, !deliberate, !ScreenLock.isLocked {
+    if !deliberate, !ScreenLock.isLocked {
       startHold(key: viewer.key)
       return
     }
@@ -363,8 +363,8 @@ final class HostModel {
   }
 
   /// Keeps the stage for `key`'s phone to come back to, as after a dropped connection, with the cover up, for `holdTime`.
-  /// The Mac's own keyboard, pointer or trackpad ends it sooner, locking the Mac. That input is noticed, not stopped: what
-  /// is typed before the lock shows reaches the stage's front app.
+  /// The Mac's own keyboard, pointer or trackpad ends it sooner, locking the Mac if the phone unlocked it. That input is
+  /// noticed, not stopped: what is typed before the lock shows reaches the stage's front app.
   private func startHold(key: String) {
     let timer = Task { @MainActor [weak self] in
       let start = ContinuousClock.now
@@ -472,7 +472,7 @@ final class HostModel {
 
   private static let spareTime = Duration.seconds(5)
 
-  /// How long a phone that dropped has to come back before the Mac is locked.
+  /// How long a phone that dropped has to come back before its stage is put away, and the Mac locked if it unlocked it.
   private static let holdTime = Duration.seconds(60)
 
   /// Covers the Mac's own displays, the pointer clear over them, while any session or hold runs.

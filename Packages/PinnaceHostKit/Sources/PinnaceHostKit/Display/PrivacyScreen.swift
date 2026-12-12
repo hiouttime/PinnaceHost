@@ -105,8 +105,8 @@ private struct Cover: View {
         .font(.system(size: 64, weight: .light))
         .foregroundStyle(.white.opacity(0.85))
         .symbolEffect(.variableColor.iterative, isActive: state.waiting)
-      // People who close the app to leave drop the connection instead, which keeps the Mac covered for a minute: the
-      // cover says how to have it back sooner.
+      // A phone whose app was closed while suspended, or that lost its network, drops the connection rather than
+      // leaving, which keeps the Mac covered for a minute: the cover says how to have it back sooner.
       Text(state.waiting ? LocalizedStringResource.HostKit.privacyCoverWaitingTitle : .HostKit.privacyCoverTitle)
         .font(.title.weight(.semibold))
         .foregroundStyle(.white)
