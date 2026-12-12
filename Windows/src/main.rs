@@ -31,6 +31,7 @@ mod server;
 mod session;
 mod stream;
 mod system;
+mod remote;
 mod tailnet;
 mod taskbar;
 mod trust;
@@ -116,6 +117,8 @@ struct Started {
     computer_name: String,
     key: String,
     tailnet: Arc<tailnet::Access>,
+    /// Cloudflare, when this build has an OAuth client for it and the host listens.
+    remote: Option<Arc<remote::Access>>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -162,6 +165,7 @@ fn main() -> anyhow::Result<()> {
         listening: started.listening.clone(),
         computer_name: started.computer_name.clone(),
         tailnet: Arc::clone(&started.tailnet),
+        remote: started.remote.clone(),
         background: options.background,
         log_file,
     });
@@ -229,8 +233,9 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
     if options.pair {
         trust.open_pairing_window();
     }
+    let remote = remote::Access::start(bound.as_ref(), key.clone(), computer_name.clone(), Arc::clone(&host.hub));
     let tailnet = tailnet::Access::start(bound, computer_name.clone());
-    Ok(Started { host, trust, listening, computer_name, key, tailnet })
+    Ok(Started { host, trust, listening, computer_name, key, tailnet, remote })
 }
 
 /// Serves from a console: its commands, and what it prints.

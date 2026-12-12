@@ -123,6 +123,11 @@ impl Hub {
         viewers.into_iter().map(|(_, name, controls)| (name, controls)).collect()
     }
 
+    /// Whether a phone is connected, so remote access checks its mailbox less often.
+    pub fn in_session(&self) -> bool {
+        !self.inner().viewers.is_empty()
+    }
+
     /// Whether the stage is a display of the phone's own, not the PC's monitor.
     pub fn has_display(&self) -> bool {
         self.inner().display.is_some()

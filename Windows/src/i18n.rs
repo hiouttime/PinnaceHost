@@ -194,6 +194,188 @@ texts! {
     ],
     TailnetSignIn => ["Sign In", "登录", "登入", "サインイン", "Войти", "Oturum Aç"],
     TailnetSignOut => ["Sign Out", "退出登录", "登出", "サインアウト", "Выйти", "Oturumu Kapat"],
+    RemoteOff => [
+        "Off: reach this PC from afar through your own Cloudflare account",
+        "未开启：通过你自己的 Cloudflare 账号远程连接这台电脑",
+        "未開啟：透過你自己的 Cloudflare 帳號遠端連線這台電腦",
+        "オフ：自分の Cloudflare アカウント経由で、離れた場所からこの PC に接続できます",
+        "Выкл.: удалённый доступ к этому ПК через ваш аккаунт Cloudflare",
+        "Kapalı: bu PC'ye kendi Cloudflare hesabınız üzerinden uzaktan bağlanın"
+    ],
+    RemoteOn => ["On · {}", "已开启 · {}", "已開啟 · {}", "オン · {}", "Вкл. · {}", "Açık · {}"],
+    RemoteWaitingForBrowser => [
+        "Waiting for approval in the browser…",
+        "等待浏览器授权…",
+        "等待瀏覽器授權…",
+        "ブラウザでの承認を待っています…",
+        "Ожидание подтверждения в браузере…",
+        "Tarayıcıda onay bekleniyor…"
+    ],
+    RemoteSettingUp => [
+        "Setting up resources…",
+        "正在初始化资源…",
+        "正在初始化資源…",
+        "リソースを準備中…",
+        "Подготовка ресурсов…",
+        "Kaynaklar hazırlanıyor…"
+    ],
+    RemoteContinue => ["Continue", "继续登录", "繼續登入", "サインインを続ける", "Продолжить вход", "Girişe Devam Et"],
+    RemoteTurnOffMenu => ["Turn Off…", "关闭…", "關閉…", "オフにする…", "Выключить…", "Kapat…"],
+    RemoteTurnOff => ["Turn Off", "关闭", "關閉", "オフにする", "Выключить", "Kapat"],
+    RemoteTurnOffAndDelete => [
+        "Turn Off and Delete Data",
+        "关闭，并清空相关数据",
+        "關閉，並清除相關資料",
+        "オフにしてデータを削除",
+        "Выключить и удалить данные",
+        "Kapat ve Verileri Sil"
+    ],
+    RemoteTurningOff => ["Turning off…", "正在关闭…", "正在關閉…", "オフにしています…", "Выключение…", "Kapatılıyor…"],
+    RemoteTurnOnFailed => [
+        "Couldn’t turn on remote access: {}",
+        "无法开启远程连接：{}",
+        "無法開啟遠端連線：{}",
+        "リモート接続をオンにできませんでした：{}",
+        "Не удалось включить удалённый доступ: {}",
+        "Uzaktan erişim açılamadı: {}"
+    ],
+    RemoteCheckFailed => [
+        "Couldn’t check for connection requests: {}",
+        "检查连接请求失败：{}",
+        "檢查連線請求失敗：{}",
+        "接続リクエストを確認できませんでした：{}",
+        "Не удалось проверить запросы на подключение: {}",
+        "Bağlantı istekleri denetlenemedi: {}"
+    ],
+    RemoteTeardownFailed => [
+        "Couldn’t delete the resources in your Cloudflare account ({}). You can delete them in the Cloudflare dashboard.",
+        "没能删除 Cloudflare 账号中的资源（{}），可在 Cloudflare 控制台中手动删除",
+        "未能刪除 Cloudflare 帳號中的資源（{}），可在 Cloudflare 主控台中手動刪除",
+        "Cloudflare アカウントのリソースを削除できませんでした（{}）。Cloudflare ダッシュボードで削除できます。",
+        "Не удалось удалить ресурсы в аккаунте Cloudflare ({}). Их можно удалить в панели Cloudflare.",
+        "Cloudflare hesabınızdaki kaynaklar silinemedi ({}). Bunları Cloudflare panosunda silebilirsiniz."
+    ],
+    CloudflarePermissionsIntro => [
+        "Pinnace will get these permissions",
+        "Pinnace 将获取以下权限",
+        "Pinnace 將取得以下權限",
+        "Pinnace は次の権限を取得します",
+        "Pinnace получит следующие разрешения",
+        "Pinnace şu izinleri alacak"
+    ],
+    CloudflareD1Title => [
+        "D1 Database Access",
+        "D1 数据库读写",
+        "D1 資料庫讀寫",
+        "D1 データベースの読み書き",
+        "Чтение и запись в базу данных D1",
+        "D1 Veritabanı Erişimi"
+    ],
+    CloudflareD1Detail => [
+        "Creates a separate database that your devices use to exchange addresses so they can connect.",
+        "创建独立的数据库，用于在设备间交换通信地址以建立连接。",
+        "建立獨立的資料庫，用於在裝置間交換通訊位址以建立連線。",
+        "デバイス間で接続先のアドレスを交換するための専用データベースを作成します。",
+        "Создаёт отдельную базу данных, через которую устройства обмениваются адресами для подключения.",
+        "Cihazlarınızın bağlanmak için adres paylaştığı ayrı bir veritabanı oluşturur."
+    ],
+    CloudflareRealtimeTitle => ["Realtime", "Realtime", "Realtime", "Realtime", "Realtime", "Realtime"],
+    CloudflareRealtimeDetail => [
+        "Generates a TURN key, used to relay end-to-end encrypted traffic when a peer-to-peer connection fails.",
+        "生成 TURN 服务密钥，在 P2P 失败时用于端到端加密中转。",
+        "產生 TURN 服務金鑰，在 P2P 失敗時用於端對端加密中繼。",
+        "TURN キーを生成し、P2P 接続に失敗したときにエンドツーエンドで暗号化された通信を中継します。",
+        "Создаёт ключ TURN для ретрансляции трафика со сквозным шифрованием, если прямое P2P-соединение не удалось.",
+        "P2P bağlantı kurulamadığında uçtan uca şifreli trafiği aktarmak için bir TURN anahtarı oluşturur."
+    ],
+    CloudflareAccountTitle => [
+        "Account Info & Billing",
+        "账号信息及账单",
+        "帳號資訊及帳單",
+        "アカウント情報と請求",
+        "Данные аккаунта и счета",
+        "Hesap Bilgileri ve Faturalama"
+    ],
+    CloudflareAccountDetail => [
+        "Identifies your account and reads its current D1 and TURN usage.",
+        "识别所属账号并获取当前 D1 读写与 TURN 用量。",
+        "識別所屬帳號並取得目前的 D1 讀寫與 TURN 用量。",
+        "アカウントを識別し、現在の D1 と TURN の使用量を取得します。",
+        "Определяет ваш аккаунт и получает текущее использование D1 и TURN.",
+        "Hesabınızı tanır ve güncel D1 ile TURN kullanımını okur."
+    ],
+    CloudflareOfflineTitle => [
+        "Stay Signed In",
+        "保持登录状态",
+        "保持登入狀態",
+        "サインインしたままにする",
+        "Оставаться в системе",
+        "Oturumu Açık Tut"
+    ],
+    CloudflareOfflineDetail => [
+        "Renews access automatically, so you don't have to authorize again every hour.",
+        "自动续期访问凭证，避免每小时重新授权。",
+        "自動續期存取憑證，避免每小時重新授權。",
+        "アクセス権を自動で更新するので、1時間ごとに認証し直す必要はありません。",
+        "Доступ продлевается автоматически, и не нужно авторизоваться заново каждый час.",
+        "Erişimi otomatik olarak yeniler, böylece her saat yeniden yetki vermeniz gerekmez."
+    ],
+    CloudflareFreeTier => [
+        "Cloudflare's free allowance is generous: D1 includes 5 million reads and 100,000 writes a day, and TURN relaying is free for the first 1,000 GB each month, then $0.05/GB. No card is needed.",
+        "Cloudflare 提供了充足的免费额度：D1 数据库每天享 500 万次读 / 10 万次写免费额度；TURN 中转服务每月前 1000 GB 流量免费，超额按 $0.05/GB 计费。您无需绑卡即可使用。",
+        "Cloudflare 提供了充足的免費額度：D1 資料庫每天享 500 萬次讀取 / 10 萬次寫入免費額度；TURN 中繼服務每月前 1000 GB 流量免費，超額按 $0.05/GB 計費。您無需綁定信用卡即可使用。",
+        "Cloudflare には十分な無料枠があります。D1 データベースは1日あたり読み取り500万回・書き込み10万回まで無料、TURN 中継は毎月最初の1,000 GBまで無料で、超過分は $0.05/GB です。カードの登録は不要です。",
+        "У Cloudflare щедрый бесплатный лимит: база данных D1 — 5 млн чтений и 100 тыс. записей в день, ретрансляция TURN — первые 1000 ГБ в месяц бесплатно, далее $0,05 за ГБ. Привязывать карту не нужно.",
+        "Cloudflare cömert bir ücretsiz kullanım sunar: D1 veritabanında günde 5 milyon okuma ve 100.000 yazma ücretsizdir; TURN aktarımında her ayın ilk 1.000 GB'ı ücretsiz, sonrası GB başına 0,05 $'dır. Kart eklemeniz gerekmez."
+    ],
+    CloudflareDenied => [
+        "Cloudflare refused the request: {}",
+        "Cloudflare 拒绝了请求：{}",
+        "Cloudflare 拒絕了請求：{}",
+        "Cloudflare にリクエストを拒否されました：{}",
+        "Cloudflare отклонил запрос: {}",
+        "Cloudflare isteği reddetti: {}"
+    ],
+    CloudflareMalformed => [
+        "Cloudflare sent a reply Pinnace can't read. ({})",
+        "无法识别 Cloudflare 的回复（{}）",
+        "無法識別 Cloudflare 的回覆（{}）",
+        "Cloudflare から読み取れない応答が返されました。（{}）",
+        "Cloudflare прислал ответ, который Pinnace не может прочитать. ({})",
+        "Cloudflare, Pinnace'in okuyamadığı bir yanıt gönderdi. ({})"
+    ],
+    CloudflareNoRefreshToken => [
+        "Cloudflare didn't provide a refresh token. The OAuth client must allow the refresh_token grant and the offline_access scope.",
+        "Cloudflare 没有给刷新令牌：OAuth 客户端需要允许 refresh_token 授权方式和 offline_access 权限",
+        "Cloudflare 沒有提供更新權杖：OAuth 用戶端需要允許 refresh_token 授權方式和 offline_access 權限",
+        "Cloudflare からリフレッシュトークンが返されませんでした。OAuth クライアントで refresh_token グラントと offline_access スコープを許可する必要があります。",
+        "Cloudflare не выдал токен обновления. Клиент OAuth должен разрешать тип доступа refresh_token и область offline_access.",
+        "Cloudflare yenileme belirteci vermedi. OAuth istemcisi refresh_token yetki türüne ve offline_access kapsamına izin vermelidir."
+    ],
+    CloudflareSignInExpired => [
+        "Your Cloudflare sign-in has expired. Turn on remote access again. ({})",
+        "Cloudflare 登录已失效，需要重新开启远程连接（{}）",
+        "Cloudflare 登入已失效，需要重新開啟遠端連線（{}）",
+        "Cloudflare のサインインの有効期限が切れました。リモート接続をもう一度オンにしてください。（{}）",
+        "Срок входа в Cloudflare истёк. Снова включите удалённый доступ. ({})",
+        "Cloudflare girişinizin süresi doldu. Uzaktan erişimi yeniden açın. ({})"
+    ],
+    CloudflareNoAccount => [
+        "This Cloudflare sign-in can't see any account.",
+        "这个 Cloudflare 登录看不到任何账号",
+        "這個 Cloudflare 登入看不到任何帳號",
+        "この Cloudflare のサインインではアカウントが見つかりません。",
+        "При этом входе в Cloudflare не видно ни одного аккаунта.",
+        "Bu Cloudflare girişi hiçbir hesabı göremiyor."
+    ],
+    CloudflareUnreachable => [
+        "Couldn’t reach Cloudflare: {}",
+        "无法连接 Cloudflare：{}",
+        "無法連線 Cloudflare：{}",
+        "Cloudflare に接続できません：{}",
+        "Не удалось связаться с Cloudflare: {}",
+        "Cloudflare'e ulaşılamadı: {}"
+    ],
     Log => ["Log", "日志", "記錄", "ログ", "Журнал", "Günlük"],
     Open => ["Open", "打开", "打開", "開く", "Открыть", "Aç"],
     OpenPanel => ["Open Pinnace Host", "打开 Pinnace Host", "打開 Pinnace Host", "Pinnace Host を開く", "Открыть Pinnace Host", "Pinnace Host’u Aç"],

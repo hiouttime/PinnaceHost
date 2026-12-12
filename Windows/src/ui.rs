@@ -41,6 +41,9 @@ pub struct Panel {
     pub computer_name: String,
     /// Tailscale, for reaching this PC from afar.
     pub tailnet: Arc<crate::tailnet::Access>,
+    /// Cloudflare, for reaching this PC from afar through the person's own account; none in a build without its
+    /// OAuth client.
+    pub remote: Option<Arc<crate::remote::Access>>,
     /// Started at sign-in: the panel stays closed until the icon is clicked.
     pub background: bool,
     pub log_file: std::path::PathBuf,
@@ -491,6 +494,11 @@ impl App {
             });
         });
 
+        if let Some(remote) = self.panel.remote.clone() {
+            caption(ui, "Cloudflare");
+            card(ui, |ui| cloudflare(ui, &remote));
+        }
+
         caption(ui, t(T::VirtualDisplay));
         card(ui, |ui| {
             let (text, warn) = if self.panel.host.hub.has_display() {
@@ -582,6 +590,90 @@ fn pairing(ui: &mut egui::Ui, view: &trust::WindowView) {
     });
 }
 
+/// The Cloudflare card: off, what signing in makes in the account, the sign-in under way, and on.
+fn cloudflare(ui: &mut egui::Ui, remote: &Arc<crate::remote::Access>) {
+    use crate::remote::Phase;
+    match remote.phase() {
+        Phase::Off => {
+            ui.horizontal(|ui| {
+                status_line(ui, t(T::RemoteOff), false);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(t(T::TailnetSignIn)).clicked() {
+                        remote.confirm();
+                    }
+                });
+            });
+        }
+        Phase::Confirming => {
+            ui.label(RichText::new(t(T::CloudflarePermissionsIntro)).size(11.0).weak());
+            for (title, detail) in [
+                (T::CloudflareD1Title, T::CloudflareD1Detail),
+                (T::CloudflareRealtimeTitle, T::CloudflareRealtimeDetail),
+                (T::CloudflareAccountTitle, T::CloudflareAccountDetail),
+                (T::CloudflareOfflineTitle, T::CloudflareOfflineDetail),
+            ] {
+                ui.label(RichText::new(t(title)).size(11.5).strong());
+                ui.label(RichText::new(t(detail)).size(10.5).weak());
+            }
+            ui.separator();
+            ui.label(RichText::new(t(T::CloudflareFreeTier)).size(10.5).weak());
+            ui.horizontal(|ui| {
+                if ui.button(t(T::Cancel)).clicked() {
+                    remote.cancel();
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(t(T::RemoteContinue)).clicked() {
+                        remote.turn_on();
+                    }
+                });
+            });
+        }
+        Phase::SigningIn => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                status_line(ui, t(T::RemoteWaitingForBrowser), false);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(t(T::Cancel)).clicked() {
+                        remote.cancel();
+                    }
+                });
+            });
+        }
+        Phase::SettingUp | Phase::TurningOff => {
+            let text = if matches!(remote.phase(), Phase::SettingUp) {
+                t(T::RemoteSettingUp)
+            } else {
+                t(T::RemoteTurningOff)
+            };
+            ui.horizontal(|ui| {
+                ui.spinner();
+                status_line(ui, text, false);
+            });
+        }
+        Phase::On(account) => {
+            ui.horizontal(|ui| {
+                status_line(ui, &tf(T::RemoteOn, account), false);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.menu_button(t(T::RemoteTurnOffMenu), |ui| {
+                        if ui.button(t(T::RemoteTurnOff)).clicked() {
+                            remote.turn_off(false);
+                            ui.close();
+                        }
+                        let delete = RichText::new(t(T::RemoteTurnOffAndDelete)).color(Color32::from_rgb(255, 69, 58));
+                        if ui.button(delete).clicked() {
+                            remote.turn_off(true);
+                            ui.close();
+                        }
+                    });
+                });
+            });
+        }
+    }
+    if let Some(failure) = remote.failure() {
+        ui.label(RichText::new(failure).size(11.0).color(Color32::from_rgb(255, 159, 10)));
+    }
+}
+
 fn caption(ui: &mut egui::Ui, text: &str) {
     ui.add_space(2.0);
     ui.label(RichText::new(text).size(11.5).weak());
@@ -660,7 +752,7 @@ fn open_file(path: &std::path::Path) {
 }
 
 /// This PC's IPv4 addresses on its networks, as a phone types them.
-fn addresses() -> Vec<String> {
+pub(crate) fn addresses() -> Vec<String> {
     let mut found: Vec<String> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
