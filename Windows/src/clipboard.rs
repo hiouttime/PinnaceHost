@@ -1,7 +1,7 @@
 //! The PC's clipboard and the operating phone's, kept in step as text (section 5, `setPasteboard` and `pasteboard`).
 //!
 //! Windows says when the clipboard changes (`AddClipboardFormatListener`), so nothing polls it. What the host put there
-//! itself, from the phone, isn't sent back.
+//! itself, from the phone, isn't sent back, and neither is what an app such as a password manager marks as private.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, RegisterClassW, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_CLIPBOARDUPDATE, WNDCLASSW,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 /// The most text either way, in UTF-8: more isn't sent, and isn't taken.
 pub const MAX_TEXT: usize = 128 * 1024;
@@ -62,6 +62,9 @@ fn text() -> Option<String> {
     // SAFETY: a plain query.
     unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT.0)) }.ok()?;
     let _open = Open::new()?;
+    if private() {
+        return None;
+    }
     // SAFETY: the clipboard is open on this thread, and owns the memory: it is only read, while locked, within the
     // size it has.
     unsafe {
@@ -77,6 +80,46 @@ fn text() -> Option<String> {
         let _ = GlobalUnlock(memory);
         (!text.is_empty() && text.len() <= MAX_TEXT).then_some(text)
     }
+}
+
+/// Whether the app that copied marked it as not for other apps to watch or keep, as password managers do: Windows'
+/// own markers for clipboard monitors, clipboard history and the cloud clipboard. Call with the clipboard open.
+fn private() -> bool {
+    let format = |name: PCWSTR| {
+        // SAFETY: registering a named format only returns its number, the same one the copying app used.
+        unsafe { RegisterClipboardFormatW(name) }
+    };
+    let marked = |name: PCWSTR| {
+        let number = format(name);
+        // SAFETY: a plain query.
+        number != 0 && unsafe { IsClipboardFormatAvailable(number) }.is_ok()
+    };
+    // Set to a zero DWORD to keep the copy out of history or the cloud.
+    let refused = |name: PCWSTR| {
+        let number = format(name);
+        if number == 0 {
+            return false;
+        }
+        // SAFETY: the clipboard is open on this thread and owns the memory, read while locked within its size.
+        unsafe {
+            let Ok(data) = GetClipboardData(number) else { return false };
+            let memory = HGLOBAL(data.0);
+            if GlobalSize(memory) < 4 {
+                return false;
+            }
+            let source = GlobalLock(memory) as *const u32;
+            if source.is_null() {
+                return false;
+            }
+            let value = source.read_unaligned();
+            let _ = GlobalUnlock(memory);
+            value == 0
+        }
+    };
+    marked(w!("ExcludeClipboardContentFromMonitorProcessing"))
+        || marked(w!("Clipboard Viewer Ignore"))
+        || refused(w!("CanIncludeInClipboardHistory"))
+        || refused(w!("CanUploadToCloudClipboard"))
 }
 
 /// Hears every change to the clipboard's text on a thread of its own, for the life of the process, and hands `copied`
