@@ -39,8 +39,6 @@ pub struct Panel {
     /// The port listened on, or why nothing is.
     pub listening: Result<u16, String>,
     pub computer_name: String,
-    /// The account has no password, so the pairing code alone pairs a device.
-    pub blank_password: bool,
     /// Started at sign-in: the panel stays closed until the icon is clicked.
     pub background: bool,
     pub log_file: std::path::PathBuf,
@@ -479,11 +477,7 @@ impl App {
 
         caption(ui, t(T::Password));
         card(ui, |ui| {
-            if self.panel.blank_password {
-                status_line(ui, t(T::PasswordBlank), true);
-            } else {
-                status_line(ui, t(T::PasswordAsked), false);
-            }
+            status_line(ui, t(T::PasswordAsked), false);
         });
 
         caption(ui, t(T::Log));

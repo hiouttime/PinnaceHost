@@ -166,14 +166,6 @@ texts! {
     ],
     Password => ["Sign-in Password", "登录密码", "登入密碼", "サインインパスワード", "Пароль входа", "Oturum Açma Parolası"],
     PasswordAsked => ["Asked when pairing", "配对时需要输入", "配對時需要輸入", "ペアリング時に必要", "Запрашивается при сопряжении", "Eşlerken sorulur"],
-    PasswordBlank => [
-        "None: the pairing code alone pairs a device",
-        "未设置：仅凭配对码即可配对",
-        "未設定：僅憑配對碼即可配對",
-        "なし：ペアリングコードだけでペアリングされます",
-        "Нет: для сопряжения хватает кода",
-        "Yok: yalnızca eşleme kodu yeter"
-    ],
     Log => ["Log", "日志", "記錄", "ログ", "Журнал", "Günlük"],
     Open => ["Open", "打开", "打開", "開く", "Открыть", "Aç"],
     OpenPanel => ["Open Pinnace Host", "打开 Pinnace Host", "打開 Pinnace Host", "Pinnace Host を開く", "Открыть Pinnace Host", "Pinnace Host’u Aç"],

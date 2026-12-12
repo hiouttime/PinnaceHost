@@ -176,25 +176,25 @@ pub struct PairingWindow {
 }
 
 /// Keeps phones that aren't let in from wearing down this PC's login password. Only a password from a phone that
-/// typed the code reaches the system's check, and at most `MAX_WRONG_PASSWORDS` wrong ones, from all phones together,
-/// in each `PASSWORD_WINDOW`. Each wrong one also makes its phone and its address wait before they may give another.
+/// typed the code reaches the system's check, and after `MAX_WRONG_PASSWORDS` wrong ones in a row, from all phones
+/// together, none until the host is relaunched (section 6). Each wrong one also makes its phone and its address wait
+/// before they may give another.
 #[derive(Default)]
 struct Limiter {
     checking: bool,
     strikes: HashMap<String, (u32, Instant)>,
-    wrong_passwords: Vec<Instant>,
+    wrong_in_a_row: usize,
 }
 
 impl Limiter {
     const MAX_WRONG_PASSWORDS: usize = 3;
-    const PASSWORD_WINDOW: Duration = Duration::from_secs(15 * 60);
 
     fn ids(key: &str, source: &str) -> [String; 2] {
         [format!("key:{key}"), format!("source:{source}")]
     }
 
     fn may_ask(&self, key: &str, source: &str, now: Instant) -> bool {
-        self.may_check_password(now) && self.wait_left(key, source, now).is_zero()
+        self.may_check_password() && self.wait_left(key, source, now).is_zero()
     }
 
     fn wait_left(&self, key: &str, source: &str, now: Instant) -> Duration {
@@ -206,9 +206,8 @@ impl Limiter {
             .unwrap_or(Duration::ZERO)
     }
 
-    fn may_check_password(&self, now: Instant) -> bool {
-        self.wrong_passwords.iter().filter(|at| now.saturating_duration_since(**at) < Self::PASSWORD_WINDOW).count()
-            < Self::MAX_WRONG_PASSWORDS
+    fn may_check_password(&self) -> bool {
+        self.wrong_in_a_row < Self::MAX_WRONG_PASSWORDS
     }
 
     fn failed(&mut self, key: &str, source: &str, now: Instant) {
@@ -216,11 +215,11 @@ impl Limiter {
             let count = self.strikes.get(&id).map_or(0, |(count, _)| *count);
             self.strikes.insert(id, (count + 1, now));
         }
-        self.wrong_passwords.retain(|at| now.saturating_duration_since(*at) < Self::PASSWORD_WINDOW);
-        self.wrong_passwords.push(now);
+        self.wrong_in_a_row += 1;
     }
 
     fn succeeded(&mut self, key: &str, source: &str) {
+        self.wrong_in_a_row = 0;
         for id in Self::ids(key, source) {
             self.strikes.remove(&id);
         }
@@ -392,7 +391,7 @@ impl Trust {
             return Some(AuthenticationFailure::PairingClosed);
         }
         // The password after the code wouldn't be checked.
-        if !state.limiter.may_check_password(Instant::now()) {
+        if !state.limiter.may_check_password() {
             return Some(AuthenticationFailure::PasswordLocked);
         }
         let window = state.window.as_mut()?;
@@ -469,8 +468,9 @@ impl Trust {
     ///
     /// The password is checked the way the sign-in screen checks it, so every wrong one counts toward locking the
     /// account. So it is checked only for a phone that showed it can see the PC's screen, one at a time, each wrong one
-    /// makes its phone and its address wait twice as long as the last, and a few stop password checks for everyone for
-    /// a while. A phone that gave a wrong one may try again in the same connection: it waits out a short wait here.
+    /// makes its phone and its address wait twice as long as the last, and three in a row stop password checks for
+    /// everyone until the host is relaunched. A phone that gave a wrong one may try again in the same connection: it
+    /// waits out a short wait here.
     pub async fn admit(
         self: &Arc<Self>,
         key: &str,
@@ -508,7 +508,7 @@ impl Trust {
             if state.limiter.checking {
                 return Some(AuthenticationFailure::PasswordBusy);
             }
-            if !state.limiter.may_check_password(Instant::now()) {
+            if !state.limiter.may_check_password() {
                 return Some(AuthenticationFailure::PasswordLocked);
             }
             state.limiter.checking = true;
@@ -520,7 +520,7 @@ impl Trust {
         let now = Instant::now();
         if !checked.unwrap_or(false) {
             state.limiter.failed(key, source, now);
-            if !state.limiter.may_check_password(now) {
+            if !state.limiter.may_check_password() {
                 return Some(AuthenticationFailure::PasswordLocked);
             }
             if let Some(window) = state.window.as_mut() {
@@ -619,7 +619,7 @@ mod tests {
     }
 
     #[test]
-    fn wrong_passwords_wait_longer_each_time_and_stop_everyone_after_three() {
+    fn wrong_passwords_wait_longer_each_time_and_three_in_a_row_stop_everyone() {
         let mut limiter = Limiter::default();
         let now = Instant::now();
         assert!(limiter.may_ask("k", "s", now));
@@ -628,12 +628,25 @@ mod tests {
         assert_eq!(limiter.wait_left("other", "s", now), Duration::from_secs(10), "the address waits too");
         limiter.failed("k", "s", now);
         assert_eq!(limiter.wait_left("k", "s", now), Duration::from_secs(20));
-        assert!(limiter.may_check_password(now));
+        assert!(limiter.may_check_password());
         limiter.failed("x", "y", now);
-        assert!(!limiter.may_check_password(now), "three wrong ones stop every check");
-        assert!(limiter.may_check_password(now + Duration::from_secs(15 * 60)));
+        assert!(!limiter.may_check_password(), "three wrong ones stop every check");
         limiter.succeeded("k", "s");
         assert!(limiter.wait_left("k", "s", now).is_zero());
         assert_eq!(Limiter::wait(20), Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn three_wrong_passwords_lock_until_relaunch_unless_a_right_one_comes_between() {
+        let mut limiter = Limiter::default();
+        let now = Instant::now();
+        limiter.failed("a", "1", now);
+        limiter.failed("b", "2", now);
+        limiter.succeeded("c", "3");
+        limiter.failed("d", "4", now);
+        limiter.failed("e", "5", now);
+        assert!(limiter.may_check_password(), "a right one starts the count over");
+        limiter.failed("f", "6", now);
+        assert!(!limiter.may_check_password());
     }
 }

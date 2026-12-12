@@ -2,12 +2,12 @@
 //! user's names, and checking the login password.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_ACCOUNT_RESTRICTION, HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
+use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
 use windows::Win32::Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW};
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
 use windows::Win32::System::WindowsProgramming::GetUserNameW;
@@ -118,53 +118,38 @@ pub fn user_name() -> String {
     }
 }
 
-/// Whether the signed-in account had no password when last looked at (`note_blank_password`). Windows lets no program
-/// sign such an account in, so no password could ever pass; while it has none, the pairing code alone lets a device in.
-static BLANK_PASSWORD: AtomicBool = AtomicBool::new(false);
-
-/// Looks whether the signed-in account has no password, for `is_login_password`, and says so. Called once as the host
-/// starts: for an account with a password, the empty one tried is a wrong one, so it counts once toward its lockout.
-pub fn note_blank_password() -> bool {
-    let blank = has_blank_password();
-    BLANK_PASSWORD.store(blank, Ordering::Relaxed);
-    blank
-}
-
-/// Signing in with an empty password either works, or is refused because the account's password is empty: Windows
-/// keeps blank passwords to its own sign-in screen. A wrong password is refused otherwise.
-fn has_blank_password() -> bool {
-    match logon("") {
-        Ok(()) => true,
-        Err(error) => error.code() == ERROR_ACCOUNT_RESTRICTION.to_hresult(),
+/// The signed-in account as `DOMAIN\user`: the computer's name for a local account (a Microsoft account included),
+/// the domain's for a domain account, so its password is checked where it lives.
+fn account() -> (String, String) {
+    let mut buffer = [0u16; 512];
+    let mut size = buffer.len() as u32;
+    // SAFETY: `buffer` holds `size` units.
+    let named = unsafe { GetUserNameExW(NameSamCompatible, Some(PWSTR(buffer.as_mut_ptr())), &mut size) };
+    if named {
+        let full = wide_to_string(&buffer[..size as usize]);
+        if let Some((domain, user)) = full.split_once('\\') {
+            return (domain.to_owned(), user.to_owned());
+        }
     }
+    (".".to_owned(), user_name())
 }
 
 /// Whether `password` is the signed-in user's login password, checked the way the sign-in screen checks it. Every
 /// wrong one counts toward the account's lockout policy, which is why `trust::Limiter` lets so few through.
 ///
-/// An account without a password takes any: the pairing code was the check. It is looked at again before, so one that
-/// got a password since takes only that.
+/// An empty one is never checked, and so never passes: Windows signs no program in to an account without a password,
+/// and on an account with one it would only count toward the lockout. A device pairs with such a PC once its account
+/// has a password.
 ///
 /// Slow (it asks the security subsystem), so it runs off the async threads.
 pub fn is_login_password(password: &str) -> bool {
-    if logon(password).is_ok() {
-        return true;
-    }
-    if BLANK_PASSWORD.load(Ordering::Relaxed) {
-        let still = has_blank_password();
-        BLANK_PASSWORD.store(still, Ordering::Relaxed);
-        if still {
-            log::warn!("This PC's account has no password: the device is let in on its pairing code alone");
-        }
-        return still;
-    }
-    false
+    !password.is_empty() && logon(password).is_ok()
 }
 
 /// Signs the signed-in user in with `password` as the sign-in screen would, and signs out again.
 fn logon(password: &str) -> windows::core::Result<()> {
-    let user = HSTRING::from(user_name());
-    let domain = HSTRING::from(".");
+    let (domain, user) = account();
+    let (user, domain) = (HSTRING::from(user), HSTRING::from(domain));
     let mut password: Vec<u16> = password.encode_utf16().chain(Some(0)).collect();
     let mut token = HANDLE::default();
     // SAFETY: every string is NUL-terminated and outlives the call; `token` is closed below when set.

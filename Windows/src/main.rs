@@ -113,7 +113,6 @@ struct Started {
     listening: Result<u16, String>,
     computer_name: String,
     key: String,
-    blank_password: bool,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -159,7 +158,6 @@ fn main() -> anyhow::Result<()> {
         trust: Arc::clone(&started.trust),
         listening: started.listening.clone(),
         computer_name: started.computer_name.clone(),
-        blank_password: started.blank_password,
         background: options.background,
         log_file,
     });
@@ -187,23 +185,13 @@ fn first_instance() -> bool {
 async fn start(options: &Options) -> anyhow::Result<Started> {
     let identity = identity::load_or_create()?;
     let key = identity.key();
-    let mut blank_password = false;
     let trust = match options.test_password.clone() {
         Some(password) => {
             let _ = TEST_PASSWORD.set(password);
             log::warn!("Test run: devices pair with the test password, not this PC's");
             Trust::load_checking(is_test_password)
         }
-        None => {
-            if system::note_blank_password() {
-                blank_password = true;
-                log::warn!(
-                    "This PC's account has no password: a device pairs on its pairing code alone, whatever password \
-                     it gives. Give the account a password to have it asked for."
-                );
-            }
-            Trust::load()
-        }
+        None => Trust::load(),
     };
     let computer_name = system::computer_name();
     let host = Host::new(key.clone(), Arc::clone(&trust), computer_name.clone(), system::user_name());
@@ -231,7 +219,7 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
     if options.pair {
         trust.open_pairing_window();
     }
-    Ok(Started { host, trust, listening, computer_name, key, blank_password })
+    Ok(Started { host, trust, listening, computer_name, key })
 }
 
 /// Serves from a console: its commands, and what it prints.
