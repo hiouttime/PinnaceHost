@@ -112,7 +112,7 @@ final class FrontAppFeed {
       switch request {
       case .fetchMenuBar:
         guard let app = target ?? TargetApp.frontmost else { return nil }
-        return .menuBar(try await menuBar(of: app))
+        return .menuBar(try await menuBar(of: TargetApp.dockApp(of: app) ?? app))
       case .fetchMenu(source: .bar(let processIdentifier, let index)):
         let items = try await menuReader.items(ofMenu: index, in: processIdentifier)
         return .menu(source: .bar(pid: processIdentifier, index: index), items: items)
@@ -129,7 +129,8 @@ final class FrontAppFeed {
   }
 
   /// Follows the app that came forward: its menu bar and Touch Bar go to the phones once it has settled. Another app coming
-  /// forward before that cancels this.
+  /// forward before that cancels this. A helper in front, as Steam Helper with Steam's windows, has no menu bar of its own:
+  /// the Mac shows its Dock app's, and so does the phone.
   func followFrontmostApp() {
     guard let app = TargetApp.frontmost else { return }
     target = app
@@ -138,8 +139,9 @@ final class FrontAppFeed {
       try? await Task.sleep(for: .milliseconds(80))
       guard !Task.isCancelled else { return }
       touchBarSync?.cancel()
-      let menuBar = (try? await menuBar(of: app))
-        ?? MenuBar(pid: app.processIdentifier, appName: app.localizedName, titles: [])
+      let owner = TargetApp.dockApp(of: app) ?? app
+      let menuBar = (try? await menuBar(of: owner))
+        ?? MenuBar(pid: owner.processIdentifier, appName: owner.localizedName, titles: [])
       guard !Task.isCancelled else { return }
       broadcast(.menuBar(menuBar))
       let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: false)
