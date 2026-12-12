@@ -166,6 +166,34 @@ texts! {
     ],
     Password => ["Sign-in Password", "登录密码", "登入密碼", "サインインパスワード", "Пароль входа", "Oturum Açma Parolası"],
     PasswordAsked => ["Asked when pairing", "配对时需要输入", "配對時需要輸入", "ペアリング時に必要", "Запрашивается при сопряжении", "Eşlerken sorulur"],
+    TailnetOff => [
+        "Off: phones reach this PC only on the same network",
+        "未开启：手机只能在同一网络下连接这台电脑",
+        "未開啟：手機只能在同一網路下連線這台電腦",
+        "オフ：同じネットワークのスマートフォンだけが接続できます",
+        "Выкл.: телефоны подключаются только из той же сети",
+        "Kapalı: telefonlar yalnızca aynı ağdan bağlanır"
+    ],
+    TailnetSigningIn => [
+        "Waiting for you to sign in in the browser",
+        "等待在浏览器中登录",
+        "等待在瀏覽器中登入",
+        "ブラウザでのサインインを待っています",
+        "Ожидание входа в браузере",
+        "Tarayıcıda oturum açmanız bekleniyor"
+    ],
+    TailnetOn => ["Connected: {}", "已连接：{}", "已連線：{}", "接続済み：{}", "Подключено: {}", "Bağlı: {}"],
+    TailnetConnecting => ["Connecting…", "正在连接…", "正在連線…", "接続中…", "Подключение…", "Bağlanıyor…"],
+    TailnetFailed => [
+        "Couldn’t connect: {}",
+        "无法连接：{}",
+        "無法連線：{}",
+        "接続できません：{}",
+        "Не удалось подключиться: {}",
+        "Bağlanılamadı: {}"
+    ],
+    TailnetSignIn => ["Sign In", "登录", "登入", "サインイン", "Войти", "Oturum Aç"],
+    TailnetSignOut => ["Sign Out", "退出登录", "登出", "サインアウト", "Выйти", "Oturumu Kapat"],
     Log => ["Log", "日志", "記錄", "ログ", "Журнал", "Günlük"],
     Open => ["Open", "打开", "打開", "開く", "Открыть", "Aç"],
     OpenPanel => ["Open Pinnace Host", "打开 Pinnace Host", "打開 Pinnace Host", "Pinnace Host を開く", "Открыть Pinnace Host", "Pinnace Host’u Aç"],

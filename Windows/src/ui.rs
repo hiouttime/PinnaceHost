@@ -39,6 +39,8 @@ pub struct Panel {
     /// The port listened on, or why nothing is.
     pub listening: Result<u16, String>,
     pub computer_name: String,
+    /// Tailscale, for reaching this PC from afar.
+    pub tailnet: Arc<crate::tailnet::Access>,
     /// Started at sign-in: the panel stays closed until the icon is clicked.
     pub background: bool,
     pub log_file: std::path::PathBuf,
@@ -459,6 +461,34 @@ impl App {
             if failed {
                 ui.label(RichText::new(t(T::NeedsApproval)).size(11.0).color(Color32::from_rgb(255, 159, 10)));
             }
+        });
+
+        caption(ui, "Tailscale");
+        card(ui, |ui| {
+            use crate::tailnet::Phase;
+            let phase = self.panel.tailnet.phase();
+            let (text, warn) = match &phase {
+                Phase::Off => (t(T::TailnetOff).to_owned(), false),
+                Phase::SigningIn => (t(T::TailnetSigningIn).to_owned(), false),
+                Phase::On(status) if status.connected => {
+                    (tf(T::TailnetOn, format!("{} · {}", status.account, status.ipv4)), false)
+                }
+                Phase::On(_) => (t(T::TailnetConnecting).to_owned(), true),
+                Phase::Failed(error) => (tf(T::TailnetFailed, error), true),
+            };
+            ui.horizontal(|ui| {
+                status_line(ui, &text, warn);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let signed_in = matches!(phase, Phase::On(_) | Phase::SigningIn);
+                    if signed_in {
+                        if ui.button(t(T::TailnetSignOut)).clicked() {
+                            self.panel.tailnet.sign_out();
+                        }
+                    } else if ui.button(t(T::TailnetSignIn)).clicked() {
+                        self.panel.tailnet.sign_in();
+                    }
+                });
+            });
         });
 
         caption(ui, t(T::VirtualDisplay));

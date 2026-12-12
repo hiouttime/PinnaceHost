@@ -31,6 +31,7 @@ mod server;
 mod session;
 mod stream;
 mod system;
+mod tailnet;
 mod taskbar;
 mod trust;
 mod ui;
@@ -114,6 +115,7 @@ struct Started {
     listening: Result<u16, String>,
     computer_name: String,
     key: String,
+    tailnet: Arc<tailnet::Access>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -159,6 +161,7 @@ fn main() -> anyhow::Result<()> {
         trust: Arc::clone(&started.trust),
         listening: started.listening.clone(),
         computer_name: started.computer_name.clone(),
+        tailnet: Arc::clone(&started.tailnet),
         background: options.background,
         log_file,
     });
@@ -200,9 +203,11 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
         let hub = Arc::clone(&host.hub);
         move |text| hub.copied(text)
     });
+    let mut bound = None;
     let listening = match Listener::bind(identity, options.port).await {
         Ok(listener) => {
             let port = listener.port();
+            bound = Some(Arc::clone(&listener));
             tokio::spawn({
                 let host = Arc::clone(&host);
                 async move {
@@ -224,7 +229,8 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
     if options.pair {
         trust.open_pairing_window();
     }
-    Ok(Started { host, trust, listening, computer_name, key })
+    let tailnet = tailnet::Access::start(bound, computer_name.clone());
+    Ok(Started { host, trust, listening, computer_name, key, tailnet })
 }
 
 /// Serves from a console: its commands, and what it prints.
