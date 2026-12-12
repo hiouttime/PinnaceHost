@@ -90,6 +90,8 @@ impl Desk {
                 let mut worker = Worker::new(stage, controlling, user, send);
                 worker.shows_window = shown;
                 worker.run(&received);
+                // Its COM objects go before COM does.
+                drop(worker);
                 if com {
                     // SAFETY: as above.
                     unsafe { CoUninitialize() };
@@ -185,6 +187,8 @@ impl Worker {
         let operates = matches!(
             request,
             Request::PressMenuItem { .. }
+                // Reading a menu opens it on the PC's screen, for a drawn one, and tells its app it opens.
+                | Request::FetchMenu { .. }
                 | Request::LeaveTextInput
                 | Request::OpenApp(_)
                 | Request::ShowWindow(_)

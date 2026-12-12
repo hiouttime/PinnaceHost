@@ -150,7 +150,9 @@ pub fn press(automation: Option<&IUIAutomation>, bar: &Bar, path: &[usize]) -> R
                 position = index;
             }
             let info = classic_info(menu, position).ok_or(Failure::Changed {})?;
-            if info.fType.0 & MFT_SEPARATOR.0 != 0 || !info.hSubMenu.is_invalid() {
+            // A disabled item does nothing when clicked, so it isn't chosen by posting its command either.
+            if info.fType.0 & MFT_SEPARATOR.0 != 0 || !info.hSubMenu.is_invalid() || info.fState.0 & MFS_DISABLED.0 != 0
+            {
                 return Err(Failure::Changed {});
             }
             // SAFETY: posts the item's command to the window, as choosing it does.

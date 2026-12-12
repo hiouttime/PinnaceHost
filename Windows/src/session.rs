@@ -3,14 +3,14 @@
 //! walks it through admission and pairing (section 6), and runs its session: the screen out, input in.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
     AudioCodec, AuthenticationFailure, Blob, ClientInfo, CodeRejection, ControlRequest, ControlResponse, Controller,
     Failure, HostFeature, HostInfo, HostPlatform, InputEvent, Integer, MacUser, PasskeyRole, ROUNDS, SessionOptions,
-    SessionRole, VideoCodec, decode_input, decode_receiver_report, decode_request, device_name, encode_blob,
+    SessionRole, UnlockFailure, UnlockTarget, VideoCodec, decode_input, decode_receiver_report, decode_request, device_name, encode_blob,
     encode_response, passkey_bit, passkey_commitment, passkey_opens,
 };
 use pinnace_ffi::{Connection, Frame};
@@ -90,8 +90,10 @@ fn phases(request: &ControlRequest) -> &'static [Phase] {
 /// The request's case, for the log: never its fields, as an `authenticate` carries a password, which is not even
 /// formatted.
 fn name(request: &ControlRequest) -> String {
-    if matches!(request, ControlRequest::Authenticate { .. }) {
-        return "Authenticate".to_owned();
+    match request {
+        ControlRequest::Authenticate { .. } => return "Authenticate".to_owned(),
+        ControlRequest::Unlock { .. } => return "Unlock".to_owned(),
+        _ => {}
     }
     let described = format!("{request:?}");
     described.split([' ', '(', '{']).next().unwrap_or_default().to_owned()
@@ -139,6 +141,8 @@ struct Session {
     events: mpsc::UnboundedSender<Event>,
     stage: Option<Stage>,
     observing: bool,
+    /// A launcher answer is being put together; another `fetchLauncher` meanwhile gets that one.
+    fetching_launcher: Arc<AtomicBool>,
     streamer: Option<Streamer>,
     injector: Option<Injector>,
     audio: Option<Audio>,
@@ -210,6 +214,7 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
         events,
         stage: None,
         observing: false,
+        fetching_launcher: Arc::new(AtomicBool::new(false)),
         streamer: None,
         injector: None,
         audio: None,
@@ -462,6 +467,21 @@ impl Session {
             ControlRequest::ShowWindow { id } => self.tell_desk(desk::Request::ShowWindow(id)),
             ControlRequest::CloseWindow { id } => self.tell_desk(desk::Request::CloseWindow(id)),
             ControlRequest::SetFitsContent { .. } => {}
+            // Typing into the lock screen or an elevation prompt takes the system service this host doesn't have yet,
+            // and `hello` doesn't offer it. The phone hears that nothing was typed: no prompt, or the screen as it is.
+            ControlRequest::Unlock { target, .. } => {
+                if self.observing {
+                    return;
+                }
+                let reply = match target {
+                    UnlockTarget::Prompt => ControlResponse::UnlockFailed { reason: UnlockFailure::PromptGone },
+                    UnlockTarget::Screen if crate::system::screen_locked() => {
+                        ControlResponse::ScreenLocked { user: self.user() }
+                    }
+                    UnlockTarget::Screen => ControlResponse::ScreenUnlocked {},
+                };
+                self.send_control(reply, false);
+            }
             ControlRequest::CaptureFailed { reason } => log::info!("Client {} can't send its camera: {reason:?}", self.id),
             other => self.unsupported(other),
         }
@@ -983,16 +1003,21 @@ impl Session {
     /// Answers `fetchLauncher`, on a thread of its own: the lists first, then the icons the phone doesn't have, then the
     /// windows' previews, which take longest.
     fn fetch_launcher(&self, cached_icons: Vec<String>) {
+        if self.fetching_launcher.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let fetching = Arc::clone(&self.fetching_launcher);
         let events = self.events.clone();
         let scale = self.stage.map_or(1.0, |stage| stage.scale);
         let id = self.id;
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("pinnace-launcher".into())
             .spawn(move || {
                 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
                 // SAFETY: COM for this thread, undone at its end, after every object of it is gone.
                 let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-                {
+                // In a closure of its own, so that leaving early still gets to undoing COM below.
+                (|| {
                     let start = Instant::now();
                     let contents = crate::launcher::contents(scale);
                     log::info!(
@@ -1032,13 +1057,17 @@ impl Session {
                         }
                     }
                     log::info!("Launcher for client {id}: previews by {:?}", start.elapsed());
-                }
+                })();
                 if com {
                     // SAFETY: as above.
                     unsafe { CoUninitialize() };
                 }
-            })
-            .expect("a thread for the launcher");
+                fetching.store(false, Ordering::Release);
+            });
+        if let Err(error) = spawned {
+            log::error!("No thread for the launcher: {error}");
+            self.fetching_launcher.store(false, Ordering::Release);
+        }
     }
 
     // MARK: Sending
