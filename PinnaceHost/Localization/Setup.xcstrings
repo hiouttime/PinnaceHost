@@ -505,6 +505,48 @@
         }
       }
     },
+    "checkingNetwork" : {
+      "comment" : "The setup window's Continue button on the network step while it checks whether the network lets devices connect directly.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking Network…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネットワークを確認中…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверка сети…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ağ denetleniyor…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在检查网络…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在檢查網路…"
+          }
+        }
+      }
+    },
     "clientsDetail" : {
       "comment" : "Description under the last setup page's title.",
       "extractionState" : "manual",
@@ -974,37 +1016,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Designed for Mobile"
+            "value" : "Designed for Touch"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "专为移动设备设计"
+            "value" : "为触摸体验设计"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "專為行動裝置設計"
+            "value" : "為觸控體驗設計"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "モバイルのためのデザイン"
+            "value" : "タッチ操作のために設計"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Создано для мобильных устройств"
+            "value" : "Создан для касаний"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mobil İçin Tasarlandı"
+            "value" : "Dokunmatik Deneyim İçin Tasarlandı"
           }
         }
       }
@@ -1593,6 +1635,90 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Bağlantıları Ayarla"
+          }
+        }
+      }
+    },
+    "networkWarningMessage" : {
+      "comment" : "Message of the alert on leaving the setup window's network step when iCloud is the only remote channel and the network makes direct connections unlikely. Tailscale and Cloudflare, signed in to on the same step, relay when a direct connection fails; iCloud doesn't.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This network may not allow peer-to-peer connections. You may need to sign in to Tailscale or Cloudflare to connect through a relay."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このネットワークではピアツーピア接続を確立できない可能性があります。中継経由で接続するには、Tailscale または Cloudflare へのサインインが必要な場合があります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В этой сети может не получиться установить прямое соединение. Возможно, потребуется войти в Tailscale или Cloudflare, чтобы подключаться через ретранслятор."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu ağda eşler arası bağlantı kurulamayabilir. Aktarma üzerinden bağlanmak için Tailscale'e veya Cloudflare'e giriş yapmanız gerekebilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前网络可能无法建立点对点连接，你可能需要登录 Tailscale 或 Cloudflare 以通过中转进行连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前網路可能無法建立點對點連線，你可能需要登入 Tailscale 或 Cloudflare 以透過中繼進行連線。"
+          }
+        }
+      }
+    },
+    "networkWarningTitle" : {
+      "comment" : "Title of the alert on leaving the setup window's network step when iCloud is the only remote channel and the network makes direct connections unlikely.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Network Is Restricted"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このネットワークには制限があります"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта сеть ограничена"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu Ağda Kısıtlamalar Var"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前网络存在限制"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前網路存在限制"
           }
         }
       }

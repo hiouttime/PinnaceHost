@@ -23,7 +23,7 @@ extension VideoPacket {
           parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil
         )
         guard let pointer else { continue }
-        nalUnits.appendBigEndian(UInt32(size))
+        withUnsafeBytes(of: UInt32(size).bigEndian) { nalUnits.append(contentsOf: $0) }
         nalUnits.append(pointer, count: size)
       }
     }

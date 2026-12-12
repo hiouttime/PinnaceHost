@@ -9,6 +9,8 @@ final class StagePointer {
   private var injector = PointerInjector()
   /// The glide after the phone's last flick, while it runs.
   private var glide: Task<Void, Never>?
+  /// How far the phone's scroll has moved the content since its `.began`, in points; nil between scrolls.
+  private var scrolled: CGVector?
 
   /// Moves the pointer and holds `buttons`. Minimizing leaves the phone showing nothing, and full screen switches the
   /// Spaces of every display; hovering opens the green button's menu, which moves and tiles the window. So the pointer
@@ -41,8 +43,17 @@ final class StagePointer {
       glide = Task { [weak stage] in await runGlide(x: x, y: y, in: area, on: stage, velocity: delta) }
     case .momentumEnded:
       stopGlide(at: at)
-    case .began, .changed, .ended, .momentum:
+    case .momentum:
       injector.scroll(at: at, by: delta, phase: phase)
+    case .began, .changed, .ended:
+      // `.changed` and `.ended` carry the distance since `.began`, so a `.changed` lost as a datagram is made up by the
+      // next, and one that arrives after its scroll's `.ended` goes nowhere.
+      guard let applied = phase == .began ? .zero : scrolled else { return }
+      let step = CGVector(dx: delta.dx - applied.dx, dy: delta.dy - applied.dy)
+      // A trackpad's `.ended` doesn't move, so what the lost `.changed` didn't bring goes ahead of it.
+      if phase == .ended, step != .zero { injector.scroll(at: at, by: step, phase: .changed) }
+      injector.scroll(at: at, by: phase == .ended ? .zero : step, phase: phase)
+      scrolled = phase == .ended ? nil : delta
     }
   }
 

@@ -12,6 +12,8 @@ struct SetupView: View {
   @AppStorage("setupStep") private var step = Step.welcome
   @Environment(\.dismissWindow) private var dismissWindow
   @State private var welcomeShown = false
+  @State private var checkingNetwork = false
+  @State private var warnsNetwork = false
 
   static let windowID = "setup"
   static let finishedKey = "setupFinished"
@@ -28,7 +30,7 @@ struct SetupView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      Group {
+      ScrollView {
         switch step {
         case .welcome: welcome
         case .permissions: permissionList
@@ -36,9 +38,12 @@ struct SetupView: View {
         case .clients: SetupClientsStep(trust: model.trust, remote: model.remote, permissions: permissions)
         }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-      .padding(.horizontal, 40)
-      .padding(.top, 36)
+      .contentMargins(.horizontal, 40, for: .scrollContent)
+      .contentMargins(.top, 36, for: .scrollContent)
+      .scrollBounceBehavior(.basedOnSize)
+      // A new scroll view per step, so each opens at its top.
+      .id(step)
+      .background { if step == .welcome { SailingBoats() } }
       footer
     }
     .frame(width: 600, height: 620)
@@ -81,12 +86,6 @@ struct SetupView: View {
       .opacity(welcomeShown ? 1 : 0)
       .offset(y: welcomeShown ? 0 : 12)
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    .background {
-      SailingBoats()
-        .padding(.horizontal, -40)
-        .padding(.top, -36)
-    }
     .onAppear { withAnimation(.smooth(duration: 0.7).delay(0.15)) { welcomeShown = true } }
   }
 
@@ -102,7 +101,6 @@ struct SetupView: View {
         Text(title).font(.headline)
         Text(detail)
           .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
       }
     }
   }
@@ -133,7 +131,6 @@ struct SetupView: View {
       Text(.Setup.permissionsManualHint)
         .font(.callout)
         .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
       SetupSection(title: .Setup.optional, footer: .Setup.cameraFooter) {
         CameraExtensionRow(camera: model.camera)
       }
@@ -153,16 +150,32 @@ struct SetupView: View {
       if let previous {
         Button(String(localized: .Setup.previous)) { withAnimation { step = previous } }
           .controlSize(.large)
+          .disabled(checkingNetwork)
       }
       if let next {
-        Button(
-          step == .permissions && !permissions.allGranted
-            ? String(localized: .Setup.later) : String(localized: .Common.continueAction)
-        ) { withAnimation { step = next } }
-          .controlSize(.large)
-          .buttonStyle(.borderedProminent)
-          .tint(step == .permissions && !permissions.allGranted ? .secondary : .accentColor)
-          .keyboardShortcut(.defaultAction)
+        Button {
+          if step == .network { return leaveNetwork(to: next) }
+          withAnimation { step = next }
+        } label: {
+          HStack(spacing: 6) {
+            if checkingNetwork { ProgressView().controlSize(.small) }
+            Text(
+              checkingNetwork ? .Setup.checkingNetwork
+                : step == .permissions && !permissions.allGranted ? .Setup.later : .Common.continueAction
+            )
+          }
+        }
+        .controlSize(.large)
+        .buttonStyle(.borderedProminent)
+        .tint(step == .permissions && !permissions.allGranted ? .secondary : .accentColor)
+        .keyboardShortcut(.defaultAction)
+        .disabled(checkingNetwork)
+        .alert(String(localized: .Setup.networkWarningTitle), isPresented: $warnsNetwork) {
+          Button(String(localized: .Common.continueAction)) { withAnimation { step = next } }
+          Button(String(localized: .Common.ok), role: .cancel) {}
+        } message: {
+          Text(.Setup.networkWarningMessage)
+        }
       } else {
         Button(String(localized: .Common.done)) {
           finished = true
@@ -176,6 +189,24 @@ struct SetupView: View {
     }
     .padding(.horizontal, 24)
     .padding(.vertical, 18)
+  }
+
+  /// With iCloud the only way in from afar, a network hole punching can't get through leaves phones elsewhere none, so
+  /// that's said before going on, as the app's welcome does. Tailscale and Cloudflare relay what can't connect directly,
+  /// and a global IPv6 address needs no punching.
+  private func leaveNetwork(to next: Step) {
+    let relays = switch (model.tailscale?.phase, model.remote?.phase) {
+    case (.on, _), (_, .on): true
+    default: false
+    }
+    guard model.cloudKitChannel != nil, !relays else { return withAnimation { step = next } }
+    checkingNetwork = true
+    Task {
+      let nat = try? await NatReport.probe()
+      checkingNetwork = false
+      guard let nat, nat.kind.warns, !nat.hasIPv6 else { return withAnimation { step = next } }
+      warnsNetwork = true
+    }
   }
 
   private var previous: Step? {
@@ -196,7 +227,6 @@ struct SetupHeader: View {
       Text(title).font(.largeTitle.bold())
       Text(detail)
         .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
     }
   }
 }
@@ -217,7 +247,6 @@ struct SetupSection<Content: View>: View {
         Text(footer)
           .font(.callout)
           .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
       }
     }
   }

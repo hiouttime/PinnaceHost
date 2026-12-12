@@ -9,6 +9,7 @@ struct SetupClientsStep: View {
   let trust: DeviceTrust?
   let remote: RemoteAccess?
   let permissions: HostPermissions
+  @State private var opensAtLogin = true
 
   var body: some View {
     VStack(alignment: .leading, spacing: 20) {
@@ -21,12 +22,10 @@ struct SetupClientsStep: View {
           .foregroundStyle(.red)
       }
       Spacer(minLength: 0)
-      Toggle(
-        String(localized: .Setup.openAtLogin),
-        isOn: Binding(get: { permissions.launchesAtLogin }, set: { permissions.setLaunchesAtLogin($0) })
-      )
+      Toggle(String(localized: .Setup.openAtLogin), isOn: $opensAtLogin)
     }
-    .onAppear { permissions.refreshLoginItem() }
+    // A form choice, checked by default, applied on leaving the step: Done closing setup leaves it too.
+    .onDisappear { permissions.setLaunchesAtLogin(opensAtLogin) }
   }
 
   private var download: some View {
@@ -44,7 +43,6 @@ struct SetupClientsStep: View {
         // The localized sentence marks the address bold in Markdown.
         Text(AttributedString(localized: .Setup.downloadDetail))
           .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 0)
     }
@@ -70,7 +68,6 @@ struct SetupClientsStep: View {
           ProgressView().controlSize(.small)
           Text(accountNote(trust))
             .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 6)
         Divider()

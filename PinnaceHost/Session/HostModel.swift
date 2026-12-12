@@ -60,8 +60,8 @@ final class HostModel {
   private var pointerHome: CGPoint?
   /// Whether the screen was locked when the first session began, so it is locked again when the last one ends.
   private var relocks = false
-  /// The phone whose dropped session keeps the Mac unlocked for it to come back to: its key, and the timer ending the hold.
-  /// Only while `relocks`, and no viewers; see `startHold`.
+  /// The phone whose dropped session keeps the stage for it to come back to, the Mac unlocked if it was: its key, and the
+  /// timer ending the hold. Only while there are no viewers; see `startHold`.
   private var held: (key: String, timer: Task<Void, Never>)?
   /// Whether a phone has the stage: a session runs, or a dropped one is held.
   private var hasSessions: Bool { !viewers.isEmpty || held != nil }
@@ -161,14 +161,14 @@ final class HostModel {
     }
     Task {
       for await _ in DistributedNotificationCenter.default().notifications(named: ScreenLock.didLock) {
-        relayServer?.broadcast(.screenLocked(user: await LocalMac.user()))
+        relayServer?.broadcast(.screenLock(user: await LocalMac.user()))
         // A lock that isn't ours, by the user or the screen saver, ends a hold; the Mac is locked already.
         endHold(because: "screen locked")
       }
     }
     Task {
       for await _ in DistributedNotificationCenter.default().notifications(named: ScreenLock.didUnlock) {
-        relayServer?.broadcast(.screenUnlocked)
+        relayServer?.broadcast(.screenLock(user: nil))
       }
     }
     Task {
@@ -322,7 +322,7 @@ final class HostModel {
       announceController()
     }
     guard viewers.isEmpty, stage != nil else { return }
-    if relocks, !deliberate, !ScreenLock.isLocked {
+    if !deliberate, !ScreenLock.isLocked {
       startHold(key: viewer.key)
       return
     }
@@ -363,8 +363,8 @@ final class HostModel {
   }
 
   /// Keeps the stage for `key`'s phone to come back to, as after a dropped connection, with the cover up, for `holdTime`.
-  /// The Mac's own keyboard, pointer or trackpad ends it sooner, locking the Mac. That input is noticed, not stopped: what
-  /// is typed before the lock shows reaches the stage's front app.
+  /// The Mac's own keyboard, pointer or trackpad ends it sooner, locking the Mac if the phone unlocked it. That input is
+  /// noticed, not stopped: what is typed before the lock shows reaches the stage's front app.
   private func startHold(key: String) {
     let timer = Task { @MainActor [weak self] in
       let start = ContinuousClock.now
@@ -472,7 +472,7 @@ final class HostModel {
 
   private static let spareTime = Duration.seconds(5)
 
-  /// How long a phone that dropped has to come back before the Mac is locked.
+  /// How long a phone that dropped has to come back before its stage is put away, and the Mac locked if it unlocked it.
   private static let holdTime = Duration.seconds(60)
 
   /// Covers the Mac's own displays, the pointer clear over them, while any session or hold runs.
@@ -496,10 +496,11 @@ final class HostModel {
     switch request {
     // A Dock menu shows on the Mac as it is read, so only the operating phone opens one.
     case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem, .setTouchBarValue,
-      .unlock, .fetchDockMenu, .pressDockMenuItem, .setPasteboard:
+      .unlock, .fetchMenu(source: .dock), .setPasteboard:
       guard id == controller else { return }
-    case .sendPrompt, .answerRequest, .interruptThread, .renameThread, .forkThread, .revertThread, .compactThread,
-      .startReview, .sendTerminalInput, .startThread:
+    case .thread(_, _, .watch), .thread(_, _, .unwatch), .thread(_, _, .fetchImage):
+      break
+    case .startThread, .thread:
       // Headless admitted connections act directly; in a display session only the operating phone acts.
       if viewers[id] != nil { guard id == controller else { return } }
     case .takeControl:
@@ -549,21 +550,21 @@ final class HostModel {
       guard isRight else { return reply(.unlockFailed(reason: .wrongPassword)) }
       switch target {
       case .screen:
-        // Typed, the screen's own unlock goes out to every phone as `screenUnlocked`, however long the Mac takes. Only one
+        // Typed, the screen's own unlock goes out to every phone as `screenLock`, however long the Mac takes. Only one
         // that wasn't locked any more is answered here, which no notification would tell.
         guard await ScreenLock.unlock(typing: password) else { return }
-        reply(.screenUnlocked)
+        reply(.screenLock(user: nil))
       case .prompt:
         // Typed in, the prompt going away is the answer: `AuthPromptFeed` tells the phone when it does.
         guard await AuthPromptDialog.enterPassword(password) else { return reply(.unlockFailed(reason: .promptGone)) }
       }
-    case .fetchDockMenu(let path):
+    case .fetchMenu(source: .dock(let path)):
       do throws(MenuBarError) {
-        reply(.dockMenu(path: path, items: try await DockMenuReader().items(ofAppAt: path)))
+        reply(.menu(source: .dock(path: path), items: try await DockMenuReader().items(ofAppAt: path)))
       } catch {
         reply(.menuFailed(failure: Failure(error)))
       }
-    case .pressDockMenuItem(let path, let item):
+    case .pressMenuItem(source: .dock(let path), let item):
       await windows.pressDockMenuItem(item, ofAppAt: path, reply: reply.control)
     case .setPasteboard(let text):
       pasteboard?.write(text)
@@ -583,47 +584,44 @@ final class HostModel {
       if !iconPaths.isEmpty {
         await launcher.icons(iconPaths) { reply.blob(.appIcon(path: $0, png: $1)) }
       }
-    case .watchThread(let provider, let threadID):
-      await agents.watch(sessionID: id, provider: provider, id: threadID, send: reply.control)
-    case .unwatchThread(let provider, let threadID):
-      await agents.unwatch(sessionID: id, provider: provider, id: threadID)
     case .startThread(let provider, let cwd):
       await agentAction(provider, reply: reply) {
         reply(.threadStarted(thread: try await $0.start(cwd: cwd)))
       }
-    case .sendPrompt(let provider, let threadID, let text, let images, let settings):
-      await agentAction(provider, id: threadID, reply: reply) {
-        try await $0.send(threadID, text: text, images: images, settings: settings)
-      }
-    case .answerRequest(let provider, let threadID, let requestID, let decision, let text, let answers):
-      await agentAction(provider, id: threadID, reply: reply) {
-        try await $0.answer(threadID, request: requestID, decision: decision, text: text, answers: answers)
-      }
-    case .interruptThread(let provider, let threadID):
-      await agentAction(provider, id: threadID, reply: reply) { try await $0.interrupt(threadID) }
-    case .renameThread(let provider, let threadID, let title):
-      await agentAction(provider, id: threadID, reply: reply) { try await $0.rename(threadID, title: title) }
-    case .forkThread(let provider, let threadID):
-      await agentAction(provider, id: threadID, reply: reply) {
-        reply(.threadStarted(thread: try await $0.fork(threadID)))
-      }
-    case .revertThread(let provider, let threadID, let beforeItem):
-      await agentAction(provider, id: threadID, reply: reply) { try await $0.revert(threadID, beforeItem: beforeItem) }
-    case .compactThread(let provider, let threadID):
-      await agentAction(provider, id: threadID, reply: reply) { try await $0.compact(threadID) }
-    case .startReview(let provider, let threadID, let target):
-      await agentAction(provider, id: threadID, reply: reply) {
-        reply(.threadStarted(thread: try await $0.review(threadID, target: target)))
-      }
-    case .sendTerminalInput(let provider, let threadID, let item, let text):
-      await agentAction(provider, id: threadID, reply: reply) { try await $0.input(threadID, item: item, text: text) }
     case .fetchModels(let provider):
       await agentAction(provider, reply: reply) {
         reply(.models(provider: provider, models: try await $0.models()))
       }
-    case .fetchItemImage(let provider, let threadID, let path):
-      await agentAction(provider, id: threadID, reply: reply) {
-        reply.blob(.agentImage(path: path, data: try await $0.image(threadID, path: path)))
+    case .thread(let provider, let threadID, .watch):
+      await agents.watch(sessionID: id, provider: provider, id: threadID, send: reply.control)
+    case .thread(let provider, let threadID, .unwatch):
+      await agents.unwatch(sessionID: id, provider: provider, id: threadID)
+    case .thread(let provider, let threadID, let action):
+      await agentAction(provider, id: threadID, reply: reply) { plugin in
+        switch action {
+        case .watch, .unwatch:
+          break
+        case .prompt(let text, let images, let settings):
+          try await plugin.send(threadID, text: text, images: images, settings: settings)
+        case .answer(let requestID, let decision, let text, let answers):
+          try await plugin.answer(threadID, request: requestID, decision: decision, text: text, answers: answers)
+        case .interrupt:
+          try await plugin.interrupt(threadID)
+        case .rename(let title):
+          try await plugin.rename(threadID, title: title)
+        case .fork:
+          reply(.threadStarted(thread: try await plugin.fork(threadID)))
+        case .revert(let beforeItem):
+          try await plugin.revert(threadID, beforeItem: beforeItem)
+        case .compact:
+          try await plugin.compact(threadID)
+        case .review(let target):
+          reply(.threadStarted(thread: try await plugin.review(threadID, target: target)))
+        case .fetchImage(let path):
+          reply.blob(.agentImage(path: path, data: try await plugin.image(threadID, path: path)))
+        case .terminalInput(let item, let text):
+          try await plugin.input(threadID, item: item, text: text)
+        }
       }
     default:
       guard let response = await frontApp?.menuResponse(to: request) else { return }

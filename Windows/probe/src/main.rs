@@ -17,10 +17,10 @@ use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
     AudioCodec, Blob, ClientInfo, ControlRequest, ControlResponse, DeviceKind, DisplaySize, InputEvent, Integer,
     MagnifyPhase, PasskeyRole, ROUNDS, ScrollGesturePhase, SessionOptions, SessionRole, VideoCodec, decode_blob,
-    decode_response, decode_video_header, encode_input, encode_request, passkey_bit, passkey_commitment,
+    decode_response, decode_video_header, MenuSource, passkey_bit, passkey_commitment,
     passkey_opens,
 };
-use pinnace_ffi::{Connection, Frame, Identity, connect};
+use pinnace_ffi::{Connection, Frame, Identity, PathGroup};
 use rand::RngCore;
 use tokio::sync::oneshot;
 
@@ -140,13 +140,39 @@ fn identity(path: &Path) -> anyhow::Result<Arc<Identity>> {
     Ok(identity)
 }
 
+/// A connection as a phone makes one, over a group of ways to the host that holds just this address. The group stays
+/// with the connection, which ends without it.
+struct Connected {
+    connection: Arc<Connection>,
+    _ways: Arc<PathGroup>,
+}
+
+impl std::ops::Deref for Connected {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+async fn connect(
+    phone: Arc<Identity>,
+    host: String,
+    port: u16,
+    host_key: Option<String>,
+) -> anyhow::Result<Connected> {
+    let ways = PathGroup::new(phone, host_key.map(|key| vec![key]))?;
+    ways.add_address(host, port).await?;
+    Ok(Connected { connection: ways.connect().await?, _ways: ways })
+}
+
 async fn send(connection: &Connection, request: ControlRequest) -> anyhow::Result<()> {
-    connection.send(Frame { channel: Channel::Control, payload: encode_request(request), took_us: 0 }).await?;
+    connection.send(Frame { channel: Channel::Control, payload: request.encode(), took_us: 0 }).await?;
     Ok(())
 }
 
 async fn input(connection: &Connection, event: InputEvent) -> anyhow::Result<()> {
-    connection.send(Frame { channel: Channel::Input, payload: encode_input(event), took_us: 0 }).await?;
+    connection.send(Frame { channel: Channel::Input, payload: event.encode(), took_us: 0 }).await?;
     Ok(())
 }
 
@@ -303,6 +329,7 @@ async fn main() -> anyhow::Result<()> {
         video_codecs: if args.h264 { vec![VideoCodec::H264] } else { vec![VideoCodec::Hevc, VideoCodec::H264] },
         audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
         audio: args.audio,
+        frame_spread: Integer(1),
     };
     send(&connection, ControlRequest::BeginSession { options, role: SessionRole::Control }).await?;
     let session_asked = Instant::now();
@@ -311,7 +338,7 @@ async fn main() -> anyhow::Result<()> {
     let stats: Arc<Mutex<VideoStats>> = Arc::default();
     let told: Told = Arc::default();
     let receiver = tokio::spawn({
-        let connection = Arc::clone(&connection);
+        let connection = Arc::clone(&connection.connection);
         let log = Arc::clone(&log);
         let pending = Arc::clone(&pending);
         let stats = Arc::clone(&stats);
@@ -327,7 +354,7 @@ async fn main() -> anyhow::Result<()> {
         checkpoints += 1;
         let label = format!("{checkpoints:02}-{label}");
         let pending = Arc::clone(&pending);
-        let connection = Arc::clone(&connection);
+        let connection = Arc::clone(&connection.connection);
         let log = Arc::clone(&log);
         async move {
             let (done, wait) = oneshot::channel();
@@ -653,10 +680,10 @@ where
     pause(300).await;
 
     log.line("a lower bitrate, then a keyframe");
-    send(connection, ControlRequest::SetMaxBitrate { bitrate: Integer(1_000_000) }).await?;
+    send(connection, ControlRequest::SetMaxBitrate { bitrate: Integer(1_000_000), max_fps: None, frame_spread: Integer(1) }).await?;
     pause(800).await;
     checkpoint("low-bitrate").await?;
-    send(connection, ControlRequest::SetMaxBitrate { bitrate: Integer(8_000_000) }).await?;
+    send(connection, ControlRequest::SetMaxBitrate { bitrate: Integer(8_000_000), max_fps: None, frame_spread: Integer(1) }).await?;
     send(connection, ControlRequest::ResizeDisplay(DisplaySize { width: Integer(932), height: Integer(430) })).await?;
 
     log.line("⌘S: save, so the typing can be read back from the file");
@@ -814,7 +841,7 @@ where
     let mut select_all = None;
     for index in 0..bar.titles.len() {
         let at = mark(told);
-        send(connection, ControlRequest::FetchMenu { pid: bar.pid, index: Integer(index as i64) }).await?;
+        send(connection, ControlRequest::FetchMenu { source: MenuSource::Bar { pid: bar.pid, index: Integer(index as i64) } }).await?;
         let menu = wait_for(told, at, 15, |response| matches!(response, ControlResponse::Menu { .. } | ControlResponse::MenuFailed { .. })).await;
         match menu {
             Some(ControlResponse::Menu { items, .. }) => {
@@ -823,7 +850,7 @@ where
                     let submenu = item.submenu.as_ref().map(|items| format!(" ▸ {:?}", items.iter().map(|item| item.title.clone()).collect::<Vec<_>>())).unwrap_or_default();
                     log.line(format!("    {:?} enabled {} mark {:?} shortcut {:?}{submenu}", item.title, item.is_enabled, item.mark, item.shortcut));
                     if item.shortcut.as_deref() == Some("⌘A") {
-                        select_all = Some(vec![Integer(index as i64), Integer(position as i64)]);
+                        select_all = Some((index, vec![Integer(position as i64)]));
                     }
                 }
             }
@@ -853,9 +880,10 @@ where
 
     // A menu item pressed: Select All, then the typing is cleared.
     match select_all {
-        Some(path) => {
+        Some((index, item)) => {
             let at = mark(told);
-            send(connection, ControlRequest::PressMenuItem { pid: bar.pid, path }).await?;
+            let source = MenuSource::Bar { pid: bar.pid, index: Integer(index as i64) };
+            send(connection, ControlRequest::PressMenuItem { source, item }).await?;
             let failed = wait_for(told, at, 2, |response| matches!(response, ControlResponse::MenuFailed { .. })).await;
             verdict(&format!("press Select All: {failed:?}"), failed.is_none());
             pause(500).await;

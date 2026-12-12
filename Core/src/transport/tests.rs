@@ -1,6 +1,6 @@
 //! Both carriers over loopback sockets, with real TLS 1.3 and pinned keys.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -214,6 +214,26 @@ async fn host_turns_away_a_client_by_key_and_admits_the_next() {
     let (accepted, connected) = tokio::join!(listener.accept(), connect_tcp(address, client_side(&stranger, &host)));
     assert!(connected.is_ok());
     assert_eq!(accepted.unwrap().peer_key(), stranger.key());
+}
+
+#[tokio::test]
+async fn host_drops_what_reaches_an_address_it_ignores() {
+    let (host, client) = host_and_client();
+    let any = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0));
+    let mut listener = Listener::bind(any, host_config(&host, AcceptedKeys::only([client.key()]))).await.unwrap();
+    let port = listener.local_addr().port();
+    // The dual-stack socket sees 127.0.0.1 as ::ffff:127.0.0.1.
+    listener.answerer().ignore(vec![Ipv4Addr::LOCALHOST.into()]);
+    let ignored = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+
+    assert!(connect_tcp(ignored, client_side(&client, &host)).await.is_err());
+    let quic = tokio::time::timeout(Duration::from_secs(1), connect_quic(ignored, client_side(&client, &host))).await;
+    assert!(matches!(quic, Err(_) | Ok(Err(_))));
+
+    let allowed = SocketAddr::from((Ipv6Addr::LOCALHOST, port));
+    let (accepted, connected) = tokio::join!(listener.accept(), connect_quic(allowed, client_side(&client, &host)));
+    assert!(connected.is_ok());
+    assert_eq!(accepted.unwrap().carrier(), Carrier::Quic);
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 //! Section 9: the QUIC carrier. The client's bidirectional control stream carries the preambles and every frame
-//! except video, audio and pointer moves; each video packet takes a unidirectional stream from its sender, the host's
-//! screen or the client's camera; audio and pointer moves that hold the same buttons go as datagrams.
+//! except video, audio, pointer moves and scroll changes; each video packet takes a unidirectional stream from its
+//! sender, the host's screen or the client's camera; audio, pointer moves that hold the same buttons, and scroll
+//! changes go as datagrams.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -37,6 +38,12 @@ fn pointer_buttons(payload: &[u8]) -> Option<u8> {
         [0x01, .., buttons] if payload.len() == 10 => Some(*buttons),
         _ => None,
     }
+}
+
+/// Whether an input payload is a scroll's `changed` (section 8: kind 0x02, x, y, dx and dy as f32, then phase 1). It
+/// carries the distance since the scroll began, so one lost is made up by the next, and none waits for a lost one.
+fn is_scroll_change(payload: &[u8]) -> bool {
+    matches!(payload, [0x02, .., 1] if payload.len() == 18)
 }
 
 /// Whether a video packet is a keyframe, and its sequence (section 7: a flags byte, then the sequence as u32), without
@@ -124,10 +131,13 @@ fn transport(peer: Peer) -> Arc<TransportConfig> {
 /// A phone receiving video otherwise sends an ACK for every two packets it gets. That is about 300 a second at 5 Mbps.
 /// Each one is a system call, and over cellular each one is also a radio transmission. A packet that arrives out of
 /// order is still acknowledged at once, so losses are found as quickly as before.
+///
+/// Streams of one priority go out in the order they were written to, not side by side; see `Route::send_video`.
 fn build_transport(peer: Peer) -> Arc<TransportConfig> {
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(DEAD_AFTER.as_millis() as u32))));
     transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
+    transport.send_fairness(false);
     let mut acks = AckFrequencyConfig::default();
     acks.ack_eliciting_threshold(VarInt::from_u32(9)).max_ack_delay(Some(Duration::from_millis(10)));
     transport.ack_frequency_config(Some(acks));
@@ -237,7 +247,10 @@ impl Route {
         match frame.channel {
             Channel::Video => self.send_video(frame).await,
             Channel::Audio => self.send_datagram(frame),
-            Channel::Input if self.holds_buttons(&frame.payload) && self.fits(frame.payload.len()) => {
+            Channel::Input
+                if (self.holds_buttons(&frame.payload) || is_scroll_change(&frame.payload))
+                    && self.fits(frame.payload.len()) =>
+            {
                 self.send_datagram(frame)
             }
             _ => self.send_control(frame).await,
@@ -286,9 +299,13 @@ impl Route {
     }
 
     /// Opens the packet's stream and returns; the packet is written in the background, as one `video` frame and
-    /// never in parts, so a large picture never holds up the next. A keyframe resets the streams of every picture
-    /// before it still being sent. The packet counts toward the video backlog until the client has all of it, or
-    /// its stream is reset.
+    /// never in parts. Pictures go out one after another (`send_fairness` is off), since the client puts them back in
+    /// order anyway: sent side by side, a short picture would only wait there for the long one before it. A keyframe
+    /// resets the streams of every picture before it still being sent.
+    ///
+    /// The packet counts toward the video backlog until QUIC has taken all of it, or its stream is reset. Counted until
+    /// the client acknowledged it, one large picture held up the next few for a round trip each; the wait for the
+    /// acknowledgement is the network's queue, which the client's reports show.
     async fn send_video(&self, frame: Frame) -> Result<(), Error> {
         if frame.payload.first() == Some(&1) {
             self.keyframes.send_modify(|count| *count += 1);
@@ -302,19 +319,23 @@ impl Route {
             let (header, payload) = frame.wire();
             let mut chunks = [Bytes::copy_from_slice(&header), payload];
             let delivered = stream.stopped();
-            let deliver = async {
+            let write = async {
                 stream.write_all_chunks(&mut chunks).await.ok()?;
-                stream.finish().ok()?;
-                delivered.await.ok()
+                stream.finish().ok()
             };
-            let reset = tokio::select! {
-                _ = deliver => false,
-                changed = replaced.changed() => changed.is_ok(),
+            let written = tokio::select! {
+                written = write => written.is_some(),
+                _ = replaced.changed() => false,
             };
+            link.video_backlog.fetch_sub(frame.payload.len(), Ordering::Relaxed);
+            let reset = !written
+                || tokio::select! {
+                    _ = delivered => false,
+                    changed = replaced.changed() => changed.is_ok(),
+                };
             if reset {
                 let _ = stream.reset(VarInt::from_u32(0));
             }
-            link.video_backlog.fetch_sub(frame.payload.len(), Ordering::Relaxed);
         });
         Ok(())
     }
@@ -510,6 +531,10 @@ mod tests {
         assert_eq!(pointer_buttons(&[0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0b101]), Some(0b101));
         assert_eq!(pointer_buttons(&[0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0b101]), None);
         assert_eq!(pointer_buttons(&[0x01, 0]), None);
+        let scroll = |phase| [[0x02].as_slice(), &[0; 16], &[phase]].concat();
+        assert!(is_scroll_change(&scroll(1)));
+        assert!(!is_scroll_change(&scroll(2)));
+        assert!(!is_scroll_change(&[0x02, 1]));
         assert_eq!(keyframe_and_sequence(&picture(true, 7).payload), Some((true, 7)));
         assert_eq!(keyframe_and_sequence(&[1; 12]), None);
     }

@@ -2,7 +2,8 @@
 //! connection answers pings itself, sends one after 15 idle seconds, and reports the peer dead after 45 seconds
 //! without anything from it; in the `session` phase the times are 2 and 6 seconds.
 
-pub(crate) mod ice;
+mod ice;
+pub(crate) mod link;
 mod paths;
 mod port;
 mod quic;
@@ -278,7 +279,7 @@ impl Sender {
 
     /// Sends `frame` the way its channel goes on this carrier. On the stream carrier a long video packet goes out in
     /// parts, with other channels' frames between them. On QUIC, video takes a stream of its own, audio a datagram,
-    /// and a pointer event that holds the buttons of the one before it a datagram.
+    /// and a scroll's change or a pointer event that holds the buttons of the one before it a datagram.
     pub async fn send(&self, frame: Frame) -> Result<(), Error> {
         self.inner.link.sent.touch();
         match &self.inner.route {
@@ -837,7 +838,7 @@ impl Listener {
         let (updates_tx, updates) = mpsc::channel(QUEUE);
         let handoff = Handoff { sessions: sessions_tx.clone(), updates: updates_tx };
         let mut handles = vec![tokio::spawn(quic::serve(endpoint, handoff.clone(), port.clone()))];
-        handles.extend(tcp.map(|tcp| tokio::spawn(stream::serve(tcp, config, handoff))));
+        handles.extend(tcp.map(|tcp| tokio::spawn(stream::serve(tcp, config, handoff, port.clone()))));
         Ok(Listener {
             address,
             connections,
@@ -890,6 +891,12 @@ impl Answerer {
             let _ = reporter.send(agent.answer(remote_ufrag, remote_pwd, port, listening).await);
         });
         outcome
+    }
+
+    /// Drops UDP datagrams and TCP connections that reach this host at `addresses` from now on, in place of the ones
+    /// before. Other ways in, ICE and the Tailnet, are not affected.
+    pub fn ignore(&self, addresses: Vec<IpAddr>) {
+        self.port.ignore(addresses);
     }
 
     /// The listener's port, for the Tailnet to hand its clients' datagrams to.

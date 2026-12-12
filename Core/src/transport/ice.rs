@@ -31,8 +31,8 @@ use webrtc_ice::state::ConnectionState;
 use webrtc_ice::url::Url;
 use webrtc_util::Conn;
 
+use super::link::{bind_interface, bypass_interface, is_fake_ip, is_usable_ip, physical_addresses};
 use super::{Connection, Error, Inbound, PathKind, Paths, Port, Reply, Sink, Way};
-use crate::interfaces;
 
 /// How long the client checks pairs once it has the answer, when both ends have relay candidates.
 const ICE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -140,8 +140,11 @@ impl IceAgent {
         } else {
             None
         };
-        let interfaces = active_interfaces(include_loopback);
-        let tunnel = bypass_interface(&interfaces, include_loopback);
+        let interfaces = physical_addresses(include_loopback);
+        let tunnel = if include_loopback { None } else { bypass_interface(false) };
+        if let Some(index) = tunnel {
+            log::info!("default route runs through a tunnel; binding STUN and punch sockets to interface #{index}");
+        }
         let hosts = gather_hosts(&agent.agent, &interfaces).await?;
         let (mapping, reflexive, bypass) = map_nat(&agent.agent, &stun, include_loopback, tunnel).await?;
         let mut initial: Vec<String> = reflexive.into_iter().collect();
@@ -336,92 +339,6 @@ fn server_url(server: &IceServer) -> Result<Url, webrtc_ice::Error> {
     Ok(url)
 }
 
-fn is_physical_interface(name: &str) -> bool {
-    !name.starts_with("lo") && !interfaces::is_virtual(name)
-}
-
-/// Unicast addresses a peer or STUN server can live at: leaves out link-local, loopback, broadcast, multicast, and
-/// `198.18.0.0/15` (RFC 2544 benchmarking space, repurposed by TUN proxies such as Mihomo for Fake-IP).
-fn is_usable_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            !v4.is_unspecified()
-                && !v4.is_loopback()
-                && !v4.is_link_local()
-                && !v4.is_broadcast()
-                && !v4.is_multicast()
-                && !is_fake_ip(v4)
-        }
-        IpAddr::V6(v6) => !v6.is_unspecified() && !v6.is_loopback() && !v6.is_multicast() && !v6.is_unicast_link_local(),
-    }
-}
-
-fn is_fake_ip(v4: Ipv4Addr) -> bool {
-    matches!(v4.octets(), [198, 18 | 19, ..])
-}
-
-/// Every up physical interface with a usable unicast IP (plus loopback when `include_loopback`), each IP once.
-fn active_interfaces(include_loopback: bool) -> Vec<(String, IpAddr)> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for interface in interfaces::all() {
-        if !interface.up {
-            continue;
-        }
-        let ip = interface.ip;
-        let keep = if interface.loopback || ip.is_loopback() {
-            include_loopback && ip.is_loopback()
-        } else {
-            is_physical_interface(&interface.name) && is_usable_ip(ip)
-        };
-        if keep && seen.insert(ip) {
-            out.push((interface.name, ip));
-        }
-    }
-    out
-}
-
-/// Checks where the kernel routes an unbound IPv4 socket (without sending a packet). When that local address belongs
-/// to a physical interface, or there is no IPv4 route at all, normal OS routing is left alone; when a `utun` tunnel
-/// hijacked the default route while a physical IPv4 link is up, returns that physical link's index (`en*` preferred)
-/// so STUN and punch sockets bypass it.
-fn bypass_interface(interfaces: &[(String, IpAddr)], include_loopback: bool) -> Option<u32> {
-    if include_loopback {
-        return None;
-    }
-    let routed = std::net::UdpSocket::bind("0.0.0.0:0")
-        .and_then(|probe| {
-            probe.connect(DIRECT_DNS[0])?;
-            probe.local_addr()
-        })
-        .ok()?
-        .ip();
-    if interfaces.iter().any(|(_, candidate)| *candidate == routed) {
-        return None;
-    }
-    let (name, _) = interfaces
-        .iter()
-        .filter(|(_, ip)| ip.is_ipv4())
-        .min_by_key(|(name, _)| (!name.starts_with("en"), name.as_str()))?;
-    let index = interfaces::index_of(name)?;
-    log::info!("default route runs through a tunnel; binding STUN and punch sockets to {name} (#{index})");
-    Some(index)
-}
-
-/// Scopes `socket` to one link with `IP_BOUND_IF` / `IPV6_BOUND_IF`, so outbound checks ignore system-wide `0.0.0.0/1`
-/// or `::/1` utun routes.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn bind_interface(socket: &UdpSocket, index: u32, ipv6: bool) -> std::io::Result<()> {
-    let socket = socket2::SockRef::from(socket);
-    let index = std::num::NonZeroU32::new(index);
-    if ipv6 { socket.bind_device_by_index_v6(index) } else { socket.bind_device_by_index_v4(index) }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
-fn bind_interface(_: &UdpSocket, _: u32, _: bool) -> std::io::Result<()> {
-    Ok(())
-}
-
 /// Binds one UDP socket per `(interface, ip)` and scopes non-loopback sockets to their own interface, so checks from a
 /// physical host candidate leave on that physical wire even when a tunnel claims `0.0.0.0/1`.
 async fn gather_hosts(agent: &Agent, interfaces: &[(String, IpAddr)]) -> Result<Vec<String>, Error> {
@@ -429,7 +346,7 @@ async fn gather_hosts(agent: &Agent, interfaces: &[(String, IpAddr)]) -> Result<
     for (name, ip) in interfaces {
         let Ok(socket) = UdpSocket::bind(SocketAddr::new(*ip, 0)).await else { continue };
         if !ip.is_loopback()
-            && let Some(index) = interfaces::index_of(name)
+            && let Some(index) = crate::interfaces::index_of(name)
         {
             let _ = bind_interface(&socket, index, ip.is_ipv6());
         }
@@ -920,22 +837,6 @@ mod tests {
         round.sort_unstable();
         round.dedup();
         assert_eq!(round.len(), PROBE_ROUND - 1);
-    }
-
-    #[test]
-    fn filters_virtual_interfaces_and_unusable_addresses() {
-        for physical in ["en0", "en1", "pdp_ip0", "eth0", "wlan0"] {
-            assert!(is_physical_interface(physical), "{physical} should be kept");
-        }
-        for virtual_if in ["lo0", "utun4", "tun0", "tailscale0", "wg0", "awdl0", "llw0", "bridge0", "vmenet0", "anpi0"] {
-            assert!(!is_physical_interface(virtual_if), "{virtual_if} should be filtered");
-        }
-        for usable in ["192.168.1.5", "10.0.0.8", "100.64.1.2", "1.1.1.1", "240e:928:1400::1", "fd00::1"] {
-            assert!(is_usable_ip(usable.parse().unwrap()), "{usable} should be usable");
-        }
-        for rejected in ["0.0.0.0", "127.0.0.1", "169.254.10.20", "198.18.0.1", "198.19.255.254", "::", "::1", "fe80::1"] {
-            assert!(!is_usable_ip(rejected.parse().unwrap()), "{rejected} should be rejected");
-        }
     }
 
     #[test]

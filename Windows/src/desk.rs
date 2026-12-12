@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use pinnace_ffi::codec::{ControlResponse, Failure, Integer, MacUser, MenuBar, TextInputState, CgRect, WireRect};
+use pinnace_ffi::codec::{
+    CgRect, ControlResponse, Failure, Integer, MacUser, MenuBar, MenuSource, TextInputState, WireRect,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -54,7 +56,8 @@ const FOLLOWS_INPUT: Duration = Duration::from_secs(3);
 pub enum Request {
     FetchMenuBar,
     FetchMenu { pid: i32, index: usize },
-    PressMenuItem { pid: i32, path: Vec<usize> },
+    /// The item at index path `item` of top-level menu `index`.
+    PressMenuItem { pid: i32, index: usize, item: Vec<usize> },
     LeaveTextInput,
     OpenApp(String),
     ShowWindow(u32),
@@ -210,14 +213,17 @@ impl Worker {
                     Some(window) => match menus::find(self.automation.as_ref(), window) {
                         None => ControlResponse::MenuFailed { failure: Failure::NoMenuBar {} },
                         Some(bar) => match menus::items(self.automation.as_ref(), &bar, index) {
-                            Ok(items) => ControlResponse::Menu { pid, index: Integer(index as i64), items },
+                            Ok(items) => {
+                                ControlResponse::Menu { source: MenuSource::Bar { pid, index: Integer(index as i64) }, items }
+                            }
                             Err(failure) => ControlResponse::MenuFailed { failure },
                         },
                     },
                 };
                 (self.send)(response);
             }
-            Request::PressMenuItem { pid, path } => {
+            Request::PressMenuItem { pid, index, item } => {
+                let path: Vec<usize> = std::iter::once(index).chain(item).collect();
                 let failure = match self.app_window(pid) {
                     None => Some(Failure::Changed {}),
                     Some(window) => match menus::find(self.automation.as_ref(), window) {
@@ -297,11 +303,7 @@ impl Worker {
             if locked != self.locked {
                 self.locked = locked;
                 log::info!("The PC's screen {}", if locked { "locked" } else { "unlocked" });
-                (self.send)(if locked {
-                    ControlResponse::ScreenLocked { user: self.user.clone() }
-                } else {
-                    ControlResponse::ScreenUnlocked {}
-                });
+                (self.send)(ControlResponse::ScreenLock { user: locked.then(|| self.user.clone()) });
             }
         }
     }

@@ -19,7 +19,7 @@ CODE_SIGN_ENTITLEMENTS = $(PINNACE_HOST_ENTITLEMENTS)
 PINNACE_CLOUDFLARE_CLIENT_ID =
 INFOPLIST_FILE = Config/PinnaceHost-Info.plist
 
-// Settings from a checkout that contains this directory, kept beside Host/ in Config/Signing.xcconfig.
-#include? "../../Config/Signing.xcconfig"
+// Settings from a checkout that contains this directory, kept beside Host/ in Config/Apple/Signing.xcconfig.
+#include? "../../Config/Apple/Signing.xcconfig"
 // Your own settings; included last, so they win.
 #include? "Local.xcconfig"

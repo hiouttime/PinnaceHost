@@ -25,9 +25,10 @@ nonisolated struct Reply: Sendable {
 /// Queue-confined relay for one connected client. The core carries the connection: it answers pings, judges silence,
 /// and sends the preamble and the bottle. This takes what the phone sends and queues what the Mac sends.
 nonisolated final class RelaySession: @unchecked Sendable {
-  /// Outbound frames go in this order, so a reply never waits behind the video backlog.
+  /// Outbound frames go in this order, so a reply never waits behind the video backlog, nor the picture behind what
+  /// the device bridge relays.
   private enum Kind: Int, Comparable {
-    case control, audio, video
+    case control, audio, video, tunnel
 
     static func < (lhs: Kind, rhs: Kind) -> Bool { lhs.rawValue < rhs.rawValue }
   }
@@ -68,6 +69,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private let onControl: @MainActor @Sendable (ControlRequest, Reply) async -> Void
   /// Called once the phone is let in, when it stops counting toward `Relay.maxUnadmitted`.
   private let onAdmitted: @Sendable () -> Void
+  /// Called when the phone sends `bridgeDevice`, for the server to hand this connection the bridge.
+  private let onBridgeWanted: @Sendable () -> Void
   /// Called once the session is over, with whether it was let in or began, and whether the phone left on purpose.
   private let onFinished: @Sendable (Bool, Bool) -> Void
   /// Input is handed on by a single task, in the order it came, so a press never overtakes the move before it, nor an
@@ -88,11 +91,18 @@ nonisolated final class RelaySession: @unchecked Sendable {
   /// connection closes `Relay.closingTimeout` later even if the phone never takes the refusal.
   private var closingSince: ContinuousClock.Instant?
   private var streamer: ScreenStreamer?
+  /// Relays Xcode to the phone itself while it is away (prototype, off unless the `deviceBridge` default is set). The
+  /// server gives it to the newest of the phone's connections that sent `bridgeDevice`.
+  private var bridge: DeviceBridge?
+  /// The pairing advert the phone's last `bridgeDevice` gave. Once it sent one, its tunnel frames are heard, even while
+  /// another of its connections carries the bridge, as some may still be on their way from when this one did.
+  private var bridgeAdvert: PairingAdvert?
   /// Set once `captureWanted` asked for the phone's camera: its video before then is a protocol error.
   private var cameraAsked = false
 
-  /// Outbound frames waiting for the connection. One is handed over at a time, the most urgent first.
-  private var outbox: [(frame: Frame, kind: Kind)] = []
+  /// Outbound frames waiting for the connection, each with what to do once it went. One is handed over at a time, the
+  /// most urgent first.
+  private var outbox: [(frame: Frame, kind: Kind, sent: (@Sendable () -> Void)?)] = []
   private var outboxBusy = false
   private var pendingVideoBytes = 0
 
@@ -111,6 +121,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     onInput: @escaping @MainActor @Sendable (RelayInput) async -> Void,
     onControl: @escaping @MainActor @Sendable (ControlRequest, Reply) async -> Void,
     onAdmitted: @escaping @Sendable () -> Void,
+    onBridgeWanted: @escaping @Sendable () -> Void,
     onFinished: @escaping @Sendable (Bool, Bool) -> Void
   ) {
     self.id = id
@@ -124,6 +135,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     self.onResize = onResize
     self.onControl = onControl
     self.onAdmitted = onAdmitted
+    self.onBridgeWanted = onBridgeWanted
     self.onFinished = onFinished
     let (inputs, input) = AsyncStream.makeStream(of: RelayInput.self)
     self.input = input
@@ -182,6 +194,24 @@ nonisolated final class RelaySession: @unchecked Sendable {
     queue.async { [self] in stop() }
   }
 
+  /// Starts relaying Xcode to the phone over this connection, which the server picked to carry it.
+  func carryBridge() {
+    queue.async { [self] in
+      guard !stopped, bridge == nil, let bridgeAdvert else { return }
+      bridge = DeviceBridge(address: source, advert: bridgeAdvert, queue: queue) { [weak self] message, sent in
+        self?.enqueue(Frame(channel: .tunnel, payload: message.encode()), kind: .tunnel, sent: sent)
+      }
+    }
+  }
+
+  /// Stops relaying, as a newer connection of the phone carries it now.
+  func dropBridge() {
+    queue.async { [self] in
+      bridge?.stop()
+      bridge = nil
+    }
+  }
+
   func areaChanged(to areaSize: DisplaySize) {
     queue.async { [self] in streamer?.areaChanged(to: areaSize) }
   }
@@ -230,21 +260,26 @@ nonisolated final class RelaySession: @unchecked Sendable {
     guard !stopped else { return }
     switch frame.channel {
     case .control:
-      guard let request = try? ControlRequest.decode(frame.payload) else {
+      guard let request = decodeRequest(payload: frame.payload) else {
         return unreadable(frame)
       }
       return handleControl(request)
     case .input:
       // Before `sessionReady` there is no screen to act on, so it is a protocol error (`Host/Protocol/v1.md`, section 4).
-      guard sessionReady, let event = try? InputEvent(frame.payload) else { return unreadable(frame) }
+      guard sessionReady, let event = decodeInput(payload: frame.payload) else { return unreadable(frame) }
       input.yield(.event(event))
     case .report:
-      guard sessionReady, let report = try? ReceiverReport(frame.payload) else { return unreadable(frame) }
+      guard sessionReady, let report = decodeReceiverReport(payload: frame.payload) else { return unreadable(frame) }
       streamer?.report(report)
     case .video:
       // The phone's camera, which the core has put back together from its parts.
-      guard cameraAsked, let packet = try? VideoPacket(frame.payload) else { return unreadable(frame) }
+      guard cameraAsked, let packet = VideoPacket(frame.payload) else { return unreadable(frame) }
       CameraFeed.shared.decode(packet, from: id)
+    case .tunnel:
+      // Only the Mac opens streams; data and closes for none open are dropped (`Host/Protocol/v1.md`, section 8).
+      guard bridgeAdvert != nil, let message = decodeTunnel(payload: frame.payload) else { return unreadable(frame) }
+      if case .open = message { return unreadable(frame) }
+      bridge?.receive(message)
     case .pong, .bottle:
       return
     case .ping, .videoPart, .audio, .blob:
@@ -297,7 +332,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private func handleControl(_ request: ControlRequest) {
     // Heard after a refusal went out: ignored, so a request already on its way doesn't cut the refusal off.
     guard closingSince == nil else { return }
-    guard request.phases.contains(phase) else { return violation(request) }
+    guard request.phases().contains(phase) else { return violation(request) }
     switch admission {
     case .checking, .finishing:
       return violation(request)
@@ -327,6 +362,14 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
     if case .requestPairing = request { return pairAnyway() }
     if case .beginSession(let options, let role) = request { return beginSession(options, role: role) }
+    if case .bridgeDevice(let advert) = request {
+      // The phone sends one each time it renames its advert; only the first asks for the bridge, which the server then
+      // hands over on this queue, after the advert is kept.
+      if bridgeAdvert == nil { onBridgeWanted() }
+      bridgeAdvert = advert
+      bridge?.advert = advert
+      return
+    }
     if case .fetchPreview = request {
       Task { [weak self] in
         let jpeg = await ScreenPreview.capture()
@@ -339,8 +382,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
       Task { [onResize] in await onResize(display) }
     case .requestKeyframe:
       streamer?.requestKeyframe()
-    case .setMaxBitrate(let bitrate, let maxFps):
-      streamer?.setMaxBitrate(bitrate, maxFps: maxFps)
+    case .setMaxBitrate(let bitrate, let maxFps, let frameSpread):
+      streamer?.setMaxBitrate(bitrate, maxFps: maxFps, frameSpread: frameSpread)
     case .setFitsContent(let fits):
       streamer?.setFitsContent(fits)
     case .setAudio(let on):
@@ -558,7 +601,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       return sendControl(.sessionFailed(failure: .unsupportedCodecs), closesAfter: true)
     }
     let options = requested.sentByThisMac
-    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.width)x\(options.display.height) max \(options.maxBitrate) bps, \(options.maxFps ?? 60) fps, 4:4:4 \(options.fullChroma), HDR \(options.hdr), fits content \(options.fitsContent), audio \(options.audio), \(String(describing: role), privacy: .public)")
+    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.width)x\(options.display.height) max \(options.maxBitrate) bps, \(options.maxFps ?? 60) fps, spread \(options.frameSpread), 4:4:4 \(options.fullChroma), HDR \(options.hdr), fits content \(options.fitsContent), audio \(options.audio), \(String(describing: role), privacy: .public)")
     Task { [weak self, onBeginSession] in
       do {
         let start = try await onBeginSession(options, role, key)
@@ -583,11 +626,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
     if ScreenLock.isLocked {
       Task { [weak self] in
         let user = await LocalMac.user()
-        // Unlocked meanwhile, its `screenUnlocked` may be out already.
-        self?.queue.async { [weak self] in if ScreenLock.isLocked { self?.sendControl(.screenLocked(user: user)) } }
+        // Unlocked meanwhile, its `screenLock` without a user may be out already.
+        self?.queue.async { [weak self] in if ScreenLock.isLocked { self?.sendControl(.screenLock(user: user)) } }
       }
     } else {
-      sendControl(.screenUnlocked)
+      sendControl(.screenLock(user: nil))
     }
     let streamer = ScreenStreamer(
       displayID: start.displayID,
@@ -595,6 +638,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       areaSize: start.areaSize,
       maxBitrate: options.maxBitrate,
       maxFrameRate: options.maxFps ?? 60,
+      frameSpread: options.frameSpread,
       fitsContent: options.fitsContent,
       fullChromaAllowed: options.fullChroma,
       highDynamicRange: options.hdr && start.highDynamicRange,
@@ -602,9 +646,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       queue: queue,
       // Pictures go out whole: the core splits each into parts, so sound and replies go between them.
       send: { [weak self] channel, data in
-        guard let self else { return }
-        guard channel == .video else { return enqueue(Frame(channel: .audio, payload: data), kind: .audio) }
-        enqueue(Frame(channel: .video, payload: data), kind: .video)
+        self?.enqueue(Frame(channel: channel, payload: data), kind: channel == .video ? .video : .audio)
       },
       onQuality: { [weak self] in self?.sendControl(.quality($0)) },
       onFailure: { [weak self] failure in self?.sendControl(.sessionFailed(failure: failure), closesAfter: true) },
@@ -644,7 +686,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
   /// closed, so the connection is left open for the phone to take the refusal, or until `Relay.closingTimeout`.
   private func sendControl(_ response: ControlResponse, closesAfter: Bool = false) {
     if closesAfter, closingSince == nil { closingSince = .now }
-    enqueue(Frame(channel: .control, payload: response.encoded()), kind: .control)
+    enqueue(Frame(channel: .control, payload: response.encode()), kind: .control)
   }
 
   /// Blobs ride the control lane, so a picture never waits behind the video backlog.
@@ -652,10 +694,10 @@ nonisolated final class RelaySession: @unchecked Sendable {
     enqueue(Frame(channel: .blob, payload: blob.encode()), kind: .control)
   }
 
-  private func enqueue(_ frame: Frame, kind: Kind) {
+  private func enqueue(_ frame: Frame, kind: Kind, sent: (@Sendable () -> Void)? = nil) {
     guard !stopped else { return }
     if kind == .video { pendingVideoBytes += frame.payload.count }
-    outbox.append((frame, kind))
+    outbox.append((frame, kind, sent))
     pump()
   }
 
@@ -670,18 +712,17 @@ nonisolated final class RelaySession: @unchecked Sendable {
     Task { [self] in
       do {
         try await connection.send(frame: item.frame)
-        queue.async { [self] in sent(item.kind, item.frame) }
+        queue.async { [self] in
+          outboxBusy = false
+          if item.kind == .video { pendingVideoBytes -= item.frame.payload.count }
+          item.sent?()
+          pump()
+        }
       } catch {
         log.info("Relay send failed: \(error.localizedDescription, privacy: .public)")
         queue.async { [self] in stop() }
       }
     }
-  }
-
-  private func sent(_ kind: Kind, _ frame: Frame) {
-    outboxBusy = false
-    if kind == .video { pendingVideoBytes -= frame.payload.count }
-    pump()
   }
 
   private func stop() {
@@ -700,6 +741,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
     deadlines = nil
     streamer?.stop()
     streamer = nil
+    bridge?.stop()
+    bridge = nil
     CameraFeed.shared.leave(id)
     connection.close()
     let wasAdmitted = if case .admitted = admission { true } else { false }

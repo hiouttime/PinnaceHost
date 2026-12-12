@@ -12,7 +12,7 @@ use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
     AudioCodec, AuthenticationFailure, Blob, ClientInfo, ControlRequest, ControlResponse, Controller, DeviceKind,
     DisplaySize, HostPlatform, Integer, PasskeyRole, ROUNDS, SessionOptions, SessionRole, VideoCodec, decode_blob,
-    decode_response, decode_video_header, encode_request, passkey_bit, passkey_commitment, passkey_opens,
+    decode_response, decode_video_header, passkey_bit, passkey_commitment, passkey_opens,
 };
 use pinnace_ffi::{Connection, Frame, Identity, Listener, PathGroup};
 use rand::RngCore;
@@ -47,7 +47,7 @@ fn client() -> ClientInfo {
 }
 
 async fn send(connection: &Connection, request: ControlRequest) {
-    let frame = Frame { channel: Channel::Control, payload: encode_request(request), took_us: 0 };
+    let frame = Frame { channel: Channel::Control, payload: request.encode(), took_us: 0 };
     connection.send(frame).await.expect("the host takes the request");
 }
 
@@ -168,6 +168,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
         video_codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
         audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
         audio: false,
+        frame_spread: Integer(1),
     };
     send(&connection, ControlRequest::BeginSession { options: options.clone(), role: SessionRole::Control }).await;
     let ControlResponse::SessionReady { display, video_codec, audio_codec } = reply(&connection).await else {
@@ -180,7 +181,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
         reply(&connection).await,
         ControlResponse::Controller { controller: Controller::You {}, shows_window: false }
     ));
-    assert!(matches!(reply(&connection).await, ControlResponse::ScreenUnlocked {}));
+    assert!(matches!(reply(&connection).await, ControlResponse::ScreenLock { user: None }));
 
     let mut annex_b = Vec::new();
     let mut pictures = 0;
