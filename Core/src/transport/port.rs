@@ -5,11 +5,11 @@
 use std::collections::HashMap;
 use std::fmt::{self, Debug, Formatter};
 use std::io::{self, IoSliceMut};
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
 use quinn::udp::{RecvMeta, Transmit};
@@ -39,6 +39,8 @@ pub(crate) struct Port {
     queue: mpsc::Sender<Inbound>,
     /// What `Known::heard` counts from.
     started: Instant,
+    /// This host's addresses whose UDP datagrams and TCP connections are dropped.
+    ignored: RwLock<Vec<IpAddr>>,
 }
 
 /// The way a client's datagrams came by last, and when, in milliseconds since `Port::started`.
@@ -56,7 +58,18 @@ impl Port {
             inbound: InboundQueue::new(inbound),
             queue,
             started: Instant::now(),
+            ignored: RwLock::new(Vec::new()),
         })
+    }
+
+    pub(super) fn ignore(&self, addresses: Vec<IpAddr>) {
+        *self.ignored.write().unwrap_or_else(PoisonError::into_inner) = addresses;
+    }
+
+    /// Whether `address`, one of this host's that something arrived at, is ignored. A dual-stack socket sees IPv4 as
+    /// mapped IPv6.
+    pub(super) fn ignores(&self, address: IpAddr) -> bool {
+        self.ignored.read().unwrap_or_else(PoisonError::into_inner).contains(&address.to_canonical())
     }
 
     /// Forgets the way to `remote`, as when it failed.
@@ -126,7 +139,16 @@ impl AsyncUdpSocket for Port {
         if let Poll::Ready(received) = self.inbound.poll_recv(cx, bufs, meta) {
             return Poll::Ready(received);
         }
-        self.udp.as_ref().map_or(Poll::Pending, |udp| udp.poll_recv(cx, bufs, meta))
+        let Some(udp) = &self.udp else {
+            return Poll::Pending;
+        };
+        let received = ready!(udp.poll_recv(cx, bufs, meta))?;
+        // quinn skips a datagram of no length, so one sent to an ignored address is dropped where it lies.
+        meta[..received]
+            .iter_mut()
+            .filter(|meta| meta.dst_ip.is_some_and(|address| self.ignores(address)))
+            .for_each(|meta| meta.len = 0);
+        Poll::Ready(Ok(received))
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {

@@ -8,7 +8,7 @@ import Testing
   #expect(ControlRequest.requestPairing.phases == [.admission, .admitted])
   #expect(ControlRequest.beginSession(options: SessionOptions(
     display: DisplaySize(width: 1, height: 1), maxBitrate: 1, fullChroma: false,
-    hdr: false, maxFps: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false
+    hdr: false, maxFps: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false, frameSpread: 1
   ), role: .control).phases == [.admitted])
   #expect(ControlRequest.leave.phases == [.admitted, .starting, .session])
   #expect(ControlRequest.fetchPreview.phases == [.admitted, .session])

@@ -122,6 +122,8 @@ final class RelayServer {
         }
       }
       defer { updates.cancel() }
+      let cable = Task { await CableFirst.keep(bound) }
+      defer { cable.cancel() }
       // `accept` fails only once the listener is closed, which ends the loop.
       while let connection = try? await bound.accept() {
         accept(connection)

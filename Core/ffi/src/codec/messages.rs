@@ -79,12 +79,13 @@ pub enum ControlRequest {
     ResizeDisplay(DisplaySize),
     /// Asks for a keyframe, after the client could not decode the stream.
     RequestKeyframe {},
-    /// Changes `SessionOptions.maxBitrate` and `maxFps` while the session runs.
+    /// Changes `SessionOptions.maxBitrate`, `maxFps` and `frameSpread` while the session runs.
     SetMaxBitrate {
         bitrate: Integer,
         #[uniffi(default = None)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_fps: Option<Integer>,
+        frame_spread: Integer,
     },
     /// Changes `SessionOptions.fitsContent` while the session runs.
     SetFitsContent { fits: bool },
@@ -594,6 +595,9 @@ pub struct SessionOptions {
     pub audio_codecs: Vec<AudioCodec>,
     /// The host sends the Mac's sound. Off, it sends none, so a muted phone doesn't pay for sound it throws away.
     pub audio: bool,
+    /// How many frame intervals one frame may take to cross the network. At 1 a sudden scroll stays on time and blurs
+    /// until the picture settles; more keeps it sharper and lets it arrive later.
+    pub frame_spread: Integer,
 }
 
 /// 2D integer dimensions: points for the session's stage viewport (`SessionOptions.display`, `resizeDisplay`,
@@ -1192,6 +1196,7 @@ mod tests {
             video_codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
             audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
             audio: true,
+            frame_spread: Integer(1),
         }
     }
 
@@ -1325,8 +1330,8 @@ mod tests {
             ControlRequest::TakeControl {},
             ControlRequest::ResizeDisplay(size(1180, 2556)),
             ControlRequest::RequestKeyframe {},
-            ControlRequest::SetMaxBitrate { bitrate: Integer(20_000_000), max_fps: None },
-            ControlRequest::SetMaxBitrate { bitrate: Integer(1_500_000), max_fps: Some(Integer(1)) },
+            ControlRequest::SetMaxBitrate { bitrate: Integer(20_000_000), max_fps: None, frame_spread: Integer(1) },
+            ControlRequest::SetMaxBitrate { bitrate: Integer(1_500_000), max_fps: Some(Integer(1)), frame_spread: Integer(4) },
             ControlRequest::SetFitsContent { fits: false },
             ControlRequest::Text("héllo".into()),
             ControlRequest::LeaveTextInput {},

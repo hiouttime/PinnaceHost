@@ -125,11 +125,11 @@ private struct Vectors: Codable, Equatable {
       .beginSession(options: SessionOptions(
         display: DisplaySize(width: 1180, height: 2556), maxBitrate: 20_000_000,
         fullChroma: true, hdr: false, maxFps: nil, fitsContent: true,
-        videoCodecs: [.hevc, .h264], audioCodecs: [.aacEld, .opus], audio: true
+        videoCodecs: [.hevc, .h264], audioCodecs: [.aacEld, .opus], audio: true, frameSpread: 1
       ), role: .control),
       .resizeDisplay(DisplaySize(width: 1180, height: 2556)),
-      .setMaxBitrate(bitrate: 20_000_000),
-      .setMaxBitrate(bitrate: 1_500_000, maxFps: 1),
+      .setMaxBitrate(bitrate: 20_000_000, frameSpread: 1),
+      .setMaxBitrate(bitrate: 1_500_000, maxFps: 1, frameSpread: 4),
       .passkeyCommit(round: 0, commitment: Data(repeating: 0xAB, count: 32)),
       .unlock(password: "pw", target: .screen),
       .unlock(password: "hunter2", target: .prompt),

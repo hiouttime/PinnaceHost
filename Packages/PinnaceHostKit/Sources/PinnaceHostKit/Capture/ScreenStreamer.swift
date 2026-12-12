@@ -16,10 +16,14 @@ private let log = Logger.host("ScreenStreamer")
 /// whose data costs nothing, and to its floor on a metered one. The bitrate starts at `initialBitrate` and climbs
 /// rapidly until a queue or slow frame shows the link's ceiling, so a LAN reaches the ceiling within half a second
 /// without swamping a slower link. It holds while the screen is still, drops in one step to what the phone received
-/// once frames queue, and climbs back whenever a large frame or steady motion shows room. The frame rate follows the
-/// bitrate; the video's size and chroma only step down once it has stayed low. For a phone with an HDR screen the video
-/// is 10-bit BT.2100 HLG throughout, from ScreenCaptureKit's canonical HDR capture. Everything runs on `queue`,
-/// the session's own, which callers must be on too.
+/// once frames queue, follows the link's steady speed, as large frames show it, down as well as up, and climbs back
+/// whenever a large frame shows room. How long one frame may take to cross is the phone's `frameSpread`: at one frame
+/// interval the encoder keeps every frame close to what the bitrate carries in it, so a sudden scroll blurs rather than
+/// lags; above it low-latency rate control spends what motion needs, and a scroll's first frames run to a few
+/// intervals. The frame rate follows the bitrate; the video's size and chroma only step down once it has stayed low.
+/// For a phone with an HDR screen the video is 10-bit BT.2100 HLG throughout, from ScreenCaptureKit's canonical HDR
+/// capture, though the stream names only its BT.2020 primaries; see `encoder(for:)`. Everything runs on `queue`, the
+/// session's own, which callers must be on too.
 public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
   private static let minimumBitrate = 400_000
   private static let startBitrate = 20_000_000
@@ -47,6 +51,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var maxBitrate: Int
   /// The most frames a second the phone wants, at most the capture's 60.
   private var maxFrameRate: Int
+  /// How many frame intervals a frame may take to cross the network; see `SessionOptions.frameSpread`.
+  private var frameSpread: Int
   /// Send only what the picture needs; see `SessionOptions.fitsContent`.
   private var fitsContent: Bool
   /// The video sent since `start`, for the log.
@@ -106,13 +112,16 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var measured = false
   /// The queue delays of the last two reports that carried video, newest last.
   private var delays = (0, 0)
+  /// What the link carries steadily, 70% of its speed, as the last twelve reports that showed it did, about three
+  /// seconds of motion.
+  private var linkSpeeds: [Int] = []
+  /// The largest packet sent since the phone's last report, which `report` weighs a missing link speed by.
+  private var largestSinceReport = 0
   /// What the stream did since the log's last line, written there once a second while there is anything to say.
   private var second = Second()
   /// Why the frame in `pending` wasn't encoded when it last could have been. A newer frame replaces it, and the log
   /// counts it under this.
   private var held = Skip.pacing
-  /// Frames replaced while held for the backlog since the last report; see `report`.
-  private var skippedForBacklog = 0
 
   /// Why a captured frame never reached the phone.
   private enum Skip: String, CaseIterable {
@@ -149,6 +158,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     areaSize: DisplaySize,
     maxBitrate: Int,
     maxFrameRate: Int,
+    frameSpread: Int,
     fitsContent: Bool,
     fullChromaAllowed: Bool,
     highDynamicRange: Bool,
@@ -164,6 +174,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     self.areaSize = areaSize
     self.maxBitrate = maxBitrate
     self.maxFrameRate = min(max(maxFrameRate, 1), 60)
+    self.frameSpread = max(frameSpread, 1)
     self.fitsContent = fitsContent
     self.fullChromaAllowed = fullChromaAllowed
     self.highDynamicRange = highDynamicRange
@@ -268,15 +279,19 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     wake()
   }
 
-  /// Follows `bitrate` and `maxFps`, the new most the phone allows: down to it at once, or up from where the bitrate
-  /// is, or `initialBitrate`, climbing as the link shows room, as a new session does.
-  public func setMaxBitrate(_ bitrate: Int, maxFps: Int?) {
+  /// Follows `bitrate`, `maxFps` and `frameSpread`, the new most the phone allows: down to it at once, or up from where
+  /// the bitrate is, or `initialBitrate`, climbing as the link shows room, as a new session does. A new spread makes
+  /// the encoder anew, starting from a keyframe, as its rate control is chosen when it is made.
+  public func setMaxBitrate(_ bitrate: Int, maxFps: Int?, frameSpread: Int) {
     let oldFps = quality.fps
     maxFrameRate = min(max(maxFps ?? 60, 1), 60)
     maxBitrate = bitrate
+    let spread = max(frameSpread, 1)
+    if spread != self.frameSpread { encoder = nil }
+    self.frameSpread = spread
     change(
       bitrate: min(bitrate, max(quality.bitrate, Self.initialBitrate(for: bitrate))),
-      because: "the phone allows \(bitrate / 1000) kbps, \(maxFrameRate) fps"
+      because: "the phone allows \(bitrate / 1000) kbps, \(maxFrameRate) fps, frames over \(self.frameSpread) intervals"
     )
     if quality.fps > oldFps {
       encodePending()
@@ -305,13 +320,14 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// sparse frames, is no queue however long it is, and lowering the bitrate for it would never end.
   ///
   /// A large frame's speed across the link overstates what it carries steadily, as Wi-Fi sends in bursts, so the
-  /// bitrate keeps to 70% of it.
+  /// bitrate keeps to 70% of it, down as well as up: a bitrate above what the link carries makes every frame of a
+  /// scroll larger than it can cross in time, and queues them long before the delay shows it.
   public func report(_ report: ReceiverReport) {
     let now = ContinuousClock.now
     let link = report.capacity.map { $0 * 7 / 10 }
-    // Read before the guard below, so frames replaced during a restart don't carry into the next report.
-    let skipped = skippedForBacklog
-    skippedForBacklog = 0
+    if let link { linkSpeeds = Array((linkSpeeds + [link]).suffix(12)) }
+    let largest = largestSinceReport
+    largestSinceReport = 0
     second.delay = report.queueDelay
     second.link = report.capacity ?? second.link
     // The frames the capture's restart held up arrive late without the network being at fault, and a few small frames
@@ -336,35 +352,37 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       measured = true
       return
     }
-    // Video waiting on the Mac is a queue the phone's reports don't show, so their delay can read zero while frames are
-    // held back. The allowed burst (`burstLimit`) replaces frames too, so only a link that carried less than the bitrate
-    // is cut. The backlog takes a moment to drain after a cut, hence a second between cuts.
-    // What the phone received in this report's window is the link's real speed. The bytes the Mac has handed to the
-    // network overstate it, as they wait in the network's buffers.
-    let delivered = report.bytes * 8000 / max(report.milliseconds, 1)
-    if skipped > 1, now - lastCut > .seconds(1), delivered < quality.bitrate {
-      lastCut = now
-      measured = true
-      return change(
-        bitrate: max(delivered, quality.bitrate / 2),
-        because: "\(skipped) frames skipped behind video waiting on the Mac; the phone received \(delivered / 1000) kbps"
-      )
-    }
     guard rise < 10, now - lastCut > .seconds(2) else {
       return change(bitrate: quality.bitrate, because: "holding after a cut or a rising delay")
     }
-    // Motion that kept arriving without a queue building shows room too, though not how much: a link too fast for any
-    // frame to take measurably long, as on a LAN (where frames finish in < 1.5 ms so `capacity` is nil), shows it only
-    // this way. Before any link speed or queue has been seen, double each 250 ms report so a fast scroll reaches the
-    // ceiling within half a second. After that every climb probes at +25% a report, link-shown ones too: a burst can
-    // show far more than the link carries (202 Mbps one second, about 6 Mbps two seconds later).
-    let flowing = delivered >= quality.bitrate / 10
-    let target = link ?? (flowing ? quality.bitrate * 2 : quality.bitrate)
+    // On Wi-Fi one report's link speed can be eight times the next one's (541 then 62 Mbps); followed as it came, it
+    // moved the bitrate by a quarter or more every other report. So the bitrate follows the lower third of `linkSpeeds`,
+    // which keeps most frames within their spread when the link dips, and holds for a move under a tenth. It goes down
+    // by at most half a report, and up by a quarter: a burst can show far more than the link carries (202 Mbps one
+    // second, about 6 Mbps two seconds later).
+    if let link {
+      let steady = linkSpeeds.sorted()[linkSpeeds.count / 3]
+      let followed = min(max(steady, quality.bitrate / 2), quality.bitrate * 5 / 4)
+      change(
+        bitrate: abs(followed - quality.bitrate) < quality.bitrate / 10 ? quality.bitrate : followed,
+        because: "the link showed \(link / 1000) kbps, steadily \(steady / 1000) kbps"
+      )
+      measured = true
+      return
+    }
+    // A link too fast for any frame to take measurably long, as on a LAN (where frames finish in < 1.5 ms so `capacity`
+    // is nil), shows room only by what it carried. Before any link speed or queue has been seen, motion arriving
+    // without a queue doubles the bitrate each report, so a fast scroll reaches the ceiling within half a second. After
+    // that it takes a frame that would have shown the link's speed unless the link carries a quarter more, one taking
+    // 1.5 ms at 1.8 times the bitrate, and climbs by a quarter: a still screen's small frames show nothing, and climbing
+    // on them lifted the bitrate a quarter a report until the next scroll's speed cut it by a third.
+    let delivered = report.bytes * 8000 / max(report.milliseconds, 1)
+    let room = measured ? largest >= max(16_000, quality.bitrate / 3000) : delivered >= quality.bitrate / 10
     change(
-      bitrate: measured || link != nil ? min(max(target, quality.bitrate), quality.bitrate * 5 / 4) : target,
-      because: link.map { "the link showed \($0 / 1000) kbps" } ?? (flowing ? "video flowing without a queue" : "nothing to go by")
+      bitrate: room ? quality.bitrate * (measured ? 5 : 8) / 4 : quality.bitrate,
+      because: !room ? "nothing to go by"
+        : measured ? "a \(largest >> 10) KB frame crossed too fast to time" : "video flowing without a queue"
     )
-    measured = measured || link != nil
   }
 
   // MARK: SCStreamOutput
@@ -384,7 +402,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       CVBufferRemoveAttachment(frame, kCVImageBufferTransferFunctionKey)
       if pending != nil {
         second.skipped[held, default: 0] += 1
-        if held == .backlog { skippedForBacklog += 1 }
       }
       pending = frame
       encodePending()
@@ -447,8 +464,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     let waiting = backlog()
     second.backlog = max(second.backlog, waiting)
     // At the capture's full 60 fps `SCStream` already paces frames at 1/60 s, so gating again at 13.3 ms only turns
-    // slight compositor jitter into beat-frequency holds. Also give `backlog` ~31 ms (`bitrate / 256` bytes, ~2 frames)
-    // of headroom so QUIC's 10 ms delayed ACKs don't falsely skip scroll frames on an idle LAN.
+    // slight compositor jitter into beat-frequency holds. The backlog is video the network stack hasn't taken yet, so
+    // it builds only when the Mac can't hand pictures over; a queue in the network shows in the phone's reports.
     let pace = quality.fps >= 15 ? 0.8 / Double(quality.fps) : 0.98 / Double(quality.fps)
     let hold: Skip? = if quality.fps < 60 && now - lastEncode < .seconds(pace) { .pacing }
       else if encoding >= 2 { .encoder }
@@ -503,6 +520,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
         if packet.keyframe { second.keyframes += 1 }
         let encoded = packet.encode()
         sent.bytes += encoded.count
+        largestSinceReport = max(largestSinceReport, encoded.count)
         send(.video, encoded)
       }
     }
@@ -536,15 +554,18 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       kVTCompressionPropertyKey_MaxKeyFrameInterval: 36_000,
       kVTCompressionPropertyKey_ExpectedFrameRate: quality.fps,
       kVTCompressionPropertyKey_AverageBitRate: quality.bitrate,
-      kVTCompressionPropertyKey_DataRateLimits: Self.burstLimit(quality.bitrate),
+      kVTCompressionPropertyKey_DataRateLimits: rateLimits(quality),
       kVTCompressionPropertyKey_ColorPrimaries: highDynamicRange
         ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2,
-      // SDR declares the sRGB curve it is captured in: declared BT.709, the phone shows its middle tones up to 9 levels lighter.
-      kVTCompressionPropertyKey_TransferFunction: highDynamicRange
-        ? kCVImageBufferTransferFunction_ITU_R_2100_HLG : kCVImageBufferTransferFunction_sRGB,
       // ScreenCaptureKit's own matrix, which it keeps to in HDR whatever it is asked for.
       kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
     ].forEach { VTSessionSetProperty(session, key: $0.key, value: $0.value as CFTypeRef) }
+    // SDR declares the sRGB curve it is captured in: declared BT.709, the phone shows its middle tones up to 9 levels
+    // lighter. HDR declares none, and the phone takes BT.2020 for HLG: told HLG, normal rate control ignores
+    // `DataRateLimits`, and opens a fast scroll with a frame of nine intervals.
+    if !highDynamicRange {
+      VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_sRGB)
+    }
     // Text at QP 22 already looks right; below it the encoder only spends more. On a still screen and on scrolling text
     // this saved 12 to 17% of the bits, and nothing on a picture changing all over, which needs all it gets anyway.
     if fitsContent { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MinAllowedFrameQP, value: 22 as CFNumber) }
@@ -553,24 +574,29 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_EncoderID, allocator: nil, valueOut: &encoderID)
     let id = encoderID?.takeRetainedValue() as? String
     log.info(
-      "Encoder \(id ?? "?", privacy: .public) \(format.width)x\(format.height) \(fullChroma ? "4:4:4" : "4:2:0", privacy: .public) \(self.highDynamicRange ? "HDR" : "SDR", privacy: .public) at \(self.quality.bitrate) bps\(self.fitsContent ? ", fitting content" : "", privacy: .public)"
+      "Encoder \(id ?? "?", privacy: .public) \(format.width)x\(format.height) \(fullChroma ? "4:4:4" : "4:2:0", privacy: .public) \(self.highDynamicRange ? "HDR" : "SDR", privacy: .public) at \(self.quality.bitrate) bps, frames over \(self.frameSpread) intervals\(self.fitsContent ? ", fitting content" : "", privacy: .public)"
     )
     encoder = (session, format, id == Self.intelGPUEncoder)
     return session
   }
 
-  /// A session for frames `width` by `height`. Apple silicon takes low-latency rate control. Intel's HEVC refuses it, so
-  /// an Intel Mac runs without it, and takes the default encoder first, the T2's `hevc.ave` where there is one, which
-  /// emits each frame as it comes. The Intel GPU's `hevc.gva` refuses to emit before it holds two frames, so each frame
-  /// is flushed through it, at 50 to 60 ms a frame: it is for Macs without a T2, and for a default encoder that can't be
-  /// made or whose encodes fail with `kVTPropertyNotSupportedErr` (crbug 580153607).
+  /// A session for frames `width` by `height`. Apple silicon takes low-latency rate control when a frame may take more
+  /// than one interval to cross, as it spends what motion needs; at one it takes normal rate control, the only one that
+  /// keeps to `rateLimits`. Intel's HEVC refuses low-latency rate control, so an Intel Mac runs without it, and takes
+  /// the default encoder first, the T2's `hevc.ave` where there is one, which emits each frame as it comes. The Intel
+  /// GPU's `hevc.gva` refuses to emit before it holds two frames, so each frame is flushed through it, at 50 to 60 ms a
+  /// frame: it is for Macs without a T2, and for a default encoder that can't be made or whose encodes fail with
+  /// `kVTPropertyNotSupportedErr` (crbug 580153607).
   private func makeSession(width: Int, height: Int) -> VTCompressionSession? {
     #if arch(x86_64)
     let intelGPU: [CFString: Any] = [kVTVideoEncoderSpecification_EncoderID: Self.intelGPUEncoder as CFString]
     return (useIntelGPUEncoder ? [intelGPU, [:]] : [[:], intelGPU])
       .firstNonNil { createSession(width: width, height: height, specification: $0) }
     #else
-    return createSession(width: width, height: height, specification: [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true])
+    return createSession(
+      width: width, height: height,
+      specification: frameSpread > 1 ? [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] : [:]
+    )
     #endif
   }
 
@@ -615,17 +641,22 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
     if let encoder {
       VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_AverageBitRate, value: next.bitrate as CFNumber)
-      VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_DataRateLimits, value: Self.burstLimit(next.bitrate))
+      VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_DataRateLimits, value: rateLimits(next))
       VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: next.fps as CFNumber)
     }
     if reshaped { reconfigure() }
     onQuality(next)
   }
 
-  /// Lets a fast scroll burst up to 2.5x `bitrate` over a 1 s window so `EnableLowLatencyRateControl` doesn't drop
-  /// whole frames (`sample == nil`) on sudden full-screen motion; genuine link congestion is still caught by `backlog`.
-  private static func burstLimit(_ bitrate: Int) -> CFArray {
-    [NSNumber(value: bitrate * 5 / 2 / 8), NSNumber(value: 1.0)] as CFArray
+  /// Keeps any `frameSpread` frame intervals to half of what `quality.bitrate` carries in them, so with the bitrate
+  /// following the link a frame crosses it within about that many. Normal rate control only learns of a fast fling from
+  /// the frame that overshoots: at the full share a fling of 250 px a frame opened at twice it, and Safari and Music at
+  /// up to 4.4 times; at half, test flings stayed within 1.5 times. It doesn't cap a keyframe or a stream declared HLG;
+  /// low-latency rate control ignores `DataRateLimits` altogether, and opens a fast scroll with frames of 3 to 4
+  /// intervals at 90 Mbps.
+  private func rateLimits(_ quality: StreamQuality) -> CFArray {
+    let window = Double(frameSpread) / Double(quality.fps)
+    return [NSNumber(value: Double(quality.bitrate) / 16 * window), NSNumber(value: window)] as CFArray
   }
 
   /// Native pixel size and capture rectangle of `areaSize` on the virtual display.

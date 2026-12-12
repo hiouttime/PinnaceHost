@@ -631,6 +631,12 @@ impl Listener {
         self.port
     }
 
+    /// Drops UDP datagrams and TCP connections that reach this host at `addresses` from now on, in place of the ones
+    /// before. ICE and the Tailnet are not affected.
+    pub fn ignore(&self, addresses: Vec<String>) {
+        self.answerer.ignore(addresses.iter().filter_map(|address| address.parse().ok()).collect());
+    }
+
     /// The host's side of ICE: checks the path with the client that sent `remote_ufrag` and `remote_pwd`, then the
     /// client's datagrams over it reach this listener like any others, and its connections come out of `accept` past
     /// the same admission. The attempt runs in the background; `wait` on the outcome says how it ended.

@@ -339,8 +339,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
       Task { [onResize] in await onResize(display) }
     case .requestKeyframe:
       streamer?.requestKeyframe()
-    case .setMaxBitrate(let bitrate, let maxFps):
-      streamer?.setMaxBitrate(bitrate, maxFps: maxFps)
+    case .setMaxBitrate(let bitrate, let maxFps, let frameSpread):
+      streamer?.setMaxBitrate(bitrate, maxFps: maxFps, frameSpread: frameSpread)
     case .setFitsContent(let fits):
       streamer?.setFitsContent(fits)
     case .setAudio(let on):
@@ -558,7 +558,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       return sendControl(.sessionFailed(failure: .unsupportedCodecs), closesAfter: true)
     }
     let options = requested.sentByThisMac
-    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.width)x\(options.display.height) max \(options.maxBitrate) bps, \(options.maxFps ?? 60) fps, 4:4:4 \(options.fullChroma), HDR \(options.hdr), fits content \(options.fitsContent), audio \(options.audio), \(String(describing: role), privacy: .public)")
+    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.width)x\(options.display.height) max \(options.maxBitrate) bps, \(options.maxFps ?? 60) fps, spread \(options.frameSpread), 4:4:4 \(options.fullChroma), HDR \(options.hdr), fits content \(options.fitsContent), audio \(options.audio), \(String(describing: role), privacy: .public)")
     Task { [weak self, onBeginSession] in
       do {
         let start = try await onBeginSession(options, role, key)
@@ -595,6 +595,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       areaSize: start.areaSize,
       maxBitrate: options.maxBitrate,
       maxFrameRate: options.maxFps ?? 60,
+      frameSpread: options.frameSpread,
       fitsContent: options.fitsContent,
       fullChromaAllowed: options.fullChroma,
       highDynamicRange: options.hdr && start.highDynamicRange,

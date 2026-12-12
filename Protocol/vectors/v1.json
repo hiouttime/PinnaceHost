@@ -125,7 +125,7 @@
       "direction" : "request"
     },
     {
-      "cbor" : "a106a200a800a20019049c011909fc011a01312d0002f503f405f5068200010782000108f50100",
+      "cbor" : "a106a200a900a20019049c011909fc011a01312d0002f503f405f5068200010782000108f509010100",
       "direction" : "request"
     },
     {
@@ -133,11 +133,11 @@
       "direction" : "request"
     },
     {
-      "cbor" : "a10aa1001a01312d00",
+      "cbor" : "a10aa2001a01312d000201",
       "direction" : "request"
     },
     {
-      "cbor" : "a10aa2001a0016e3600101",
+      "cbor" : "a10aa3001a0016e36001010204",
       "direction" : "request"
     },
     {
