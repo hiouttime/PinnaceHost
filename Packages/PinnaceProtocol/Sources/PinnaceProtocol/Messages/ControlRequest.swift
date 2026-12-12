@@ -11,7 +11,7 @@ extension ControlRequest {
     case .leave: [.admitted, .starting, .session]
     case .fetchPreview, .fetchThreads, .watchThread, .unwatchThread, .startThread, .sendPrompt, .answerRequest,
       .interruptThread, .renameThread, .fetchModels, .forkThread, .revertThread, .compactThread, .startReview,
-      .fetchItemImage, .sendTerminalInput:
+      .fetchItemImage, .sendTerminalInput, .bridgeDevice:
       [.admitted, .session]
     case .takeControl, .resizeDisplay, .requestKeyframe, .setMaxBitrate, .setFitsContent, .text, .leaveTextInput,
       .fetchMenuBar, .fetchMenu, .pressMenuItem, .fetchTouchBar, .pressTouchBarItem, .setTouchBarValue, .fetchLauncher,

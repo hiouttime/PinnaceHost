@@ -18,6 +18,8 @@ public enum RelayChannel: UInt8, Sendable, Equatable {
   case report = 0x08
   /// A part of a `VideoPacket` that isn't its last, which comes as `video`. The core joins them.
   case videoPart = 0x09
+  /// One `TunnelMessage`, in the session: a TCP connection the Mac relays to a port of the phone itself.
+  case tunnel = 0x0A
   /// Text a host sends after its preamble that the other end never has to act on.
   case bottle = 0x42
 }

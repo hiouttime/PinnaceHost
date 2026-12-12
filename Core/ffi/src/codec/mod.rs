@@ -74,3 +74,13 @@ pub fn encode_receiver_report(report: ReceiverReport) -> Vec<u8> {
 pub fn decode_receiver_report(payload: Vec<u8>) -> Option<ReceiverReport> {
     ReceiverReport::decode(&payload)
 }
+
+#[uniffi::export]
+pub fn encode_tunnel(message: TunnelMessage) -> Vec<u8> {
+    message.encode()
+}
+
+#[uniffi::export]
+pub fn decode_tunnel(payload: Vec<u8>) -> Option<TunnelMessage> {
+    TunnelMessage::decode(&payload)
+}

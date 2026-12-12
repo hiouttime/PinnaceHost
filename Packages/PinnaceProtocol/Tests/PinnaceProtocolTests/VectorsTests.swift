@@ -165,6 +165,12 @@ private struct Vectors: Codable, Equatable {
       .sendTerminalInput(provider: "codex", id: "thr_1", item: "item_4", text: "y\n"),
       .leave,
       .setPasteboard(text: "从手机复制"),
+      .bridgeDevice(
+        PairingAdvert(
+          name: "6A1C2E0B-5D7F-4E8A-9B3C-2F1D0E4A7C9B", port: 49152,
+          txt: ["identifier=6A1C2E0B-5D7F-4E8A-9B3C-2F1D0E4A7C9B", "authTag=k3Vq9xZa", "ver=26"]
+        )
+      ),
     ]
     let responses: [ControlResponse] = [
       .sessionReady(display: DisplaySize(width: 1180, height: 2556), videoCodec: .hevc, audioCodec: .aacEld),

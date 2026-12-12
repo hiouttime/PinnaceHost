@@ -200,6 +200,11 @@ pub enum ControlRequest {
     Leave {},
     /// Puts `text` on the Mac's pasteboard, as copying it there would; only the operating session's is heard.
     SetPasteboard { text: String },
+    /// Asks the host to relay its developer tools to this client's own device over this connection, in tunnel frames,
+    /// and gives the device's pairing advert as the device announces it now. Sent again on the same connection whenever
+    /// the device renames its advert, about every half minute. Of one client's connections that asked, the one that
+    /// asked last carries them.
+    BridgeDevice(PairingAdvert),
 }
 
 /// Host → client control messages, the CBOR on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.2). Pictures of
@@ -607,6 +612,17 @@ pub struct SessionOptions {
 pub struct DisplaySize {
     pub width: Integer,
     pub height: Integer,
+}
+
+/// A device's `_remotepairing._tcp` advert as it announces it on its own network (`bridgeDevice`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct PairingAdvert {
+    /// The service's instance name.
+    pub name: String,
+    pub port: u16,
+    /// The TXT strings, each `key=value`.
+    pub txt: Vec<String>,
 }
 
 /// The video as the host encodes it now.
@@ -1410,6 +1426,11 @@ mod tests {
             },
             ControlRequest::Leave {},
             ControlRequest::SetPasteboard { text: "从手机复制".into() },
+            ControlRequest::BridgeDevice(PairingAdvert {
+                name: "6A1C2E0B-5D7F-4E8A-9B3C-2F1D0E4A7C9B".into(),
+                port: 49152,
+                txt: vec!["identifier=6A1C2E0B-5D7F-4E8A-9B3C-2F1D0E4A7C9B".into(), "authTag=k3Vq9xZa".into(), "ver=26".into()],
+            }),
         ]
     }
 

@@ -61,6 +61,9 @@ final class RelayServer {
   private var unadmitted: [(id: UUID, source: String)] = []
   /// The key of each phone let in, by its connection's id.
   private(set) var admittedKeys: [UUID: String] = [:]
+  /// Each phone's connections that sent `bridgeDevice`, in the order they asked. The last carries its bridge, as two
+  /// would publish the same advert, and the conversations list's connection and a session's are open at once.
+  private var bridgeAskers: [String: [UUID]] = [:]
 
   init(
     trust: DeviceTrust,
@@ -241,12 +244,27 @@ final class RelayServer {
           self.admittedKeys[id] = key
         }
       },
+      onBridgeWanted: { [weak self] in
+        Task { @MainActor [weak self] in
+          // A connection asks once, with its first `bridgeDevice`.
+          guard let self, let session = self.sessions[id] else { return }
+          let askers = self.bridgeAskers[key, default: []]
+          askers.last.map { self.sessions[$0]?.dropBridge() }
+          self.bridgeAskers[key] = askers + [id]
+          session.carryBridge()
+        }
+      },
       onFinished: { [weak self] started, deliberate in
         Task { @MainActor [weak self] in
           guard let self else { return }
           self.unadmitted.removeAll { $0.id == id }
           self.admittedKeys.removeValue(forKey: id)
           self.sessions.removeValue(forKey: id)
+          let askers = self.bridgeAskers[key, default: []]
+          let left = askers.filter { $0 != id }
+          self.bridgeAskers[key] = left.isEmpty ? nil : left
+          // The carrier's end hands the bridge back to the connection that asked before it.
+          if askers.last == id { left.last.map { self.sessions[$0]?.carryBridge() } }
           if started { await self.onEndSession(id, deliberate) }
         }
       }

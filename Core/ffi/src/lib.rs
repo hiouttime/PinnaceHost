@@ -112,6 +112,7 @@ pub enum Channel {
     Pong,
     Report,
     VideoPart,
+    Tunnel,
     Bottle,
 }
 

@@ -1,7 +1,7 @@
 //! The binary payloads: input events (section 8), attachments (section 8), video packets (section 7) and receiver
 //! reports (section 5.3). Each has one encoding, and decoding refuses anything else.
 
-use pinnace_core::wire::REPORT_LEN;
+use pinnace_core::wire::{MAX_TUNNEL_DATA, REPORT_LEN};
 
 /// Where a scroll falls in a trackpad-style gesture. Apps scroll smoothly and rubber-band only with phased events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -267,6 +267,42 @@ impl ReceiverReport {
     }
 }
 
+/// One step of a relayed TCP connection on the tunnel channel (section 8): `[stream: u32][op: u8][body]`. The host
+/// numbers the streams and opens them; either end sends data and closes.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum TunnelMessage {
+    /// Host to client: dial `port` of the client's own device for `stream`. Body `[port: u16]`.
+    Open { stream: u32, port: u16 },
+    /// Bytes of `stream`, 1 to `MAX_TUNNEL_DATA` of them.
+    Data { stream: u32, bytes: Vec<u8> },
+    /// `stream` ended at the sender, both ways. Empty body.
+    Close { stream: u32 },
+}
+
+impl TunnelMessage {
+    pub fn encode(&self) -> Vec<u8> {
+        let (stream, op, body): (u32, u8, &[u8]) = match self {
+            TunnelMessage::Open { stream, port } => (*stream, 1, &port.to_be_bytes()),
+            TunnelMessage::Data { stream, bytes } => (*stream, 2, bytes),
+            TunnelMessage::Close { stream } => (*stream, 3, &[]),
+        };
+        [&stream.to_be_bytes()[..], &[op], body].concat()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let [a, b, c, d, op, body @ ..] = bytes else { return None };
+        let stream = u32::from_be_bytes([*a, *b, *c, *d]);
+        match (op, body) {
+            (1, [high, low]) => Some(TunnelMessage::Open { stream, port: u16::from_be_bytes([*high, *low]) }),
+            (2, body) if (1..=MAX_TUNNEL_DATA).contains(&body.len()) => {
+                Some(TunnelMessage::Data { stream, bytes: body.to_vec() })
+            }
+            (3, []) => Some(TunnelMessage::Close { stream }),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,5 +427,29 @@ mod tests {
         );
         assert_eq!(ReceiverReport::decode(&[0; 23]), None);
         assert_eq!(ReceiverReport::decode(&[0; 25]), None);
+    }
+
+    #[test]
+    fn tunnel_layout() {
+        let open = TunnelMessage::Open { stream: 0x0102_0304, port: 49152 };
+        assert_eq!(open.encode(), vec![1, 2, 3, 4, 1, 0xC0, 0x00]);
+        let data = TunnelMessage::Data { stream: 7, bytes: b"pair".to_vec() };
+        assert_eq!(data.encode(), vec![0, 0, 0, 7, 2, b'p', b'a', b'i', b'r']);
+        let close = TunnelMessage::Close { stream: 7 };
+        assert_eq!(close.encode(), vec![0, 0, 0, 7, 3]);
+        for message in [open, data, close] {
+            assert_eq!(TunnelMessage::decode(&message.encode()), Some(message));
+        }
+    }
+
+    #[test]
+    fn tunnel_refuses_bad_payloads() {
+        assert_eq!(TunnelMessage::decode(&[0, 0, 0, 1]), None);
+        assert_eq!(TunnelMessage::decode(&[0, 0, 0, 1, 1, 0xC0]), None);
+        assert_eq!(TunnelMessage::decode(&[0, 0, 0, 1, 2]), None);
+        assert_eq!(TunnelMessage::decode(&[0, 0, 0, 1, 3, 0]), None);
+        assert_eq!(TunnelMessage::decode(&[0, 0, 0, 1, 4]), None);
+        let oversize = [&[0, 0, 0, 1, 2][..], &vec![0; MAX_TUNNEL_DATA + 1]].concat();
+        assert_eq!(TunnelMessage::decode(&oversize), None);
     }
 }
