@@ -238,7 +238,7 @@ nonisolated final class DeviceBridge: @unchecked Sendable {
   /// Reads the next chunk only once the last one went, so an install waits for the phone's link rather than filling
   /// memory.
   private func read(_ stream: UInt32, from connection: NWConnection) {
-    connection.receive(minimumIncompleteLength: 1, maximumLength: TunnelMessage.maxData) { [weak self] data, _, complete, error in
+    connection.receive(minimumIncompleteLength: 1, maximumLength: Int(maxTunnelData())) { [weak self] data, _, complete, error in
       guard let self, streams[stream] != nil else { return }
       let more = !complete && error == nil
       guard let data, !data.isEmpty else { return more ? read(stream, from: connection) : end(stream) }

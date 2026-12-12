@@ -38,7 +38,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// the bottom is left out too, see `VirtualDisplay.dockStrip`.
   private let menuBarHeight: Int
   private let queue: DispatchQueue
-  private let send: (RelayChannel, Data) -> Void
+  private let send: (Channel, Data) -> Void
   private let onQuality: (StreamQuality) -> Void
   /// The encoder couldn't be made, so the stream stopped; the session reports it to the phone.
   private let onFailure: (Failure) -> Void
@@ -164,7 +164,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     highDynamicRange: Bool,
     audio: Bool,
     queue: DispatchQueue,
-    send: @escaping (RelayChannel, Data) -> Void,
+    send: @escaping (Channel, Data) -> Void,
     onQuality: @escaping (StreamQuality) -> Void,
     onFailure: @escaping (Failure) -> Void,
     backlog: @escaping () -> Int

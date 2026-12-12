@@ -42,7 +42,7 @@ format updates, in the same pull request:
 - the spec;
 - the Swift implementation in `Packages/PinnaceProtocol`;
 - the test vectors, regenerated with
-  `PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheSwiftEncodersWrite`;
+  `PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheEncodersWrite`;
 - the Rust core in `Core/`, so `cargo test` passes against the new vectors.
 
 ### Text and languages

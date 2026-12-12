@@ -113,11 +113,11 @@ final class FrontAppFeed {
       case .fetchMenuBar:
         guard let app = target ?? TargetApp.frontmost else { return nil }
         return .menuBar(try await menuBar(of: app))
-      case .fetchMenu(let processIdentifier, let index):
+      case .fetchMenu(source: .bar(let processIdentifier, let index)):
         let items = try await menuReader.items(ofMenu: index, in: processIdentifier)
-        return .menu(pid: processIdentifier, index: index, items: items)
-      case .pressMenuItem(let processIdentifier, let path):
-        try await menuReader.press(path, in: processIdentifier)
+        return .menu(source: .bar(pid: processIdentifier, index: index), items: items)
+      case .pressMenuItem(source: .bar(let processIdentifier, let index), let item):
+        try await menuReader.press([index] + item, in: processIdentifier)
         scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
         return nil
       default:

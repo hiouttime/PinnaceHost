@@ -46,13 +46,13 @@ fn messages_decode_and_encode_to_their_bytes() {
                 seen.0 += 1;
                 let request = decode_request(cbor.clone())
                     .unwrap_or_else(|| panic!("vectors: request {} does not decode", text(entry, "cbor")));
-                encode_request(request)
+                request.encode()
             }
             "response" => {
                 seen.1 += 1;
                 let response = decode_response(cbor.clone())
                     .unwrap_or_else(|| panic!("vectors: response {} does not decode", text(entry, "cbor")));
-                encode_response(response)
+                response.encode()
             }
             other => panic!("vectors: unknown direction `{other}`"),
         };
@@ -67,7 +67,7 @@ fn inputs_round_trip() {
     for entry in entries(&vectors, "inputs") {
         let payload = hex_field(entry, "payload");
         let event = decode_input(payload.clone()).unwrap_or_else(|| panic!("vectors: input {payload:02x?}"));
-        assert_eq!(encode_input(event), payload, "vectors: input {event:?} re-encodes differently");
+        assert_eq!(event.encode(), payload, "vectors: input {event:?} re-encodes differently");
     }
 }
 
@@ -77,7 +77,7 @@ fn blobs_round_trip() {
     for entry in entries(&vectors, "blobs") {
         let payload = hex_field(entry, "payload");
         let blob = decode_blob(payload.clone()).unwrap_or_else(|| panic!("vectors: blob {}", text(entry, "payload")));
-        assert_eq!(encode_blob(blob), payload, "vectors: blob re-encodes differently");
+        assert_eq!(blob.encode(), payload, "vectors: blob re-encodes differently");
     }
 }
 
@@ -88,7 +88,7 @@ fn video_packets_round_trip() {
         let payload = hex_field(entry, "payload");
         let bytes = &payload[..VIDEO_HEADER_LEN];
         let header = decode_video_header(bytes.to_vec()).expect("vectors: video header decodes");
-        assert_eq!(encode_video_header(header), bytes, "vectors: video header re-encodes differently");
+        assert_eq!(header.encode(), bytes, "vectors: video header re-encodes differently");
     }
 }
 

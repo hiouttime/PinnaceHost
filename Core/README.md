@@ -45,13 +45,15 @@ The apps call this crate through UniFFI via the proc-macro interface in `ffi/` (
 workspace), keeping `pinnace-core` free of FFI boilerplate. It exposes `Identity`, the host's `Listener` (including
 `next_update`), a client's `PathGroup` (including `connect` and `update`), `IceAgent`, `Tailnet` and `TailnetLogin`,
 and `Connection`, with frames crossing as a `Frame` record of channel and payload bytes. Its `codec` module turns those
-bytes into typed messages and back: `encode_request`, `decode_response` and their counterparts for control messages,
-input events, blobs, video packet headers (each app inspects NAL units in place, `../Protocol/v1.md` section 7),
-receiver reports, and pairing codes / passkey commitments. Messages follow the spec's deterministic CBOR profile in
-`codec/cbor.rs`; `ffi/uniffi.toml` maps domain scalars to idiomatic Swift types (`Int`, `CGRect`). Transport errors map
-to a flat `PinnaceError`; decoders reject anything outside the spec, and encoding is infallible. Async futures run on
-an internal tokio runtime entered around each poll so any foreign executor (such as Swift Concurrency) can await them
-directly. `ffi/tests/bindings.rs` exercises the bindings from plain OS threads without an ambient tokio runtime.
+bytes into typed messages and back: each message or payload writes itself with its `encode` method, and
+`decode_request`, `decode_response` and their counterparts read control messages, input events, blobs, video packet
+headers (each app inspects NAL units in place, `../Protocol/v1.md` section 7), receiver reports and tunnel steps. It
+also says which phases a request may be sent in (`phases`), and computes pairing codes / passkey commitments. Messages
+follow the spec's deterministic CBOR profile in `codec/cbor.rs`; `ffi/uniffi.toml` maps domain scalars to idiomatic
+Swift types (`Int`, `CGRect`). Transport errors map to a flat `PinnaceError`; decoders reject anything outside the
+spec, and encoding is infallible. Async futures run on an internal tokio runtime entered around each poll so any
+foreign executor (such as Swift Concurrency) can await them directly. `ffi/tests/bindings.rs` exercises the bindings
+from plain OS threads without an ambient tokio runtime.
 
 For the Apple apps, `ffi/build-apple.sh` builds a universal macOS (`arm64` + `x86_64`), iOS (`arm64`) and iOS Simulator
 (`arm64`) static library into `../Packages/PinnaceCore/pinnace_ffiFFI.xcframework` alongside the generated Swift

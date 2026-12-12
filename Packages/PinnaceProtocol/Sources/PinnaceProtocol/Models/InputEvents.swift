@@ -14,18 +14,6 @@ public struct PointerButtons: OptionSet, Sendable, Hashable {
   public static let middle = PointerButtons(rawValue: 1 << 2)
 }
 
-extension InputEvent {
-  /// The payload an input frame carries, `[kind: u8][fields]` (`Host/Protocol/v1.md`, section 8). Places are fractions
-  /// of the session's display, 0 at its top-left to 1 at its bottom-right, sent as 32-bit floats.
-  public func encode() -> Data { encodeInput(event: self) }
-
-  /// Reads an input frame, failing on an unknown kind, a field out of range, or a byte too many or too few.
-  public init(_ payload: Data) throws(WireError) {
-    guard let event = decodeInput(payload: payload) else { throw .malformed(.input) }
-    self = event
-  }
-}
-
 /// X11 keysyms, which `InputEvent.key` carries: a few named keys, and Unicode characters as themselves below U+0100
 /// and as `0x0100_0000 | scalar` above.
 public enum Keysym {

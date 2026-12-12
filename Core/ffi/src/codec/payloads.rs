@@ -58,6 +58,7 @@ pub enum InputEvent {
     Key { keysym: u32, down: bool },
 }
 
+#[uniffi::export]
 impl InputEvent {
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(18);
@@ -86,7 +87,9 @@ impl InputEvent {
         }
         bytes
     }
+}
 
+impl InputEvent {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let (&kind, body) = bytes.split_first()?;
         let float = |offset: usize| f64::from(f32::from_be_bytes(body[offset..offset + 4].try_into().unwrap()));
@@ -125,11 +128,12 @@ pub enum Blob {
     Preview { jpeg: Vec<u8> },
     /// A tab of a Touch Bar tab scrubber as JPEG, keyed by its title.
     TouchBarPreview { title: String, jpeg: Vec<u8> },
-    /// An image of an agent thread's item, as the file holds it (PNG or JPEG), keyed by the path `fetchItemImage` asked
-    /// for.
+    /// An image of an agent thread's item, as the file holds it (PNG or JPEG), keyed by the path
+    /// `ThreadAction.fetchImage` asked for.
     AgentImage { path: String, data: Vec<u8> },
 }
 
+#[uniffi::export]
 impl Blob {
     /// A key longer than a u16 counts is cut at the last character that fits.
     pub fn encode(&self) -> Vec<u8> {
@@ -155,7 +159,9 @@ impl Blob {
         bytes.extend_from_slice(data);
         bytes
     }
+}
 
+impl Blob {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let [kind, high, low, rest @ ..] = bytes else { return None };
         let key_len = usize::from(u16::from_be_bytes([*high, *low]));
@@ -199,6 +205,7 @@ pub struct VideoHeader {
     pub sent_at: u64,
 }
 
+#[uniffi::export]
 impl VideoHeader {
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(VIDEO_HEADER_LEN);
@@ -207,7 +214,9 @@ impl VideoHeader {
         bytes.extend_from_slice(&self.sent_at.to_be_bytes());
         bytes
     }
+}
 
+impl VideoHeader {
     /// Fails unless `bytes` are a header exactly, its flags 0 or 1.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let bytes: &[u8; VIDEO_HEADER_LEN] = bytes.try_into().ok()?;
@@ -235,6 +244,7 @@ pub struct ReceiverReport {
     pub capacity: Option<super::Integer>,
 }
 
+#[uniffi::export]
 impl ReceiverReport {
     /// Each value is clamped to its field: a negative one is 0.
     pub fn encode(&self) -> Vec<u8> {
@@ -247,7 +257,9 @@ impl ReceiverReport {
         bytes.extend_from_slice(&self.capacity.map_or(0, wide).to_be_bytes());
         bytes
     }
+}
 
+impl ReceiverReport {
     /// Values past what an `Integer` holds are clamped to its largest.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let bytes: &[u8; REPORT_LEN] = bytes.try_into().ok()?;
@@ -279,6 +291,7 @@ pub enum TunnelMessage {
     Close { stream: u32 },
 }
 
+#[uniffi::export]
 impl TunnelMessage {
     pub fn encode(&self) -> Vec<u8> {
         let (stream, op, body): (u32, u8, &[u8]) = match self {
@@ -288,7 +301,9 @@ impl TunnelMessage {
         };
         [&stream.to_be_bytes()[..], &[op], body].concat()
     }
+}
 
+impl TunnelMessage {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let [a, b, c, d, op, body @ ..] = bytes else { return None };
         let stream = u32::from_be_bytes([*a, *b, *c, *d]);

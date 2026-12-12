@@ -4,8 +4,8 @@
 //! its `{index: {}}` shape.
 //!
 //! These types are the apps' own: UniFFI generates them for Swift and Kotlin, so each app works with them as they are
-//! here and calls `encode_request` and the rest to read and write them. Their names are chosen for what they generate:
-//! `max_fps` becomes `maxFps`, `Text(String)` becomes `text(String)`.
+//! here, writing them with their `encode` and reading them with `decode_request` and `decode_response`. Their names are
+//! chosen for what they generate: `max_fps` becomes `maxFps`, `Text(String)` becomes `text(String)`.
 
 use serde::{Deserialize, Serialize};
 
@@ -36,7 +36,7 @@ pub struct CgRect(pub WireRect);
 
 uniffi::custom_type!(CgRect, WireRect, { lower: |rect| rect.0, try_lift: |rect| Ok(CgRect(rect)) });
 
-/// Client → host control messages, the CBOR on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.1). Input
+/// Client → host control messages, the CBOR on `Channel.control` (`Host/Protocol/v1.md`, section 5.1). Input
 /// events and attachments aren't here: see `InputEvent` and `Blob`. Closing the relay connection ends the session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Enum)]
 #[serde(deny_unknown_fields)]
@@ -97,10 +97,12 @@ pub enum ControlRequest {
     /// Asks for the frontmost app's menu bar; the host answers with `menuBar` and pushes it again whenever another app
     /// comes forward.
     FetchMenuBar {},
-    /// Asks for the items of top-level menu `index`, answered with `menu`.
-    FetchMenu { pid: i32, index: Integer },
-    /// Chooses the item at `path` (see `MenuItem`) as if clicked.
-    PressMenuItem { pid: i32, path: Vec<Integer> },
+    /// Asks for the items of the menu `source` names, answered with `menu`, or `menuFailed`.
+    FetchMenu { source: MenuSource },
+    /// Chooses the item at index path `item` of the menu `source` names (see `MenuItem`) as if clicked. Answered only
+    /// when it fails, with `menuFailed`; a window a Dock menu's item brings forward comes to the session's display as
+    /// with `awaitingWindow`.
+    PressMenuItem { source: MenuSource, item: Vec<Integer> },
     /// Asks for the frontmost app's Touch Bar, answered with `touchBar`; the host pushes it again whenever another app
     /// comes forward.
     FetchTouchBar {},
@@ -123,20 +125,14 @@ pub enum ControlRequest {
         id: Option<u32>,
     },
     /// Types the Mac's login password into the lock screen or into the Mac's authentication prompt (the one that offers
-    /// the password in place of Touch ID), once the host has checked it. Answered with `screenUnlocked` for the screen,
-    /// with the prompt going away (`authPrompt` without text) for the prompt, or with `unlockFailed`.
+    /// the password in place of Touch ID), once the host has checked it. Answered with `screenLock` without a user for
+    /// the screen, with the prompt going away (`authPrompt` without text) for the prompt, or with `unlockFailed`.
     Unlock { password: String, target: UnlockTarget },
     /// Changes `SessionOptions.audio` while the session runs, as the client mutes the host or stops showing the
     /// session.
     SetAudio { on: bool },
     /// The client isn't sending what `captureWanted` asks for.
     CaptureFailed { reason: CaptureFailure },
-    /// Asks for the menu of the Dock tile of the app at `path`, a `LauncherApp`'s, as a right-click opens it. Answered
-    /// with `dockMenu`, or `menuFailed`.
-    FetchDockMenu { path: String },
-    /// Chooses the item at index path `item` of that menu (see `MenuItem`) as if clicked. Answered only when it fails,
-    /// with `menuFailed`; a window it brings forward comes to the session's display as with `awaitingWindow`.
-    PressDockMenuItem { path: String, item: Vec<Integer> },
     /// Sets the continuous value of the Touch Bar slider at `path`.
     SetTouchBarValue { pid: i32, path: Vec<Integer>, value: f64 },
     /// Lists the threads of `provider`, or of every provider when it is nil, answered with `threads`.
@@ -144,57 +140,17 @@ pub enum ControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider: Option<String>,
     },
-    /// Starts pushing thread `id` as `threadUpdate`s; the first has `reset` and every item of the thread.
-    WatchThread { provider: String, id: String },
-    /// Stops pushing thread `id`.
-    UnwatchThread { provider: String, id: String },
     /// Creates a thread in `cwd` with no message, answered with `threadStarted`. The client sends its first prompt with
-    /// `sendPrompt` once the thread exists, so a draft that is never sent leaves no thread behind.
+    /// `thread` once the thread exists, so a draft that is never sent leaves no thread behind.
     StartThread {
         provider: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
     },
-    /// Sends one prompt to thread `id`, with the settings the client chose. They stay for the thread from this turn on.
-    /// While a turn runs, the text is steered into it and the settings wait for the next turn.
-    SendPrompt {
-        provider: String,
-        id: String,
-        text: String,
-        #[serde(with = "cbor::byte_lists")]
-        images: Vec<Vec<u8>>,
-        settings: AgentSettings,
-    },
-    /// Answers the request `request` of thread `id` with `decision`. `text` is the reason for a denial, which goes to the
-    /// model as a steer. `answers` has one list per question, in the order the request gave them.
-    AnswerRequest {
-        provider: String,
-        id: String,
-        request: String,
-        decision: Decision,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        text: Option<String>,
-        answers: Vec<Vec<String>>,
-    },
-    /// Interrupts the turn that runs in thread `id`.
-    InterruptThread { provider: String, id: String },
-    /// Renames thread `id`.
-    RenameThread { provider: String, id: String, title: String },
+    /// Does `action` to thread `id` of `provider`. A failure is answered with `threadError`.
+    Thread { provider: String, id: String, action: ThreadAction },
     /// Lists the models of `provider`, with their reasoning efforts and service tiers, answered with `models`.
     FetchModels { provider: String },
-    /// Forks thread `id` into a new one, answered with `threadStarted`.
-    ForkThread { provider: String, id: String },
-    /// Reverts thread `id` to before the user item `before_item`, answered with `threadUpdate` and `reset`.
-    RevertThread { provider: String, id: String, before_item: String },
-    /// Compacts the context of thread `id`; its progress arrives as a compaction item.
-    CompactThread { provider: String, id: String },
-    /// Starts a code review of thread `id`, answered with `threadStarted`.
-    StartReview { provider: String, id: String, target: AgentReviewTarget },
-    /// Asks for the image at `path` of an item of thread `id`, answered with an `agentImage` blob. Only paths that appear
-    /// in the thread's items are read.
-    FetchItemImage { provider: String, id: String, path: String },
-    /// Writes `text` to the command item `item` of thread `id` that waits for input.
-    SendTerminalInput { provider: String, id: String, item: String, text: String },
     /// Ends the session on purpose, as leaving it in the app does: the host locks the Mac at once. A dropped connection
     /// leaves the Mac unlocked for a while, in case the client comes back. Heard from `admitted` on.
     Leave {},
@@ -207,7 +163,124 @@ pub enum ControlRequest {
     BridgeDevice(PairingAdvert),
 }
 
-/// Host → client control messages, the CBOR on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.2). Pictures of
+#[uniffi::export]
+impl ControlRequest {
+    /// The CBOR a control frame carries. The core frames it, deflating it when big. Every message the types can hold
+    /// has an encoding: the profile leaves out only what they don't derive.
+    pub fn encode(&self) -> Vec<u8> {
+        cbor::to_vec(self).expect("a message the profile holds")
+    }
+
+    /// The phases this request may be sent in (section 6). A request outside them is a protocol violation.
+    pub fn phases(&self) -> Vec<RelayPhase> {
+        use RelayPhase::*;
+        match self {
+            Self::RequestCode { .. } | Self::PasskeyCommit { .. } | Self::PasskeyReveal { .. } | Self::Authenticate { .. } => {
+                vec![Admission]
+            }
+            Self::RequestPairing {} => vec![Admission, Admitted],
+            Self::BeginSession { .. } => vec![Admitted],
+            // Sent before `sessionReady` too, as a client may leave while its session starts.
+            Self::Leave {} => vec![Admitted, Starting, Session],
+            Self::FetchPreview {}
+            | Self::FetchThreads { .. }
+            | Self::StartThread { .. }
+            | Self::Thread { .. }
+            | Self::FetchModels { .. }
+            | Self::BridgeDevice(_) => vec![Admitted, Session],
+            Self::TakeControl {}
+            | Self::ResizeDisplay(_)
+            | Self::RequestKeyframe {}
+            | Self::SetMaxBitrate { .. }
+            | Self::SetFitsContent { .. }
+            | Self::Text(_)
+            | Self::LeaveTextInput {}
+            | Self::FetchMenuBar {}
+            | Self::FetchMenu { .. }
+            | Self::PressMenuItem { .. }
+            | Self::FetchTouchBar {}
+            | Self::PressTouchBarItem { .. }
+            | Self::FetchLauncher { .. }
+            | Self::OpenApp { .. }
+            | Self::ShowWindow { .. }
+            | Self::CloseWindow { .. }
+            | Self::Unlock { .. }
+            | Self::SetAudio { .. }
+            | Self::CaptureFailed { .. }
+            | Self::SetTouchBarValue { .. }
+            | Self::SetPasteboard { .. } => vec![Session],
+        }
+    }
+}
+
+/// The phases of a relay connection, in order (`Host/Protocol/v1.md`, section 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum RelayPhase {
+    /// From the preambles until `hello`.
+    Admission,
+    /// After `hello`, until `beginSession`.
+    Admitted,
+    /// After `beginSession`, until `sessionReady`.
+    Starting,
+    /// After `sessionReady`.
+    Session,
+}
+
+/// What `thread` does to one thread.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum ThreadAction {
+    /// Starts pushing the thread as `threadUpdate`s; the first has `reset` and every item of the thread.
+    Watch {},
+    /// Stops pushing the thread.
+    Unwatch {},
+    /// Sends one prompt, with the settings the client chose. They stay for the thread from this turn on. While a turn
+    /// runs, the text is steered into it and the settings wait for the next turn.
+    Prompt {
+        text: String,
+        #[serde(with = "cbor::byte_lists")]
+        images: Vec<Vec<u8>>,
+        settings: AgentSettings,
+    },
+    /// Answers the thread's request `request` with `decision`. `text` is the reason for a denial, which goes to the
+    /// model as a steer. `answers` has one list per question, in the order the request gave them.
+    Answer {
+        request: String,
+        decision: Decision,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        answers: Vec<Vec<String>>,
+    },
+    /// Interrupts the turn that runs.
+    Interrupt {},
+    Rename { title: String },
+    /// Forks the thread into a new one, answered with `threadStarted`.
+    Fork {},
+    /// Reverts the thread to before the user item `before_item`, answered with `threadUpdate` and `reset`.
+    Revert { before_item: String },
+    /// Compacts the thread's context; its progress arrives as a compaction item.
+    Compact {},
+    /// Starts a code review of the thread, answered with `threadStarted`.
+    Review { target: AgentReviewTarget },
+    /// Asks for the image at `path` of one of the thread's items, answered with an `agentImage` blob. Only paths that
+    /// appear in the thread's items are read.
+    FetchImage { path: String },
+    /// Writes `text` to the command item `item` that waits for input.
+    TerminalInput { item: String, text: String },
+}
+
+/// The menu `fetchMenu` and `pressMenuItem` are about.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum MenuSource {
+    /// Top-level menu `index` of the menu bar of app `pid`, a `MenuBar`'s.
+    Bar { pid: i32, index: Integer },
+    /// The menu of the Dock tile of the app at `path`, a `DockApp`'s, as a right-click opens it. The Mac shows it for
+    /// about half a second as it is read.
+    Dock { path: String },
+}
+
+/// Host → client control messages, the CBOR on `Channel.control` (`Host/Protocol/v1.md`, section 5.2). Pictures of
 /// the Mac, such as the preview and app icons, arrive as `Blob`s instead.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Enum)]
 #[serde(deny_unknown_fields)]
@@ -259,8 +332,8 @@ pub enum ControlResponse {
     Quality(StreamQuality),
     /// The frontmost app's menu bar, sent on `fetchMenuBar` and whenever the frontmost app changes.
     MenuBar(MenuBar),
-    /// The items of one top-level menu, answering `fetchMenu`.
-    Menu { pid: i32, index: Integer, items: Vec<MenuItem> },
+    /// The items of the menu `source` names, answering `fetchMenu`.
+    Menu { source: MenuSource, items: Vec<MenuItem> },
     /// A menu request could not be served, for example without the Accessibility permission.
     MenuFailed { failure: Failure },
     /// The launcher's windows and apps, answering `fetchLauncher`.
@@ -290,23 +363,22 @@ pub enum ControlResponse {
     },
     /// The insertion point of the focused input moved, as typing or a click moves it.
     TextInputMoved { state: TextInputState },
-    /// The Mac's screen is locked, and `user`'s password unlocks it: sent right after `sessionReady` if it is, and
-    /// whenever it locks.
-    ScreenLocked { user: MacUser },
-    /// The Mac's screen unlocked, at the Mac or answering `unlock`.
-    ScreenUnlocked {},
+    /// Whether the Mac's screen is locked: by `user`, whose password unlocks it, or not at all when nil. Sent as the
+    /// session starts, after `controller`, and whenever it locks or unlocks, at the Mac or answering `unlock`.
+    ScreenLock {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<MacUser>,
+    },
     /// `unlock` didn't type its password, so the screen or the prompt is as it was.
     UnlockFailed { reason: UnlockFailure },
     /// What the host wants from the phone's camera now, nil when nothing; sent again whenever it changes. The phone
-    /// answers with `captureState`, or `captureFailed`, and sends its camera's pictures on `video` meanwhile.
+    /// sends its camera's pictures on `video` meanwhile, or answers with `captureFailed`.
     CaptureWanted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         camera: Option<CameraWant>,
     },
     /// The host couldn't decode the camera's pictures and waits for a keyframe.
     RequestCameraKeyframe {},
-    /// The menu of the Dock tile of the app at `path`, as a right-click opens it, answering `fetchDockMenu`.
-    DockMenu { path: String, items: Vec<MenuItem> },
     /// Where the active window's traffic-light button cluster sits on the phone's display, in fractions of its width
     /// and height from its top-left; nil when no window on the display can be closed now.
     CloseButton {
@@ -337,6 +409,14 @@ pub enum ControlResponse {
     },
     /// Text was copied on the Mac, sent to the operating session for the client's own pasteboard.
     Pasteboard { text: String },
+}
+
+#[uniffi::export]
+impl ControlResponse {
+    /// The CBOR a control frame carries, like `ControlRequest.encode`.
+    pub fn encode(&self) -> Vec<u8> {
+        cbor::to_vec(self).expect("a message the profile holds")
+    }
 }
 
 /// How a session takes part. Only one session operates the Mac at a time; the others watch the same display.
@@ -564,8 +644,8 @@ pub struct HostInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<String>,
     /// Whose password unlocks the Mac's screen, while it is locked, so the phone can ask for it before the display is
-    /// made, and its list can say so without connecting. Nil when unlocked. Changes from here on come as `screenLocked`
-    /// and `screenUnlocked`, once the session is ready.
+    /// made, and its list can say so without connecting. Nil when unlocked. Changes from here on come as `screenLock`,
+    /// once the session is ready.
     #[uniffi(default = None)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<MacUser>,
@@ -668,8 +748,8 @@ pub struct MenuBar {
     pub titles: Vec<String>,
 }
 
-/// One menu item. Items are addressed by their index path: the top-level menu's index, then the item's index in each
-/// menu on the way down, separators included.
+/// One menu item. Items are addressed by their index path in their menu: the item's index there, then in each submenu
+/// on the way down, separators included.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(deny_unknown_fields)]
 pub struct MenuItem {
@@ -838,7 +918,7 @@ pub struct AgentThread {
     pub status: AgentStatus,
 }
 
-/// How a thread runs: the thread's current settings in `AgentThread`, and the client's choice in `sendPrompt`.
+/// How a thread runs: the thread's current settings in `AgentThread`, and the client's choice in `ThreadAction.prompt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSettings {
@@ -926,7 +1006,7 @@ pub struct AgentItem {
     pub output: Option<String>,
     /// The files an edit changes, by name.
     pub files: Vec<String>,
-    /// Image paths, to fetch with `fetchItemImage`.
+    /// Image paths, to fetch with `ThreadAction.fetchImage`.
     pub images: Vec<String>,
     #[uniffi(default = None)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1162,20 +1242,12 @@ mod tests {
     use super::*;
 
     impl ControlRequest {
-        fn encode(&self) -> Result<Vec<u8>, cbor::Error> {
-            cbor::to_vec(self)
-        }
-
         fn decode(bytes: &[u8]) -> Result<Self, cbor::Error> {
             cbor::from_slice(bytes)
         }
     }
 
     impl ControlResponse {
-        fn encode(&self) -> Result<Vec<u8>, cbor::Error> {
-            cbor::to_vec(self)
-        }
-
         fn decode(bytes: &[u8]) -> Result<Self, cbor::Error> {
             cbor::from_slice(bytes)
         }
@@ -1187,14 +1259,6 @@ mod tests {
 
     fn path(indices: &[i64]) -> Vec<Integer> {
         indices.iter().copied().map(Integer).collect()
-    }
-
-    fn request_bytes(request: &ControlRequest) -> Vec<u8> {
-        request.encode().unwrap()
-    }
-
-    fn response_bytes(response: &ControlResponse) -> Vec<u8> {
-        response.encode().unwrap()
     }
 
     fn rect() -> WireRect {
@@ -1325,6 +1389,10 @@ mod tests {
         }
     }
 
+    fn thread(action: ThreadAction) -> ControlRequest {
+        ControlRequest::Thread { provider: "codex".into(), id: "thr_1".into(), action }
+    }
+
     fn all_requests() -> Vec<ControlRequest> {
         vec![
             ControlRequest::RequestCode { client: ClientInfo { name: "iPhone".into(), kind: DeviceKind::Iphone } },
@@ -1352,8 +1420,13 @@ mod tests {
             ControlRequest::Text("héllo".into()),
             ControlRequest::LeaveTextInput {},
             ControlRequest::FetchMenuBar {},
-            ControlRequest::FetchMenu { pid: 501, index: Integer(2) },
-            ControlRequest::PressMenuItem { pid: 501, path: path(&[2, 0, 3]) },
+            ControlRequest::FetchMenu { source: MenuSource::Bar { pid: 501, index: Integer(2) } },
+            ControlRequest::FetchMenu { source: MenuSource::Dock { path: "/Applications/Safari.app".into() } },
+            ControlRequest::PressMenuItem { source: MenuSource::Bar { pid: 501, index: Integer(2) }, item: path(&[0, 3]) },
+            ControlRequest::PressMenuItem {
+                source: MenuSource::Dock { path: "/Applications/Safari.app".into() },
+                item: path(&[7, 0]),
+            },
             ControlRequest::FetchTouchBar {},
             ControlRequest::PressTouchBarItem { pid: 501, path: path(&[0]) },
             ControlRequest::FetchLauncher { cached_icons: vec!["/Applications/Safari.app".into()] },
@@ -1369,18 +1442,14 @@ mod tests {
             ControlRequest::CaptureFailed { reason: CaptureFailure::Busy },
             ControlRequest::CaptureFailed { reason: CaptureFailure::Thermal },
             ControlRequest::CaptureFailed { reason: CaptureFailure::Off },
-            ControlRequest::FetchDockMenu { path: "/Applications/Safari.app".into() },
-            ControlRequest::PressDockMenuItem { path: "/Applications/Safari.app".into(), item: path(&[7, 0]) },
             ControlRequest::SetTouchBarValue { pid: 501, path: path(&[0, 2]), value: 0.5 },
             ControlRequest::FetchThreads { provider: None },
             ControlRequest::FetchThreads { provider: Some("codex".into()) },
-            ControlRequest::WatchThread { provider: "codex".into(), id: "thr_1".into() },
-            ControlRequest::UnwatchThread { provider: "codex".into(), id: "thr_1".into() },
             ControlRequest::StartThread { provider: "codex".into(), cwd: None },
             ControlRequest::StartThread { provider: "claude".into(), cwd: Some("/tmp".into()) },
-            ControlRequest::SendPrompt {
-                provider: "codex".into(),
-                id: "thr_1".into(),
+            thread(ThreadAction::Watch {}),
+            thread(ThreadAction::Unwatch {}),
+            thread(ThreadAction::Prompt {
                 text: "fix it".into(),
                 images: vec![vec![0x89, 0x50], Vec::new()],
                 settings: AgentSettings {
@@ -1389,41 +1458,28 @@ mod tests {
                     tier: None,
                     approval: Some(Approval::OnRequest),
                 },
-            },
-            ControlRequest::AnswerRequest {
-                provider: "codex".into(),
-                id: "thr_1".into(),
+            }),
+            thread(ThreadAction::Answer {
                 request: "req_1".into(),
                 decision: Decision::Deny,
                 text: Some("use the other file".into()),
                 answers: vec![vec!["yes".into()], Vec::new()],
-            },
-            ControlRequest::AnswerRequest {
-                provider: "codex".into(),
-                id: "thr_1".into(),
+            }),
+            thread(ThreadAction::Answer {
                 request: "req_2".into(),
                 decision: Decision::AllowAlways,
                 text: None,
                 answers: Vec::new(),
-            },
-            ControlRequest::InterruptThread { provider: "codex".into(), id: "thr_1".into() },
-            ControlRequest::RenameThread { provider: "codex".into(), id: "thr_1".into(), title: "Build".into() },
+            }),
+            thread(ThreadAction::Interrupt {}),
+            thread(ThreadAction::Rename { title: "Build".into() }),
+            thread(ThreadAction::Fork {}),
+            thread(ThreadAction::Revert { before_item: "item_4".into() }),
+            thread(ThreadAction::Compact {}),
+            thread(ThreadAction::Review { target: AgentReviewTarget { kind: ReviewKind::Branch, text: Some("main".into()) } }),
+            thread(ThreadAction::FetchImage { path: "/tmp/a.png".into() }),
+            thread(ThreadAction::TerminalInput { item: "cmd_1".into(), text: "y\n".into() }),
             ControlRequest::FetchModels { provider: "codex".into() },
-            ControlRequest::ForkThread { provider: "codex".into(), id: "thr_1".into() },
-            ControlRequest::RevertThread { provider: "codex".into(), id: "thr_1".into(), before_item: "item_4".into() },
-            ControlRequest::CompactThread { provider: "codex".into(), id: "thr_1".into() },
-            ControlRequest::StartReview {
-                provider: "codex".into(),
-                id: "thr_1".into(),
-                target: AgentReviewTarget { kind: ReviewKind::Branch, text: Some("main".into()) },
-            },
-            ControlRequest::FetchItemImage { provider: "codex".into(), id: "thr_1".into(), path: "/tmp/a.png".into() },
-            ControlRequest::SendTerminalInput {
-                provider: "codex".into(),
-                id: "thr_1".into(),
-                item: "cmd_1".into(),
-                text: "y\n".into(),
-            },
             ControlRequest::Leave {},
             ControlRequest::SetPasteboard { text: "从手机复制".into() },
             ControlRequest::BridgeDevice(PairingAdvert {
@@ -1491,8 +1547,7 @@ mod tests {
             }),
             ControlResponse::MenuBar(MenuBar { pid: 501, app_name: None, titles: vec!["Apple".into(), "Finder".into()] }),
             ControlResponse::Menu {
-                pid: 501,
-                index: Integer(1),
+                source: MenuSource::Bar { pid: 501, index: Integer(1) },
                 items: vec![MenuItem {
                     title: "View".into(),
                     is_enabled: true,
@@ -1548,8 +1603,8 @@ mod tests {
             ControlResponse::TextInputFocus { state: Some(TextInputState { frame: CgRect(rect()), caret: Some(CgRect(rect())) }) },
             ControlResponse::TextInputFocus { state: None },
             ControlResponse::TextInputMoved { state: TextInputState { frame: CgRect(rect()), caret: None } },
-            ControlResponse::ScreenLocked { user: MacUser { picture: None, ..user() } },
-            ControlResponse::ScreenUnlocked {},
+            ControlResponse::ScreenLock { user: Some(MacUser { picture: None, ..user() }) },
+            ControlResponse::ScreenLock { user: None },
             ControlResponse::UnlockFailed { reason: UnlockFailure::WrongPassword },
             ControlResponse::UnlockFailed { reason: UnlockFailure::TooManyAttempts },
             ControlResponse::UnlockFailed { reason: UnlockFailure::PromptGone },
@@ -1562,8 +1617,8 @@ mod tests {
             },
             ControlResponse::CaptureWanted { camera: None },
             ControlResponse::RequestCameraKeyframe {},
-            ControlResponse::DockMenu {
-                path: "/Applications/Safari.app".into(),
+            ControlResponse::Menu {
+                source: MenuSource::Dock { path: "/Applications/Safari.app".into() },
                 items: vec![MenuItem { title: "Quit".into(), is_enabled: true, mark: None, shortcut: None, submenu: None }],
             },
             ControlResponse::CloseButton { rect: Some(rect()) },
@@ -1617,7 +1672,7 @@ mod tests {
     #[test]
     fn every_request_round_trips_as_one_entry_map() {
         for request in all_requests() {
-            let bytes = request_bytes(&request);
+            let bytes = request.encode();
             assert_eq!(bytes[0], 0xA1, "{request:?}");
             assert_eq!(ControlRequest::decode(&bytes).unwrap(), request);
         }
@@ -1626,7 +1681,7 @@ mod tests {
     #[test]
     fn every_response_round_trips_as_one_entry_map() {
         for response in all_responses() {
-            let bytes = response_bytes(&response);
+            let bytes = response.encode();
             assert_eq!(bytes[0], 0xA1, "{response:?}");
             assert_eq!(ControlResponse::decode(&bytes).unwrap(), response);
         }
@@ -1634,18 +1689,17 @@ mod tests {
 
     #[test]
     fn fieldless_messages_are_an_index_and_an_empty_map() {
-        assert_eq!(ControlRequest::TakeControl {}.encode().unwrap(), [0xA1, 0x07, 0xA0]);
-        assert_eq!(ControlRequest::Leave {}.encode().unwrap(), [0xA1, 0x18, 0x2C, 0xA0]);
-        assert_eq!(ControlResponse::ScreenUnlocked {}.encode().unwrap(), [0xA1, 0x18, 0x1D, 0xA0]);
+        assert_eq!(ControlRequest::TakeControl {}.encode(), [0xA1, 0x07, 0xA0]);
+        assert_eq!(ControlRequest::Leave {}.encode(), [0xA1, 0x18, 0x1F, 0xA0]);
         assert_eq!(ControlRequest::decode(&[0xA1, 0x07, 0xA0]).unwrap(), ControlRequest::TakeControl {});
-        assert_eq!(ControlRequest::decode(&[0xA1, 0x18, 0x2C, 0xA0]).unwrap(), ControlRequest::Leave {});
+        assert_eq!(ControlRequest::decode(&[0xA1, 0x18, 0x1F, 0xA0]).unwrap(), ControlRequest::Leave {});
     }
 
     #[test]
     fn fields_are_keyed_by_declaration_order() {
         let resize = ControlRequest::ResizeDisplay(size(1180, 2556));
         assert_eq!(
-            resize.encode().unwrap(),
+            resize.encode(),
             [0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC]
         );
     }
@@ -1653,9 +1707,9 @@ mod tests {
     #[test]
     fn failures_are_cases_not_text() {
         let menu = ControlResponse::MenuFailed { failure: Failure::Accessibility {} };
-        assert_eq!(menu.encode().unwrap(), [0xA1, 0x10, 0xA1, 0x00, 0xA1, 0x00, 0xA0]);
+        assert_eq!(menu.encode(), [0xA1, 0x10, 0xA1, 0x00, 0xA1, 0x00, 0xA0]);
         let other = ControlResponse::MenuFailed { failure: Failure::Other { detail: "x".into() } };
-        assert_eq!(other.encode().unwrap(), [0xA1, 0x10, 0xA1, 0x00, 0xA1, 0x14, 0xA1, 0x00, 0x61, b'x']);
+        assert_eq!(other.encode(), [0xA1, 0x10, 0xA1, 0x00, 0xA1, 0x14, 0xA1, 0x00, 0x61, b'x']);
         // Text where a failure goes is a protocol error.
         assert!(ControlResponse::decode(&[0xA1, 0x10, 0xA1, 0x00, 0x61, b'x']).is_err());
     }
@@ -1663,36 +1717,62 @@ mod tests {
     #[test]
     fn controller_cases_are_indexed_you_other_nobody() {
         let you = ControlResponse::Controller { controller: Controller::You {}, shows_window: true };
-        assert_eq!(you.encode().unwrap(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x00, 0xA0, 0x01, 0xF5]);
+        assert_eq!(you.encode(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x00, 0xA0, 0x01, 0xF5]);
         let nobody = ControlResponse::Controller { controller: Controller::Nobody {}, shows_window: false };
-        assert_eq!(nobody.encode().unwrap(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x02, 0xA0, 0x01, 0xF4]);
+        assert_eq!(nobody.encode(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x02, 0xA0, 0x01, 0xF4]);
         let other = ControlResponse::Controller { controller: Controller::Other { name: "iPad".into() }, shows_window: false };
-        assert_eq!(other.encode().unwrap(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x01, 0xA1, 0x00, 0x64, 0x69, 0x50, 0x61, 0x64, 0x01, 0xF4]);
+        assert_eq!(other.encode(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x01, 0xA1, 0x00, 0x64, 0x69, 0x50, 0x61, 0x64, 0x01, 0xF4]);
     }
 
     #[test]
     fn byte_fields_are_byte_strings() {
         let commit = ControlRequest::PasskeyCommit { round: Integer(1), commitment: vec![0xFB, 0xFF] };
-        assert_eq!(commit.encode().unwrap(), [0xA1, 0x01, 0xA2, 0x00, 0x01, 0x01, 0x42, 0xFB, 0xFF]);
+        assert_eq!(commit.encode(), [0xA1, 0x01, 0xA2, 0x00, 0x01, 0x01, 0x42, 0xFB, 0xFF]);
     }
 
     #[test]
     fn byte_lists_are_lists_of_byte_strings() {
-        let prompt = ControlRequest::SendPrompt {
-            provider: "codex".into(),
-            id: "t".into(),
+        let prompt = thread(ThreadAction::Prompt {
             text: String::new(),
             images: vec![vec![0xFB, 0xFF]],
             settings: AgentSettings { model: None, effort: None, tier: None, approval: None },
-        };
-        let bytes = prompt.encode().unwrap();
+        });
+        let bytes = prompt.encode();
         assert!(bytes.windows(4).any(|window| window == [0x81, 0x42, 0xFB, 0xFF]));
+    }
+
+    #[test]
+    fn a_thread_action_and_a_menu_source_are_messages_of_their_own() {
+        let watch = ControlRequest::Thread { provider: "c".into(), id: "t".into(), action: ThreadAction::Watch {} };
+        assert_eq!(watch.encode(), [0xA1, 0x18, 0x1D, 0xA3, 0x00, 0x61, b'c', 0x01, 0x61, b't', 0x02, 0xA1, 0x00, 0xA0]);
+        let dock = ControlRequest::FetchMenu { source: MenuSource::Dock { path: "/A".into() } };
+        assert_eq!(dock.encode(), [0xA1, 0x0F, 0xA1, 0x00, 0xA1, 0x01, 0xA1, 0x00, 0x62, b'/', b'A']);
+    }
+
+    #[test]
+    fn an_unlocked_screen_is_a_lock_without_a_user() {
+        assert_eq!(ControlResponse::ScreenLock { user: None }.encode(), [0xA1, 0x18, 0x1C, 0xA0]);
+    }
+
+    #[test]
+    fn requests_are_allowed_only_in_their_phases() {
+        use RelayPhase::*;
+        let phases = |request: ControlRequest| request.phases();
+        assert_eq!(phases(ControlRequest::PasskeyCommit { round: Integer(0), commitment: Vec::new() }), [Admission]);
+        assert_eq!(phases(ControlRequest::RequestPairing {}), [Admission, Admitted]);
+        assert_eq!(phases(ControlRequest::BeginSession { options: options(), role: SessionRole::Control }), [Admitted]);
+        assert_eq!(phases(ControlRequest::Leave {}), [Admitted, Starting, Session]);
+        assert_eq!(phases(ControlRequest::FetchPreview {}), [Admitted, Session]);
+        assert_eq!(phases(thread(ThreadAction::Interrupt {})), [Admitted, Session]);
+        assert_eq!(phases(ControlRequest::ResizeDisplay(size(1, 1))), [Session]);
+        let press = ControlRequest::PressMenuItem { source: MenuSource::Dock { path: "/A".into() }, item: Vec::new() };
+        assert_eq!(phases(press), [Session]);
     }
 
     #[test]
     fn absent_fields_are_left_out_and_null_is_refused() {
         let focus = ControlResponse::TextInputFocus { state: None };
-        assert_eq!(focus.encode().unwrap(), [0xA1, 0x18, 0x1A, 0xA0]);
+        assert_eq!(focus.encode(), [0xA1, 0x18, 0x1A, 0xA0]);
         assert_eq!(ControlResponse::decode(&[0xA1, 0x18, 0x1A, 0xA0]).unwrap(), focus);
         assert!(ControlResponse::decode(&[0xA1, 0x18, 0x1A, 0xA1, 0x00, 0xF6]).is_err());
     }
@@ -1702,7 +1782,7 @@ mod tests {
         let moved = ControlResponse::TextInputMoved {
             state: TextInputState { frame: CgRect(WireRect { x: 1.0, y: 2.0, width: 3.0, height: 4.0 }), caret: None },
         };
-        assert_eq!(ControlResponse::decode(&moved.encode().unwrap()).unwrap(), moved);
+        assert_eq!(ControlResponse::decode(&moved.encode()).unwrap(), moved);
         let integral = [0xA1, 0x18, 0x1B, 0xA1, 0x00, 0xA1, 0x00, 0xA4, 0x00, 0x01, 0x01, 0x02, 0x02, 0x03, 0x03, 0x04];
         assert!(ControlResponse::decode(&integral).is_err());
         assert!(ControlResponse::decode(&[0xA1, 0x18, 0x1B, 0xA1, 0x00, 0xA1, 0x00]).is_err());
@@ -1717,7 +1797,7 @@ mod tests {
 
     #[test]
     fn unnamed_fields_are_keyed_from_zero() {
-        assert_eq!(ControlRequest::Text("a".into()).encode().unwrap(), [0xA1, 0x0C, 0xA1, 0x00, 0x61, b'a']);
+        assert_eq!(ControlRequest::Text("a".into()).encode(), [0xA1, 0x0C, 0xA1, 0x00, 0x61, b'a']);
         assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA1, 0x01, 0x61, b'a']).is_err());
         assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA2, 0x00, 0x61, b'a', 0x01, 0x61, b'b']).is_err());
         assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA0]).is_err());
