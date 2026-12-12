@@ -149,6 +149,17 @@ pub async fn dial_stream(
 
 /// Performs a one-shot HTTP/1.1 `GET` or `HEAD` request (e.g. `/key?v=115`).
 pub async fn http1_request(method: &str, url: &Url) -> Result<(u16, Vec<u8>), Error> {
+    http1_send(method, url, &[], None).await
+}
+
+/// Performs a one-shot HTTP/1.1 request with `headers` and, when given, a body of the content type paired with it:
+/// the status and the body of the reply, up to 1 MiB.
+pub(crate) async fn http1_send(
+    method: &str,
+    url: &Url,
+    headers: &[(&str, &str)],
+    body: Option<(&str, &[u8])>,
+) -> Result<(u16, Vec<u8>), Error> {
     let host = url.host_str().ok_or_else(|| Error::Protocol("URL missing host".into()))?;
     let is_https = url.scheme() == "https";
     let port = url.port_or_known_default().unwrap_or(if is_https { 443 } else { 80 });
@@ -166,8 +177,23 @@ pub async fn http1_request(method: &str, url: &Url) -> Result<(u16, Vec<u8>), Er
         Some(p) => format!("{host}:{p}"),
         None => host.to_owned(),
     };
-    let req = format!("{method} {path} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\nUser-Agent: pinnace\r\n\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\nUser-Agent: pinnace\r\n");
+    for (name, value) in headers {
+        if name.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+            return Err(Error::Protocol(format!("HTTP header {name} has a line break")));
+        }
+        req.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if let Some((content_type, bytes)) = body {
+        req.push_str(&format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n", bytes.len()));
+    } else if method == "POST" || method == "PUT" {
+        req.push_str("Content-Length: 0\r\n");
+    }
+    req.push_str("\r\n");
     stream.write_all(req.as_bytes()).await?;
+    if let Some((_, bytes)) = body {
+        stream.write_all(bytes).await?;
+    }
     stream.flush().await?;
 
     let (status, headers, mut body_buf) = read_http_headers(&mut stream).await?;

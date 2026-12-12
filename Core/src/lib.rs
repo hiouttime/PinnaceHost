@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cloudflare;
 pub mod identity;
 mod interfaces;
 pub mod mlkem768;

@@ -18,7 +18,7 @@ mod peer;
 mod probe;
 #[cfg(test)]
 mod tests;
-mod tls_http;
+pub(crate) mod tls_http;
 mod wireguard;
 
 use std::collections::HashMap;

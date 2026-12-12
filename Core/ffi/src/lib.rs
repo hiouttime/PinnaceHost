@@ -597,6 +597,16 @@ impl Drop for UpdateStream {
     }
 }
 
+/// For a host written in Rust: runs `future` on the core's runtime, where the listener's sockets and the ICE agents
+/// that answer into it live, as the apps' calls into this crate do.
+pub fn spawn<F>(future: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    RUNTIME.spawn(future)
+}
+
 /// A host's port: TCP and UDP, every address, both handed to the same admission.
 #[derive(uniffi::Object)]
 pub struct Listener {
@@ -605,6 +615,14 @@ pub struct Listener {
     listener: Mutex<Option<transport::Listener>>,
     updates: Mutex<Option<tokio::sync::mpsc::Receiver<transport::UpdateRequest>>>,
     closed: watch::Sender<bool>,
+}
+
+impl Listener {
+    /// For a host written in Rust: opens other ways into this listener, as `answer` does for the apps; its `answer`
+    /// must be called on the core's runtime (`spawn`).
+    pub fn answerer(&self) -> transport::Answerer {
+        self.answerer.clone()
+    }
 }
 
 #[uniffi::export]
