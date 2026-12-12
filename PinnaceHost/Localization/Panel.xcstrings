@@ -344,37 +344,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Devices signed in to the same iCloud account find this Mac automatically."
+            "value" : "Devices on the same iCloud account are found automatically and connect directly through hole punching."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "登录了相同 iCloud 账号的设备可自动发现"
+            "value" : "相同 iCloud 账号下的设备可被自动发现及打洞。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "登入相同 iCloud 帳號的裝置可自動找到這台 Mac"
+            "value" : "相同 iCloud 帳號下的裝置可被自動發現及打洞。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同じ iCloud アカウントにサインインしているデバイスは、この Mac を自動的に見つけます。"
+            "value" : "同じ iCloud アカウントのデバイスは自動的に見つかり、ホールパンチングで直接つながります。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Устройства с той же учётной записью iCloud находят этот Mac автоматически."
+            "value" : "Устройства с той же учётной записью iCloud находятся автоматически и подключаются напрямую через пробивку NAT."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aynı iCloud hesabına giriş yapmış cihazlar bu Mac’i otomatik olarak bulur."
+            "value" : "Aynı iCloud hesabındaki cihazlar otomatik olarak bulunur ve NAT delme ile doğrudan bağlanır."
           }
         }
       }
@@ -386,37 +386,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Last published %1$(time)@"
+            "value" : "Last updated %1$(time)@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最近发布：%1$(time)@"
+            "value" : "最后更新：%1$(time)@"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最近發布：%1$(time)@"
+            "value" : "最後更新：%1$(time)@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最終公開：%1$(time)@"
+            "value" : "最終更新：%1$(time)@"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Последняя публикация: %1$(time)@"
+            "value" : "Последнее обновление: %1$(time)@"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Son yayımlanma: %1$(time)@"
+            "value" : "Son güncelleme: %1$(time)@"
           }
         }
       }
@@ -655,134 +655,8 @@
         }
       }
     },
-    "natIPv6Available" : {
-      "comment" : "In the hole punching row: the Mac has a global IPv6 address.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Has a global IPv6 address"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有公网 IPv6 地址"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有公網 IPv6 位址"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "グローバル IPv6 アドレスあり"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Есть глобальный IPv6-адрес"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Genel IPv6 adresi var"
-          }
-        }
-      }
-    },
-    "natIPv6None" : {
-      "comment" : "In the hole punching row: the Mac has no global IPv6 address.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No global IPv6 address"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无公网 IPv6 地址"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無公網 IPv6 位址"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "グローバル IPv6 アドレスなし"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Нет глобального IPv6-адреса"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Genel IPv6 adresi yok"
-          }
-        }
-      }
-    },
-    "natNotProbed" : {
-      "comment" : "Under the hole punching row before the NAT was probed: expanding the row probes it.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Click to Check"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "点按以检测"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "按一下以偵測"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "クリックして検出"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Нажмите для проверки"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Algılamak için tıklayın"
-          }
-        }
-      }
-    },
     "natProbeAgain" : {
-      "comment" : "Button in the hole punching row that probes the NAT again.",
+      "comment" : "Button in the network status row that probes the NAT again.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -824,31 +698,31 @@
       }
     },
     "natProbeFailed" : {
-      "comment" : "Under the hole punching row when the probe itself failed.",
+      "comment" : "Under the network status row when the probe failed or couldn't tell what the network is like.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't Probe"
+            "value" : "Check Failed"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "检测失败"
+            "value" : "检查失败"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "偵測失敗"
+            "value" : "檢查失敗"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "検出できませんでした"
+            "value" : "確認できませんでした"
           }
         },
         "ru" : {
@@ -860,13 +734,13 @@
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Algılanamadı"
+            "value" : "Denetlenemedi"
           }
         }
       }
     },
     "natProbing" : {
-      "comment" : "Under the hole punching row while the NAT is probed.",
+      "comment" : "Under the network status row while the NAT is probed.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -907,86 +781,44 @@
         }
       }
     },
-    "natPublicIP" : {
-      "comment" : "Label before the public IP the STUN servers saw, in the hole punching row.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Public IP"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "公网 IP"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "公網 IP"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "グローバル IP"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Публичный IP"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Genel IP"
-          }
-        }
-      }
-    },
     "natTitle" : {
-      "comment" : "Row in the panel's connections tab: what punching through NAT runs into from this Mac's network.",
+      "comment" : "Row in the panel's connections tab: how readily devices on other networks reach this Mac directly.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hole Punching"
+            "value" : "Network Status"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打洞"
+            "value" : "网络状态"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打洞"
+            "value" : "網路狀態"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ホールパンチング"
+            "value" : "ネットワークの状態"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Пробивка NAT"
+            "value" : "Состояние сети"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "NAT Delme"
+            "value" : "Ağ Durumu"
           }
         }
       }
@@ -1687,48 +1519,6 @@
         }
       }
     },
-    "softwareUpdate" : {
-      "comment" : "Row title in the panel for checking and installing updates.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Software Update"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "软件更新"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "軟體更新"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ソフトウェアアップデート"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Обновление ПО"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yazılım Güncelleme"
-          }
-        }
-      }
-    },
     "statusError" : {
       "comment" : "Short status in the panel's header, or under a connection channel, when something is wrong.",
       "extractionState" : "manual",
@@ -2019,6 +1809,510 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sanal Kamera"
+          }
+        }
+      }
+    },
+    "tailscaleHint" : {
+      "comment" : "Explanation in the Tailscale connection channel.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices on the same Tailscale network are found automatically."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じ Tailscale ネットワークのデバイスは自動的に見つかります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Устройства в одной сети Tailscale находятся автоматически."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aynı Tailscale ağındaki cihazlar otomatik olarak bulunur."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一个 Tailscale 网络下的设备可自动发现。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一個 Tailscale 網路下的裝置可自動發現。"
+          }
+        }
+      }
+    },
+    "cloudflareHint" : {
+      "comment" : "Explanation in the Cloudflare connection channel.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices on the same Cloudflare account are found automatically."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じ Cloudflare アカウントのデバイスは自動的に見つかります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Устройства с той же учётной записью Cloudflare находятся автоматически."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aynı Cloudflare hesabındaki cihazlar otomatik olarak bulunur."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相同 Cloudflare 账号下的设备可被自动发现。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相同 Cloudflare 帳號下的裝置可被自動發現。"
+          }
+        }
+      }
+    },
+    "natOpen" : {
+      "comment" : "Under the network status row: the Mac has a public address, so devices on other networks connect directly.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Excellent"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非常に良好"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отлично"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mükemmel"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非常好"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非常好"
+          }
+        }
+      }
+    },
+    "natCone" : {
+      "comment" : "Under the network status row: hole punching usually gets through.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usually Connects Directly"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通常は直接接続できます"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обычно подключается напрямую"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Genellikle doğrudan bağlanır"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通常可以直接连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通常可以直接連線"
+          }
+        }
+      }
+    },
+    "natSymmetric" : {
+      "comment" : "Under the network status row: hole punching often fails, so a relay such as Tailscale or Cloudflare may be needed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "May Need a Relay"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中継サービスが必要な場合があります"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Может понадобиться ретранслятор"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktarma hizmeti gerekebilir"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可能需要中转服务"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可能需要中繼服務"
+          }
+        }
+      }
+    },
+    "natBlocked" : {
+      "comment" : "Under the network status row: nothing on the internet answered the probe.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Internet Access"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネットに接続できません"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет доступа к интернету"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İnternet erişimi yok"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法访问互联网"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法存取網際網路"
+          }
+        }
+      }
+    },
+    "natOpenDetail" : {
+      "comment" : "Under the network status row: the device has a public address, so others most likely connect directly.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device has a public address of its own, so other devices can most likely connect to it directly."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスには専用のグローバルアドレスがあるため、ほかのデバイスからはおそらく直接接続できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У этого устройства есть собственный публичный адрес, поэтому другие устройства, скорее всего, смогут подключиться к нему напрямую."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu aygıtın kendine ait genel bir adresi var; diğer aygıtlar büyük olasılıkla ona doğrudan bağlanabilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台设备拥有自己的公网地址，其他设备大概率能直接建立连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這部裝置擁有自己的公開位址，其他裝置很可能可以直接建立連線。"
+          }
+        }
+      }
+    },
+    "natConeDetail" : {
+      "comment" : "Under the network status row: a cone NAT, so most networks connect directly and a few need a relay.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device's network is permissive: devices on most networks can connect directly, and only a few networks need a relay."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスのネットワーク環境は制限が緩いため、ほとんどのネットワークのデバイスから直接接続でき、中継が必要なのは一部のネットワークだけです。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сеть этого устройства нестрогая: устройства из большинства сетей могут подключиться напрямую, и лишь в немногих сетях нужен ретранслятор."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu aygıtın ağı esnek: çoğu ağdaki aygıtlar doğrudan bağlanabilir, yalnızca birkaç ağ aktarma hizmeti gerektirir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台设备的网络环境宽松，大部分网络下的设备都能直接连接，少数网络需要中转。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這部裝置的網路環境寬鬆，大部分網路上的裝置都能直接連線，少數網路需要中繼。"
+          }
+        }
+      }
+    },
+    "natSymmetricDetail" : {
+      "comment" : "Under the network status row: a symmetric NAT, so a direct peer-to-peer connection most likely fails.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device's network is strict, so a direct peer-to-peer connection most likely won't work and a relay is needed."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスのネットワーク環境は制限が厳しいため、直接のピアツーピア接続はおそらくできず、中継サービスが必要です。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сеть этого устройства строгая, поэтому прямое P2P-подключение, скорее всего, не установится — понадобится ретранслятор."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu aygıtın ağı katı; doğrudan eşler arası bağlantı büyük olasılıkla kurulamaz, bir aktarma hizmeti gerekir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台设备的网络环境严格，大概率无法直接建立点对点连接，需要借助中转服务。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這部裝置的網路環境嚴格，很可能無法直接建立點對點連線，需要借助中繼服務。"
+          }
+        }
+      }
+    },
+    "natBlockedDetail" : {
+      "comment" : "Under the network status row: nothing answered the probe, so there is no internet or UDP is blocked.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device can't reach the internet, or the network blocks UDP."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスはインターネットに接続できないか、ネットワークでUDPがブロックされています。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это устройство не может подключиться к интернету, или сеть блокирует UDP."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu aygıt internete bağlanamıyor ya da ağ UDP'yi engelliyor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台设备无法连接互联网，或网络中屏蔽了 UDP。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這部裝置無法連上網際網路，或網路中封鎖了 UDP。"
+          }
+        }
+      }
+    },
+    "natProbeFailedDetail" : {
+      "comment" : "Under the network status row: the probe failed or couldn't classify the network.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check your network connection."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネットワーク環境を確認してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверьте сетевое подключение."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ağ bağlantınızı denetleyin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查网络环境。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請檢查網路環境。"
+          }
+        }
+      }
+    },
+    "natImprove" : {
+      "comment" : "Link in the network status row, shown when the network is limited or blocked, to a page on making direct connections work.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "How to Improve"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "改善するには"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Как улучшить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nasıl İyileştirilir"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如何改善"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如何改善"
           }
         }
       }
