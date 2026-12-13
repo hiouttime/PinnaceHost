@@ -3,32 +3,47 @@
 //! removing those paired) and Settings (opening at sign-in, the virtual display, the sign-in password, the log).
 //!
 //! A left click on the icon opens the panel by the tray; it closes when it loses focus, as a popover does. The icon's
-//! menu opens it, adds a device and quits.
+//! menu opens it, adds a device and quits. The panel is a flyout as the system's own (Quick Settings): no title bar,
+//! the acrylic Windows 11 gives transient surfaces, rounded corners, by the icon, sliding in from the taskbar.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Color32, ColorImage, CornerRadius, Layout, Margin, RichText, Sense, TextureHandle, TextureOptions, Vec2,
-    ViewportCommand,
+    ViewportCommand, emath::TSTransform,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
 };
+use windows::core::BOOL;
 
 use crate::i18n::{T, t, tf};
 use crate::server::Host;
 use crate::trust::{self, CodeSchedule, Trust};
 
+mod setup;
+
 /// The panel's width, as the Mac's popover, and its height.
 const SIZE: [f32; 2] = [340.0, 540.0];
 /// A click on the icon just after the panel closed for losing focus to that click leaves it closed.
 const REOPEN_GUARD: Duration = Duration::from_millis(400);
+/// How long the panel's content takes to slide in, and how far it comes, as the system's flyouts.
+const OPEN_ANIMATION: Duration = Duration::from_millis(200);
+const SLIDE: f32 = 16.0;
+/// The room between the panel and the taskbar or the screen's edge, in points: Quick Settings'.
+const GAP: i32 = 12;
 
 /// What the panel shows and acts on.
 pub struct Panel {
@@ -54,6 +69,9 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Pinnace Host")
             .with_inner_size(SIZE)
+            // A flyout: the system's acrylic shows through where the panel draws nothing.
+            .with_decorations(false)
+            .with_transparent(true)
             .with_resizable(false)
             .with_maximize_button(false)
             .with_minimize_button(false)
@@ -81,6 +99,7 @@ enum Action {
     Toggle,
     Show,
     Pair,
+    Setup,
     Quit,
 }
 
@@ -95,15 +114,25 @@ struct Autostart {
 struct App {
     panel: Panel,
     tab: Tab,
-    _tray: TrayIcon,
+    tray: TrayIcon,
     actions: Arc<Mutex<Vec<Action>>>,
     window: Option<isize>,
+    /// The system's acrylic is behind the panel, so it draws no background of its own.
+    acrylic: bool,
+    /// Whether the window's frame was last made dark, as the theme.
+    dark: Option<bool>,
     visible: bool,
+    /// When the panel last opened, for its content sliding in, and which way it comes from: the taskbar's side.
+    opened_at: Instant,
+    slide_from: Vec2,
     /// When the panel last closed for losing focus.
     blurred_at: Option<Instant>,
     /// The panel had focus since it last opened, so losing it closes it.
     focused: bool,
     quitting: bool,
+    /// The first frame went: eframe shows the window after it whatever it was built as, so a panel meant to stay
+    /// closed is hidden again then.
+    started: bool,
     icon: TextureHandle,
     addresses: Vec<String>,
     addresses_at: Instant,
@@ -114,6 +143,10 @@ struct App {
     autostart: Arc<Mutex<Autostart>>,
     /// Whether the system service is installed, as last looked at, and turning it on under way or failed.
     service: Arc<Mutex<ServiceSetup>>,
+    /// The welcome guide's window, while it shows.
+    setup: Option<setup::Setup>,
+    /// The virtual display driver being installed, from the guide or Settings.
+    display_install: Arc<Mutex<setup::DisplayInstall>>,
 }
 
 #[derive(Default)]
@@ -128,9 +161,10 @@ impl App {
         let actions: Arc<Mutex<Vec<Action>>> = Arc::default();
         let open = MenuItem::new(t(T::OpenPanel), true, None);
         let pair = MenuItem::new(t(T::AddNewDevice), true, None);
+        let guide = MenuItem::new(t(T::SetupGuide), true, None);
         let quit = MenuItem::new(t(T::Quit), true, None);
         let menu = Menu::new();
-        menu.append_items(&[&open, &pair, &PredefinedMenuItem::separator(), &quit])?;
+        menu.append_items(&[&open, &pair, &guide, &PredefinedMenuItem::separator(), &quit])?;
         let tray = TrayIconBuilder::new()
             .with_icon(tray_icon::Icon::from_rgba(app_icon(32), 32, 32)?)
             .with_tooltip(format!("Pinnace Host · {}", panel.computer_name))
@@ -138,7 +172,7 @@ impl App {
             .with_menu_on_left_click(false)
             .build()?;
 
-        let ids = (open.id().clone(), pair.id().clone(), quit.id().clone());
+        let ids = (open.id().clone(), pair.id().clone(), quit.id().clone(), guide.id().clone());
         let (to_menu, ctx) = (Arc::clone(&actions), cc.egui_ctx.clone());
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             let action = if event.id == ids.0 {
@@ -147,6 +181,8 @@ impl App {
                 Action::Pair
             } else if event.id == ids.2 {
                 Action::Quit
+            } else if event.id == ids.3 {
+                Action::Setup
             } else {
                 return;
             };
@@ -165,6 +201,7 @@ impl App {
             RawWindowHandle::Win32(window) => Some(window.hwnd.get()),
             _ => None,
         });
+        let acrylic = window.is_some_and(|window| make_flyout(HWND(window as *mut _)));
         let icon = cc.egui_ctx.load_texture(
             "app-icon",
             ColorImage::from_rgba_unmultiplied([64, 64], &app_icon(64)),
@@ -177,14 +214,21 @@ impl App {
             look_at_autostart(Arc::clone(&autostart), cc.egui_ctx.clone());
             look_at_service(Arc::clone(&service), cc.egui_ctx.clone());
         }
+        // The guide opening at launch shows by itself: the panel waits for the icon, as at sign-in.
+        let setup = setup::Setup::opens_at_launch().then(setup::Setup::new);
         Ok(App {
-            visible: !panel.background,
+            visible: !panel.background && setup.is_none(),
+            started: false,
             // Opened to pair (`--pair`), it shows the code.
             tab: if panel.trust.is_pairing_open() { Tab::Devices } else { Tab::Connections },
             panel,
-            _tray: tray,
+            tray,
             actions,
             window,
+            acrylic,
+            dark: None,
+            opened_at: Instant::now(),
+            slide_from: Vec2::ZERO,
             blurred_at: None,
             focused: false,
             quitting: false,
@@ -195,16 +239,23 @@ impl App {
             copied: None,
             autostart,
             service,
+            setup,
+            display_install: Arc::default(),
         })
     }
 
     fn show(&mut self, ctx: &egui::Context) {
         if let Some(window) = self.window {
-            place_by_tray(HWND(window as *mut _));
+            let icon = self.tray.rect().map(|rect| {
+                let (left, top) = (rect.position.x.round() as i32, rect.position.y.round() as i32);
+                RECT { left, top, right: left + rect.size.width as i32, bottom: top + rect.size.height as i32 }
+            });
+            self.slide_from = place_by_tray(HWND(window as *mut _), icon);
         }
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
         self.visible = true;
+        self.opened_at = Instant::now();
         self.focused = false;
         self.addresses = addresses();
         self.addresses_at = Instant::now();
@@ -235,11 +286,31 @@ impl eframe::App for App {
                     self.tab = Tab::Devices;
                     self.show(ctx);
                 }
+                Action::Setup => {
+                    if self.setup.is_none() {
+                        self.setup = Some(setup::Setup::new());
+                    }
+                }
                 Action::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
+        }
+        if !self.started {
+            self.started = true;
+            if !self.visible {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
+        }
+        self.show_setup(ctx);
+        // The acrylic's tint and the frame follow the theme.
+        let dark = ctx.theme() == egui::Theme::Dark;
+        if self.dark != Some(dark) {
+            if let Some(window) = self.window {
+                set_dark_frame(HWND(window as *mut _), dark);
+            }
+            self.dark = Some(dark);
         }
         if ctx.input(|input| input.viewport().close_requested()) && !self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -263,8 +334,30 @@ impl eframe::App for App {
         }
     }
 
+    /// Clear where the acrylic is, so it shows through.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if self.acrylic { [0.0; 4] } else { visuals.panel_fill.to_normalized_gamma_f32() }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Frame::central_panel(ui.style()).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
+        // The content slides in from the taskbar and fades in, as the system's flyouts.
+        let progress = (self.opened_at.elapsed().as_secs_f32() / OPEN_ANIMATION.as_secs_f32()).min(1.0);
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        if progress < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        ui.multiply_opacity(eased);
+        let slide = TSTransform::from_translation(self.slide_from * (1.0 - eased) * SLIDE);
+        ui.with_visual_transform(slide, |ui| self.contents(ui));
+        // The code's countdown moves, and who shows the PC changes.
+        ui.ctx().request_repaint_after(Duration::from_millis(if self.panel.trust.is_pairing_open() { 100 } else { 1000 }));
+    }
+}
+
+impl App {
+    fn contents(&mut self, ui: &mut egui::Ui) {
+        let fill = if self.acrylic { Color32::TRANSPARENT } else { ui.visuals().panel_fill };
+        egui::Frame::central_panel(ui.style()).fill(fill).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             self.header(ui);
             self.tabs(ui);
@@ -288,14 +381,10 @@ impl eframe::App for App {
                 });
             });
         });
-        // The code's countdown moves, and who shows the PC changes.
-        ui.ctx().request_repaint_after(Duration::from_millis(if self.panel.trust.is_pairing_open() { 100 } else { 1000 }));
     }
-}
 
-// MARK: Sections
+    // MARK: Sections
 
-impl App {
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.image((self.icon.id(), Vec2::splat(26.0)));
@@ -485,32 +574,7 @@ impl App {
         }
 
         caption(ui, "Tailscale");
-        card(ui, |ui| {
-            use crate::tailnet::Phase;
-            let phase = self.panel.tailnet.phase();
-            let (text, warn) = match &phase {
-                Phase::Off => (t(T::TailnetOff).to_owned(), false),
-                Phase::SigningIn => (t(T::TailnetSigningIn).to_owned(), false),
-                Phase::On(status) if status.connected => {
-                    (tf(T::TailnetOn, format!("{} · {}", status.account, status.ipv4)), false)
-                }
-                Phase::On(_) => (t(T::TailnetConnecting).to_owned(), true),
-                Phase::Failed(error) => (tf(T::TailnetFailed, error), true),
-            };
-            ui.horizontal(|ui| {
-                status_line(ui, &text, warn);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let signed_in = matches!(phase, Phase::On(_) | Phase::SigningIn);
-                    if signed_in {
-                        if ui.button(t(T::TailnetSignOut)).clicked() {
-                            self.panel.tailnet.sign_out();
-                        }
-                    } else if ui.button(t(T::TailnetSignIn)).clicked() {
-                        self.panel.tailnet.sign_in();
-                    }
-                });
-            });
-        });
+        card(ui, |ui| tailscale(ui, &self.panel.tailnet));
 
         if let Some(remote) = self.panel.remote.clone() {
             caption(ui, "Cloudflare");
@@ -529,6 +593,10 @@ impl App {
                 (t(T::DisplayIdle), false)
             };
             status_line(ui, text, warn);
+            // The driver this host carries, installed through a UAC prompt.
+            if !crate::vdisplay::adapter_installed() {
+                setup::display_driver_row(ui, &self.display_install);
+            }
         });
 
         caption(ui, t(T::Password));
@@ -633,6 +701,32 @@ fn pairing(ui: &mut egui::Ui, view: &trust::WindowView) {
         }
         let closes = view.window_end.saturating_duration_since(now).as_secs();
         ui.label(RichText::new(tf(T::ClosesIn, format!("{}:{:02}", closes / 60, closes % 60))).size(10.5).weak());
+    });
+}
+
+/// The Tailscale card: signed in or not, and the button that changes it.
+fn tailscale(ui: &mut egui::Ui, tailnet: &Arc<crate::tailnet::Access>) {
+    use crate::tailnet::Phase;
+    let phase = tailnet.phase();
+    let (text, warn) = match &phase {
+        Phase::Off => (t(T::TailnetOff).to_owned(), false),
+        Phase::SigningIn => (t(T::TailnetSigningIn).to_owned(), false),
+        Phase::On(status) if status.connected => (tf(T::TailnetOn, format!("{} · {}", status.account, status.ipv4)), false),
+        Phase::On(_) => (t(T::TailnetConnecting).to_owned(), true),
+        Phase::Failed(error) => (tf(T::TailnetFailed, error), true),
+    };
+    ui.horizontal(|ui| {
+        status_line(ui, &text, warn);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let signed_in = matches!(phase, Phase::On(_) | Phase::SigningIn);
+            if signed_in {
+                if ui.button(t(T::TailnetSignOut)).clicked() {
+                    tailnet.sign_out();
+                }
+            } else if ui.button(t(T::TailnetSignIn)).clicked() {
+                tailnet.sign_in();
+            }
+        });
     });
 }
 
@@ -765,28 +859,118 @@ fn toggle(on: &mut bool) -> impl egui::Widget + '_ {
 
 // MARK: Windows
 
-/// Puts the panel above the tray: at the bottom right of the work area of the monitor the pointer is on.
-fn place_by_tray(window: HWND) {
+/// Makes the panel a flyout as the system's own: rounded, with the acrylic Windows 11 gives transient surfaces
+/// (`DWMSBT_TRANSIENTWINDOW`, flyouts' and menus'). False where Windows has no such backdrop (before 11 22H2): the
+/// panel then draws its own background. With "transparency effects" off, Windows makes the backdrop a plain color.
+fn make_flyout(window: HWND) -> bool {
+    // SAFETY: attributes of this process's own window, each value living for its call.
+    unsafe {
+        let corners = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corners).cast(),
+            size_of_val(&corners) as u32,
+        );
+        let backdrop = DWMSBT_TRANSIENTWINDOW;
+        let set = DwmSetWindowAttribute(
+            window,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw const backdrop).cast(),
+            size_of_val(&backdrop) as u32,
+        );
+        if let Err(error) = set {
+            log::info!("The panel has no acrylic, as this Windows has none: {error}");
+            return false;
+        }
+        // The backdrop goes behind the whole window, not only its frame, which it hasn't.
+        let whole = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+        if let Err(error) = DwmExtendFrameIntoClientArea(window, &whole) {
+            log::info!("The panel's acrylic won't show through: {error}");
+            return false;
+        }
+        true
+    }
+}
+
+/// Makes the window's frame, and the acrylic's tint, dark or light.
+fn set_dark_frame(window: HWND, dark: bool) {
+    let value = BOOL::from(dark);
+    // SAFETY: an attribute of this process's own window, the value living for the call.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const value).cast(),
+            size_of::<BOOL>() as u32,
+        );
+    }
+}
+
+/// Puts the panel by the tray icon at `icon` (or the pointer, its place unknown), as the system's flyouts: off the
+/// taskbar's edge of the monitor by a gap, centered on the icon along it, within the work area. Gives the way toward
+/// the taskbar, for the content to slide in from.
+fn place_by_tray(window: HWND, icon: Option<RECT>) -> Vec2 {
     // SAFETY: plain queries and a move of this process's own window.
     unsafe {
-        let mut pointer = POINT::default();
-        let _ = GetCursorPos(&mut pointer);
-        let monitor = MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST);
+        let anchor = match icon {
+            Some(icon) => POINT { x: (icon.left + icon.right) / 2, y: (icon.top + icon.bottom) / 2 },
+            None => {
+                let mut pointer = POINT::default();
+                let _ = GetCursorPos(&mut pointer);
+                pointer
+            }
+        };
+        let monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return;
+            return Vec2::DOWN;
         }
         let mut frame = RECT::default();
         if GetWindowRect(window, &mut frame).is_err() {
-            return;
+            return Vec2::DOWN;
         }
-        let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
-        let work = info.rcWork;
-        let margin = 12;
-        let x = (work.right - width - margin).max(work.left);
-        let y = (work.bottom - height - margin).max(work.top);
+        let size = (frame.right - frame.left, frame.bottom - frame.top);
+        let gap = GAP * GetDpiForWindow(window).max(96) as i32 / 96;
+        let (x, y, from) = flyout_position(anchor, icon, size, info.rcMonitor, info.rcWork, gap);
         let _ = SetWindowPos(window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        from
     }
+}
+
+/// Where a flyout of `size` goes for an icon at `anchor` (its rectangle `icon`, when known) on a monitor of `screen`
+/// and `work` area: by the screen edge nearest the icon, where the taskbar is, `gap` off the taskbar (or the icon,
+/// should the bar hide itself), and centered on the icon along it, kept `gap` within the work area. With the way to
+/// that edge.
+fn flyout_position(
+    anchor: POINT,
+    icon: Option<RECT>,
+    (width, height): (i32, i32),
+    screen: RECT,
+    work: RECT,
+    gap: i32,
+) -> (i32, i32, Vec2) {
+    let icon = icon.unwrap_or(RECT { left: anchor.x, top: anchor.y, right: anchor.x, bottom: anchor.y });
+    let clamp = |value: i32, low: i32, high: i32| value.min(high).max(low);
+    let along_x = clamp(anchor.x - width / 2, work.left + gap, work.right - width - gap);
+    let along_y = clamp(anchor.y - height / 2, work.top + gap, work.bottom - height - gap);
+    let distances = [
+        (screen.bottom - anchor.y, Vec2::DOWN),
+        (anchor.y - screen.top, Vec2::UP),
+        (screen.right - anchor.x, Vec2::RIGHT),
+        (anchor.x - screen.left, Vec2::LEFT),
+    ];
+    let (_, from) = distances.into_iter().min_by_key(|(distance, _)| *distance).unwrap_or((0, Vec2::DOWN));
+    let (x, y) = if from == Vec2::DOWN {
+        (along_x, work.bottom.min(icon.top) - height - gap)
+    } else if from == Vec2::UP {
+        (along_x, work.top.max(icon.bottom) + gap)
+    } else if from == Vec2::RIGHT {
+        (work.right.min(icon.left) - width - gap, along_y)
+    } else {
+        (work.left.max(icon.right) + gap, along_y)
+    };
+    (x.max(work.left), y.max(work.top), from)
 }
 
 fn open_file(path: &std::path::Path) {
@@ -795,20 +979,35 @@ fn open_file(path: &std::path::Path) {
     }
 }
 
-/// This PC's IPv4 addresses on its networks, as a phone types them.
+/// This PC's IPv4 addresses on its networks, as a phone types them: not a virtual machine's, a VPN's or a TUN proxy's,
+/// which no phone on the network reaches.
 pub(crate) fn addresses() -> Vec<String> {
     let mut found: Vec<String> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|interface| !interface.is_loopback())
+        .filter(|interface| !interface.is_loopback() && !interface.is_p2p())
         .filter_map(|interface| match interface.ip() {
-            std::net::IpAddr::V4(ip) if !ip.is_link_local() => Some(ip.to_string()),
+            std::net::IpAddr::V4(ip) if reachable_from_the_network(&interface.name, ip) => Some(ip.to_string()),
             _ => None,
         })
         .collect();
     found.sort();
     found.dedup();
     found
+}
+
+/// The kinds of adapter Core leaves out of its physical links (`interfaces.rs`), matched anywhere in the lowercased
+/// name: Hyper-V's and WSL's `vEthernet (…)`, the hypervisors' host-only networks, VPN clients' and TUN proxies'.
+const VIRTUAL_ADAPTERS: &[&str] = &[
+    "vethernet", "hyper-v", "vmware", "virtualbox", "tailscale", "wireguard", "zerotier", "openvpn", "tap-windows",
+    "wintun", "loopback", "bluetooth", "npcap", "mihomo", "clash",
+];
+
+fn reachable_from_the_network(adapter: &str, ip: std::net::Ipv4Addr) -> bool {
+    let adapter = adapter.to_lowercase();
+    // 198.18.0.0/15 is what Clash and Mihomo hand out as Fake-IPs and give their TUN adapter.
+    let fake = matches!(ip.octets(), [198, 18 | 19, ..]);
+    !ip.is_link_local() && !fake && !VIRTUAL_ADAPTERS.iter().any(|kind| adapter.contains(kind))
 }
 
 fn look_at_autostart(autostart: Arc<Mutex<Autostart>>, ctx: egui::Context) {
@@ -957,6 +1156,57 @@ fn inside(polygon: &[(f32, f32)], u: f32, v: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SCREEN: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+
+    #[test]
+    fn the_panel_rises_off_a_bottom_taskbar_by_its_icon() {
+        let work = RECT { bottom: 1032, ..SCREEN };
+        let icon = RECT { left: 1700, top: 1040, right: 1724, bottom: 1072 };
+        let (x, y, from) = flyout_position(POINT { x: 1712, y: 1056 }, Some(icon), (340, 540), SCREEN, work, 12);
+        assert_eq!((x, y, from), (1712 - 170, 1032 - 540 - 12, Vec2::DOWN));
+    }
+
+    #[test]
+    fn the_panel_keeps_off_the_screens_edge() {
+        let work = RECT { bottom: 1032, ..SCREEN };
+        let icon = RECT { left: 1880, top: 1040, right: 1904, bottom: 1072 };
+        let (x, _, _) = flyout_position(POINT { x: 1892, y: 1056 }, Some(icon), (340, 540), SCREEN, work, 12);
+        assert_eq!(x, 1920 - 340 - 12);
+    }
+
+    #[test]
+    fn the_panel_hangs_from_a_top_taskbar() {
+        let work = RECT { top: 48, ..SCREEN };
+        let icon = RECT { left: 1700, top: 8, right: 1724, bottom: 40 };
+        let (_, y, from) = flyout_position(POINT { x: 1712, y: 24 }, Some(icon), (340, 540), SCREEN, work, 12);
+        assert_eq!((y, from), (48 + 12, Vec2::UP));
+    }
+
+    #[test]
+    fn the_panel_rises_off_a_hidden_taskbars_icon() {
+        // A taskbar that hides itself leaves the work area the whole screen, the icon on it.
+        let icon = RECT { left: 1700, top: 1040, right: 1724, bottom: 1072 };
+        let (_, y, _) = flyout_position(POINT { x: 1712, y: 1056 }, Some(icon), (340, 540), SCREEN, SCREEN, 12);
+        assert_eq!(y, 1040 - 540 - 12);
+    }
+
+    #[test]
+    fn only_addresses_a_phone_on_the_network_reaches_are_shown() {
+        let ip = |text: &str| text.parse::<std::net::Ipv4Addr>().unwrap();
+        for (adapter, address) in [("以太网 2", "192.168.31.10"), ("Ethernet", "10.0.0.8"), ("WLAN", "172.20.10.3")] {
+            assert!(reachable_from_the_network(adapter, ip(address)), "{adapter} {address}");
+        }
+        for (adapter, address) in [
+            ("vEthernet (Default Switch)", "172.22.208.1"),
+            ("VMware Network Adapter VMnet8", "192.168.110.1"),
+            ("Mihomo", "198.18.0.1"),
+            ("以太网", "169.254.255.177"),
+            ("Some TUN", "198.19.0.1"),
+        ] {
+            assert!(!reachable_from_the_network(adapter, ip(address)), "{adapter} {address}");
+        }
+    }
 
     #[test]
     fn the_icon_has_a_sail_on_a_rounded_square() {

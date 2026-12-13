@@ -94,11 +94,11 @@ private struct Vectors: Codable, Equatable {
     )
     let delta = VideoPacket(keyframe: false, sequence: 0x0A0B_0C0E, sentAt: 42, nalUnits: nalUnit(Data([0x02, 0x01, 0xD0])))
 
-    let frames: [(RelayChannel, Data)] = [
+    let frames: [(Channel, Data)] = [
       (.control, ControlResponse.hello(host: HostInfo(
         computerName: "Studio", platform: .macos, version: "0.1.7", features: [.launcher, .menuBar],
         agentProviders: [], locked: MacUser(name: "Ann", picture: nil, computerName: "Studio")
-      )).encoded()),
+      )).encode()),
       (.video, keyframe.encode()),
       (.audio, Data(repeating: 0x7A, count: 12)),
       (.input, InputEvent.key(keysym: Keysym.commandLeft, down: true).encode()),
@@ -125,11 +125,11 @@ private struct Vectors: Codable, Equatable {
       .beginSession(options: SessionOptions(
         display: DisplaySize(width: 1180, height: 2556), maxBitrate: 20_000_000,
         fullChroma: true, hdr: false, maxFps: nil, fitsContent: true,
-        videoCodecs: [.hevc, .h264], audioCodecs: [.aacEld, .opus], audio: true
+        videoCodecs: [.hevc, .h264], audioCodecs: [.aacEld, .opus], audio: true, frameSpread: 1
       ), role: .control),
       .resizeDisplay(DisplaySize(width: 1180, height: 2556)),
-      .setMaxBitrate(bitrate: 20_000_000),
-      .setMaxBitrate(bitrate: 1_500_000, maxFps: 1),
+      .setMaxBitrate(bitrate: 20_000_000, frameSpread: 1),
+      .setMaxBitrate(bitrate: 1_500_000, maxFps: 1, frameSpread: 4),
       .passkeyCommit(round: 0, commitment: Data(repeating: 0xAB, count: 32)),
       .unlock(password: "pw", target: .screen),
       .unlock(password: "hunter2", target: .prompt),
@@ -139,38 +139,47 @@ private struct Vectors: Codable, Equatable {
       .showWindow(id: 4242),
       .closeWindow(id: 4242),
       .closeWindow(),
-      .fetchDockMenu(path: "/Applications/Safari.app"),
-      .pressDockMenuItem(path: "/Applications/Safari.app", item: [0, 1]),
+      .fetchMenu(source: .bar(pid: 501, index: 2)),
+      .pressMenuItem(source: .bar(pid: 501, index: 2), item: [3, 0]),
+      .fetchMenu(source: .dock(path: "/Applications/Safari.app")),
+      .pressMenuItem(source: .dock(path: "/Applications/Safari.app"), item: [0, 1]),
       .setTouchBarValue(pid: 501, path: [0, 2], value: 0.5),
       .fetchThreads(provider: nil),
       .fetchThreads(provider: "codex"),
-      .watchThread(provider: "codex", id: "thr_1"),
-      .unwatchThread(provider: "codex", id: "thr_1"),
       .startThread(provider: "codex", cwd: "/tmp"),
-      .sendPrompt(provider: "codex", id: "thr_1", text: "fix it", images: [Data([0x89, 0x50]), Data()], settings: AgentSettings(
+      .fetchModels(provider: "codex"),
+    ] + [
+      .watch,
+      .unwatch,
+      .prompt(text: "fix it", images: [Data([0x89, 0x50]), Data()], settings: AgentSettings(
         model: "gpt-5", effort: "high", tier: "fast", approval: .onRequest
       )),
-      .answerRequest(
-        provider: "codex", id: "thr_1", request: "req_1", decision: .allowAlways, text: nil, answers: [["yes"], ["a", "b"]]
-      ),
-      .answerRequest(provider: "codex", id: "thr_1", request: "req_2", decision: .deny, text: "no", answers: []),
-      .interruptThread(provider: "codex", id: "thr_1"),
-      .renameThread(provider: "codex", id: "thr_1", title: "Fix build"),
-      .fetchModels(provider: "codex"),
-      .forkThread(provider: "codex", id: "thr_1"),
-      .revertThread(provider: "codex", id: "thr_1", beforeItem: "item_3"),
-      .compactThread(provider: "codex", id: "thr_1"),
-      .startReview(provider: "codex", id: "thr_1", target: AgentReviewTarget(kind: .branch, text: "main")),
-      .fetchItemImage(provider: "codex", id: "thr_1", path: "/tmp/a.png"),
-      .sendTerminalInput(provider: "codex", id: "thr_1", item: "item_4", text: "y\n"),
+      .answer(request: "req_1", decision: .allowAlways, text: nil, answers: [["yes"], ["a", "b"]]),
+      .answer(request: "req_2", decision: .deny, text: "no", answers: []),
+      .interrupt,
+      .rename(title: "Fix build"),
+      .fork,
+      .revert(beforeItem: "item_3"),
+      .compact,
+      .review(target: AgentReviewTarget(kind: .branch, text: "main")),
+      .fetchImage(path: "/tmp/a.png"),
+      .terminalInput(item: "item_4", text: "y\n"),
+    ].map { ControlRequest.thread(provider: "codex", id: "thr_1", action: $0) } + [
       .leave,
       .setPasteboard(text: "从手机复制"),
+      .bridgeDevice(
+        PairingAdvert(
+          name: "6A1C2E0B-5D7F-4E8A-9B3C-2F1D0E4A7C9B", port: 49152,
+          txt: ["identifier=6A1C2E0B-5D7F-4E8A-9B3C-2F1D0E4A7C9B", "authTag=k3Vq9xZa", "ver=26"]
+        )
+      ),
     ]
     let responses: [ControlResponse] = [
       .sessionReady(display: DisplaySize(width: 1180, height: 2556), videoCodec: .hevc, audioCodec: .aacEld),
       .textInputFocus(state: nil),
       .controller(controller: .other(name: "iPad"), showsWindow: false),
-      .screenLocked(user: MacUser(name: "Ann", picture: nil, computerName: "Studio")),
+      .screenLock(user: MacUser(name: "Ann", picture: nil, computerName: "Studio")),
+      .screenLock(user: nil),
       .unlockFailed(reason: .wrongPassword),
       .unlockFailed(reason: .tooManyAttempts),
       .unlockFailed(reason: .promptGone),
@@ -180,7 +189,8 @@ private struct Vectors: Codable, Equatable {
       .captureWanted(camera: CameraWant(size: DisplaySize(width: 1280, height: 720), fps: 30, codecs: [.hevc, .h264])),
       .captureWanted(camera: nil),
       .requestCameraKeyframe,
-      .dockMenu(path: "/Applications/Safari.app", items: [
+      .menu(source: .bar(pid: 501, index: 2), items: [MenuItem(title: "New Tab")]),
+      .menu(source: .dock(path: "/Applications/Safari.app"), items: [
         MenuItem(title: "Options", submenu: [MenuItem(title: "Open at Login", mark: "✓")]),
         MenuItem(title: "", isEnabled: false),
         MenuItem(title: "Quit"),
@@ -261,15 +271,15 @@ private struct Vectors: Codable, Equatable {
       .threadError(provider: "codex", id: "thr_1", failure: .readOnly),
       .threadError(provider: "claude", id: nil, failure: .requestGone),
     ]
-    let messages = requests.map { Message(direction: "request", cbor: hex($0.encoded())) }
-      + responses.map { Message(direction: "response", cbor: hex($0.encoded())) }
+    let messages = requests.map { Message(direction: "request", cbor: hex($0.encode())) }
+      + responses.map { Message(direction: "response", cbor: hex($0.encode())) }
     let launcher = ControlResponse.launcher(contents: LauncherContents(
       windows: [],
       dock: [],
       apps: ["Calendar", "Mail", "Maps", "Music", "Notes", "Photos", "Reminders", "Safari"].map {
         LauncherApp(path: "/System/Applications/\($0).app", name: $0, fileName: $0)
       }
-    )).encoded()
+    )).encode()
 
     let inputs: [InputEvent] = [
       .pointer(x: 0.25, y: 1, buttons: PointerButtons.left.rawValue),
@@ -318,9 +328,22 @@ private struct Vectors: Codable, Equatable {
 
 private let magic = Data([0x42, 0x4E, 1, 0])
 
-/// `[channel][length: u32 BE][payload]`, as the core frames it.
-private func framed(_ channel: RelayChannel, _ payload: Data) -> Data {
-  frame(channel.rawValue, payload)
+/// `[channel][length: u32 BE][payload]`, as the core frames it, the channel numbered as section 4 has it.
+private func framed(_ channel: Channel, _ payload: Data) -> Data {
+  let number: UInt8 = switch channel {
+  case .control: 0x01
+  case .video: 0x02
+  case .audio: 0x03
+  case .input: 0x04
+  case .blob: 0x05
+  case .ping: 0x06
+  case .pong: 0x07
+  case .report: 0x08
+  case .videoPart: 0x09
+  case .tunnel: 0x0A
+  case .bottle: 0x42
+  }
+  return frame(number, payload)
 }
 
 private func frame(_ channel: UInt8, _ payload: Data) -> Data {
@@ -335,7 +358,7 @@ private func deflatedControl(_ payload: Data) -> Data {
   let output = [UInt8](unsafeUninitializedCapacity: source.count) { buffer, count in
     count = compression_encode_buffer(buffer.baseAddress!, buffer.count, source, source.count, nil, COMPRESSION_ZLIB)
   }
-  return frame(RelayChannel.control.rawValue | 0x80, Data(output))
+  return frame(0x01 | 0x80, Data(output))
 }
 
 private func nalUnit(_ unit: Data) -> Data {

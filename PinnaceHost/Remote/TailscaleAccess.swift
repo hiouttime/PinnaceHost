@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import Observation
 import OSLog
-import PinnaceCloudflare
 import PinnaceCore
 import PinnaceHostKit
 import PinnaceProtocol

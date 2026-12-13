@@ -17,7 +17,6 @@ struct CameraExtensionRow: View {
         Text(detail)
           .font(.callout)
           .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 12)
       control

@@ -112,6 +112,7 @@ pub enum Channel {
     Pong,
     Report,
     VideoPart,
+    Tunnel,
     Bottle,
 }
 
@@ -647,6 +648,12 @@ impl Listener {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Drops UDP datagrams and TCP connections that reach this host at `addresses` from now on, in place of the ones
+    /// before. ICE and the Tailnet are not affected.
+    pub fn ignore(&self, addresses: Vec<String>) {
+        self.answerer.ignore(addresses.iter().filter_map(|address| address.parse().ok()).collect());
     }
 
     /// The host's side of ICE: checks the path with the client that sent `remote_ufrag` and `remote_pwd`, then the

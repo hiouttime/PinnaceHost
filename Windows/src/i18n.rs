@@ -421,6 +421,153 @@ texts! {
         "Не удаётся ожидать подключения: {}",
         "Bağlantılar dinlenemiyor: {}"
     ],
+
+    // The welcome guide (`ui::setup`), in the Mac host's words where it says the same.
+    SetupGuide => ["Welcome Guide…", "欢迎向导…", "歡迎導覽…", "ようこそガイド…", "Мастер настройки…", "Karşılama Rehberi…"],
+    WelcomeTitle => ["Welcome to Pinnace", "欢迎使用 Pinnace", "歡迎使用 Pinnace", "Pinnace へようこそ", "Добро пожаловать в Pinnace", "Pinnace’e Hoş Geldiniz"],
+    WelcomeSubtitle => [
+        "Remote desktop, reimagined for touch.",
+        "专为掌上触控重塑的远程桌面",
+        "專為掌上觸控重塑的遠端桌面",
+        "手のひらのタッチ操作のために再設計されたリモートデスクトップ",
+        "Удалённый рабочий стол, переосмысленный для касаний",
+        "Dokunmatik kullanım için yeniden tasarlanan uzak masaüstü"
+    ],
+    FeatureMobileTitle => ["Designed for Touch", "为触摸体验设计", "為觸控體驗設計", "タッチ操作のために設計", "Создан для касаний", "Dokunmatik Deneyim İçin Tasarlandı"],
+    FeatureMobileDetail => [
+        "Pinnace is carefully crafted for an elegant, efficient remote desktop.",
+        "Pinnace 经过精心打磨，为你带来优雅高效的远程桌面体验。",
+        "Pinnace 經過精心打磨，為你帶來優雅高效的遠端桌面體驗。",
+        "細部まで磨き上げられた Pinnace が、エレガントで効率的なリモートデスクトップ体験をお届けします。",
+        "Pinnace тщательно продуман, чтобы удалённый рабочий стол был удобным и быстрым.",
+        "Pinnace, zarif ve verimli bir uzak masaüstü deneyimi için özenle geliştirildi."
+    ],
+    FeatureConnectionTitle => ["Reliable Connections", "稳健的连接体验", "穩健的連線體驗", "安定した接続", "Надёжное подключение", "Güvenilir Bağlantı"],
+    FeatureConnectionDetail => [
+        "A custom protocol and efficient networking let you connect easily from wherever you are.",
+        "定制的协议与高效的组网方案，让你无论身处何地都能轻松连接。",
+        "客製化的協定與高效的網路連線方案，讓你無論身在何處都能輕鬆連線。",
+        "独自のプロトコルと効率的なネットワーク構成で、どこからでも簡単に接続できます。",
+        "Собственный протокол и эффективная сеть позволяют легко подключаться, где бы вы ни были.",
+        "Özel protokol ve verimli ağ yapısı sayesinde nerede olursanız olun kolayca bağlanın."
+    ],
+    FeaturePrivacyTitle => ["Privacy Throughout", "全面的隐私保护", "全面的隱私保護", "徹底したプライバシー保護", "Полная конфиденциальность", "Kapsamlı Gizlilik"],
+    FeaturePrivacyDetail => [
+        "Pinnace’s server is fully open source; remote data is encrypted all the way and never shared with anyone.",
+        "Pinnace 服务端完全开源，远程数据全程加密，也绝不与他人分享。",
+        "Pinnace 伺服器端完全開源，遠端資料全程加密，也絕不與他人分享。",
+        "Pinnace のサーバ側は完全にオープンソースで、リモートのデータは常に暗号化され、他者と共有されることはありません。",
+        "Серверная часть Pinnace полностью открыта, удалённые данные всегда зашифрованы и никому не передаются.",
+        "Pinnace’in sunucu tarafı tamamen açık kaynaktır; uzak veriler baştan sona şifrelenir ve kimseyle paylaşılmaz."
+    ],
+    PrepareTitle => ["Prepare This PC", "准备这台电脑", "準備這台電腦", "この PC の準備", "Подготовка ПК", "Bu PC’yi Hazırlayın"],
+    PrepareDetail => [
+        "A few things more, and your devices can use this PC fully.",
+        "再准备几样东西，客户端就能完整地使用这台电脑。",
+        "再準備幾樣東西，裝置就能完整地使用這台電腦。",
+        "あといくつか準備すると、デバイスからこの PC をフルに使えます。",
+        "Ещё немного — и устройства смогут полностью пользоваться этим ПК.",
+        "Birkaç şey daha hazırlanınca cihazlarınız bu PC’yi tam olarak kullanabilir."
+    ],
+    VirtualDisplayDetail => [
+        "Gives each device a screen of its own shape, upright or sideways. Without it, devices show this PC’s monitor.",
+        "为客户端提供一块与其形状一致的独立屏幕，横竖都合适；不安装时，客户端显示这台电脑的屏幕。",
+        "為裝置提供一塊與其形狀一致的獨立螢幕，橫豎皆宜；不安裝時，裝置顯示這台電腦的螢幕。",
+        "デバイスごとに形の合った専用の画面を用意します。縦でも横でも合います。インストールしない場合は、この PC のモニターを表示します。",
+        "Даёт каждому устройству экран его формы, вертикальный или горизонтальный. Без него показывается монитор ПК.",
+        "Her cihaza kendi biçiminde, dikey ya da yatay bir ekran verir. Yüklenmezse cihazlar bu PC’nin ekranını gösterir."
+    ],
+    DisplayInstall => ["Install", "安装", "安裝", "インストール", "Установить", "Yükle"],
+    DisplayInstalled => ["Installed", "已安装", "已安裝", "インストール済み", "Установлен", "Yüklendi"],
+    DisplayInstallFailed => [
+        "Not installed: Windows asks an administrator to approve it. The log says why.",
+        "未能安装：需要在 Windows 弹出的提示中以管理员身份允许，原因见日志。",
+        "未能安裝：需要在 Windows 跳出的提示中以系統管理員身分允許，原因請見記錄。",
+        "インストールできませんでした：Windows の確認で管理者として許可する必要があります。理由はログにあります。",
+        "Не установлен: Windows просит разрешения администратора. Причина — в журнале.",
+        "Yüklenemedi: Windows bir yöneticinin onayını ister. Nedeni günlükte."
+    ],
+    TrayIconTitle => ["Tray Icon", "托盘图标", "系統匣圖示", "トレイアイコン", "Значок в трее", "Tepsi Simgesi"],
+    TrayIconDetail => [
+        "Pinnace runs at the right of the taskbar. If Windows tucked its icon under ^, drag it onto the taskbar to keep it in sight.",
+        "Pinnace 在任务栏右侧运行。如果图标被 Windows 收进了 ^ 里，把它拖到任务栏上即可一直显示。",
+        "Pinnace 在工作列右側執行。如果圖示被 Windows 收進了 ^ 裡，把它拖到工作列上即可一直顯示。",
+        "Pinnace はタスクバーの右側で動作します。アイコンが ^ の中にしまわれている場合は、タスクバーにドラッグすると常に表示されます。",
+        "Pinnace работает в правой части панели задач. Если Windows спрятала значок под ^, перетащите его на панель задач, чтобы он был всегда виден.",
+        "Pinnace görev çubuğunun sağında çalışır. Windows simgeyi ^ altına sakladıysa, sürekli görünmesi için görev çubuğuna sürükleyin."
+    ],
+    ServiceLater => [
+        "The lock screen and UAC prompts take the system service, which you can turn on later in the panel’s Settings.",
+        "锁屏界面和 UAC 弹窗需要系统服务，可稍后在面板的「设置」中开启。",
+        "鎖定畫面和 UAC 提示需要系統服務，可稍後在面板的「設定」中開啟。",
+        "ロック画面と UAC の確認にはシステムサービスが必要です。後でパネルの「設定」でオンにできます。",
+        "Для экрана блокировки и запросов UAC нужна системная служба; её можно включить позже в «Настройках» панели.",
+        "Kilit ekranı ve UAC istemleri için sistem hizmeti gerekir; daha sonra panelin Ayarlar bölümünden açabilirsiniz."
+    ],
+    NetworkTitle => ["Set Up Connections", "配置连接方式", "設定連線方式", "接続方法を設定", "Настройка подключений", "Bağlantıları Ayarla"],
+    NetworkDetail => [
+        "Tell Pinnace how your devices can find this PC.",
+        "告诉 Pinnace 如何帮助客户端找到这台电脑。",
+        "設定你的裝置要如何找到這台電腦。",
+        "デバイスがこの PC を見つける方法を設定します。",
+        "Укажите, как устройства смогут найти этот ПК.",
+        "Cihazlarınızın bu PC’yi nasıl bulacağını Pinnace’e söyleyin."
+    ],
+    LocalNetworkFooter => [
+        "Devices on the same network connect to this PC by its local network name or these IP addresses.",
+        "客户端在同一网络中时，会通过本地网络名称或这些 IP 地址连接这台电脑。",
+        "同一網路中的裝置會透過本地網路名稱或這些 IP 位址連線這台電腦。",
+        "同じネットワーク上のデバイスは、ローカルネットワーク名またはこれらの IP アドレスでこの PC に接続します。",
+        "Устройства в той же сети подключаются к этому ПК по его локальному сетевому имени или по этим IP-адресам.",
+        "Aynı ağdaki cihazlar bu PC’ye yerel ağ adı veya bu IP adresleriyle bağlanır."
+    ],
+    TailscaleIntro => [
+        "A lightweight built-in Tailscale node: no client to install and no system VPN taken. Supports direct connections, custom DERP, and self-hosted servers.",
+        "内置轻量 Tailscale 节点，无需安装客户端或占用系统 VPN；支持打洞直连、自定义 DERP 与自建服务器。",
+        "內建輕量 Tailscale 節點，無需安裝用戶端或佔用系統 VPN；支援 NAT 穿透直連、自訂 DERP 與自建伺服器。",
+        "軽量な Tailscale ノードを内蔵。クライアントのインストールやシステム VPN の占有は不要で、NAT 越えの直接接続、カスタム DERP、セルフホストサーバに対応します。",
+        "Встроенный лёгкий узел Tailscale: не нужно устанавливать клиент и занимать системный VPN. Поддерживает прямые подключения, свой DERP и собственные серверы.",
+        "Yerleşik hafif Tailscale düğümü: istemci yüklemeniz veya sistem VPN’ini kullanmanız gerekmez. Doğrudan bağlantıları, özel DERP’yi ve kendi sunucunuzu destekler."
+    ],
+    CloudflareIntro => [
+        "Use Cloudflare’s services to connect your devices to this PC over the internet more easily.",
+        "借助 Cloudflare 提供的服务，让这台电脑更便捷地在互联网上与客户端建立远程连接。",
+        "透過 Cloudflare 提供的服務，讓你的裝置更輕鬆地經由網路遠端連線這台電腦。",
+        "Cloudflare のサービスを利用して、インターネット経由でデバイスからこの PC に簡単に接続できるようにします。",
+        "Сервисы Cloudflare помогают устройствам проще подключаться к этому ПК через интернет.",
+        "Cloudflare hizmetleriyle cihazlarınız bu PC’ye internet üzerinden daha kolay bağlanır."
+    ],
+    ClientsTitle => ["Add a Device", "添加客户端", "加入裝置", "デバイスを追加", "Добавьте устройство", "Cihaz Ekleyin"],
+    ClientsDetail => [
+        "Install Pinnace on your phone to connect to this PC anytime.",
+        "在手机上安装 Pinnace 客户端，即可随时连接这台电脑。",
+        "在手機上安裝 Pinnace，即可隨時連線這台電腦。",
+        "スマートフォンに Pinnace をインストールすると、いつでもこの PC に接続できます。",
+        "Установите Pinnace на телефон, чтобы подключаться к этому ПК в любое время.",
+        "Bu PC’ye istediğiniz zaman bağlanmak için telefonunuza Pinnace’i yükleyin."
+    ],
+    DownloadTitle => ["Get the App", "下载客户端", "取得 App", "アプリを入手", "Загрузите приложение", "Uygulamayı Edinin"],
+    DownloadDetail => [
+        "Scan the QR code with your phone, or visit pinnace.app in a browser.",
+        "用手机扫描二维码，或在浏览器中访问 pinnace.app。",
+        "用手機掃描 QR 碼，或在瀏覽器中前往 pinnace.app。",
+        "スマートフォンで QR コードをスキャンするか、ブラウザで pinnace.app にアクセスしてください。",
+        "Отсканируйте QR-код телефоном или откройте pinnace.app в браузере.",
+        "QR kodunu telefonunuzla tarayın veya tarayıcıda pinnace.app adresini ziyaret edin."
+    ],
+    ClientsSection => ["Devices", "客户端", "裝置", "デバイス", "Устройства", "Cihazlar"],
+    Allowed => ["Allowed", "已允许", "已允許", "許可済み", "Разрешено", "İzin Verildi"],
+    ManualGuide => [
+        "Other devices: in Pinnace on the device, tap “Add Device”, then click “Add New Device” above and enter the digits and this PC’s Windows password when asked. If the device doesn’t find this PC, choose “Enter Details Manually”, enter {} as the address, and leave the port empty.",
+        "其他客户端：在客户端上轻点「添加设备」，再点击上方的「添加新设备」，按提示输入数字和这台电脑的 Windows 登录密码。若客户端没有找到这台电脑，请选择「手动输入详细信息」，地址填写 {}，端口留空。",
+        "其他裝置：在裝置的 Pinnace 中點一下「加入裝置」，再按一下上方的「加入新裝置」，依照提示輸入數字和這台電腦的 Windows 登入密碼。若裝置沒有找到這台電腦，請選擇「手動輸入詳細資訊」，位址填寫 {}，通訊埠留空。",
+        "その他のデバイス：デバイスの Pinnace で「デバイスを追加」をタップし、上の「新しいデバイスを追加」をクリックして、表示に従って数字とこの PC の Windows パスワードを入力します。デバイスがこの PC を見つけられない場合は、「詳細を手動で入力」を選び、アドレスに {} を入力し、ポートは空欄のままにします。",
+        "Другие устройства: в Pinnace на устройстве коснитесь «Добавить устройство», затем нажмите «Добавить новое устройство» выше и введите цифры и пароль Windows этого ПК, когда появится запрос. Если устройство не находит этот ПК, выберите «Ввести данные вручную», укажите адрес {}, а порт оставьте пустым.",
+        "Diğer cihazlar: Cihazdaki Pinnace’te “Cihaz Ekle”ye dokunun, ardından yukarıdaki “Yeni Cihaz Ekle”yi tıklayın ve istendiğinde rakamları ve bu PC’nin Windows parolasını girin. Cihaz bu PC’yi bulamazsa “Bilgileri Elle Gir”i seçin, adres olarak {} girin ve portu boş bırakın."
+    ],
+    SetupBack => ["Back", "上一步", "上一步", "戻る", "Назад", "Geri"],
+    SetupContinue => ["Continue", "继续", "繼續", "続ける", "Продолжить", "Devam"],
+    SetupDone => ["Done", "完成", "完成", "完了", "Готово", "Bitti"],
 }
 
 #[cfg(test)]

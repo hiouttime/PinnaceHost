@@ -20,7 +20,7 @@ public struct DeviceIdentity: @unchecked Sendable {
       kSecAttrKeySizeInBits: 256,
       kSecPrivateKeyAttrs: [
         kSecAttrIsPermanent: true, kSecAttrApplicationTag: tagData, kSecAttrLabel: tag,
-      ].merging(protection) { $1 },
+      ].merging(keychainProtection) { $1 },
     ] as CFDictionary, nil),
       let publicKey = SecKeyCopyPublicKey(privateKey).flatMap({ SecKeyCopyExternalRepresentation($0, nil) }) as Data?,
       let certificate = selfSignedCertificate(publicKey: publicKey, signedBy: privateKey)
@@ -61,17 +61,6 @@ public struct DeviceIdentity: @unchecked Sendable {
           publicKey.count == 65, publicKey.first == 0x04
     else { return nil }
     return SHA256.hash(data: publicKey).map { String(format: "%02x", $0) }.joined()
-  }
-
-  /// What keeps a new private key on this device. A phone's stays out of backups and transfers to another phone, and
-  /// is there once the phone was unlocked since it started, as a session running in the background needs. A Mac's
-  /// login keychain has no such classes: it gives the key to this app alone, and asks the person for any other.
-  private static var protection: [CFString: Any] {
-    #if os(macOS)
-      [:]
-    #else
-      [kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-    #endif
   }
 
   /// The Keychain pairs each certificate with the private key it holds for the same public key, as an identity. An

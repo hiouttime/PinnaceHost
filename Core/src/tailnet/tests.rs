@@ -1,5 +1,6 @@
 //! End-to-end tests of two nodes over mock DERP, WireGuard and a peer relay.
 
+use std::net::Ipv4Addr;
 use std::time::Instant;
 
 use bytes::{Buf, Bytes, BytesMut};

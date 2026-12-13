@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_rustls::{TlsAcceptor, TlsConnector, client};
 
 use super::{
-    Accepted, Carrier, Connection, Error, Handoff, Link, Preamble, QUEUE, Received, Route, Sender, Tasks,
+    Accepted, Carrier, Connection, Error, Handoff, Link, Port, Preamble, QUEUE, Received, Route, Sender, Tasks,
     UpdateRequest, UpdateStream, client_preamble, client_update_preamble, connection, host_preamble, read_frames,
     take_in, write_frame,
 };
@@ -114,13 +114,13 @@ where
     Ok(Handshake { tls, key, address })
 }
 
-/// Serves TCP clients until the socket fails.
-pub(super) async fn serve(listener: TcpListener, config: Arc<rustls::ServerConfig>, handoff: Handoff) {
+/// Serves TCP clients until the socket fails, closing on those that reached an address `port` ignores.
+pub(super) async fn serve(listener: TcpListener, config: Arc<rustls::ServerConfig>, handoff: Handoff, port: Arc<Port>) {
     loop {
         let Ok((tcp, address)) = listener.accept().await else {
             continue;
         };
-        if tcp.set_nodelay(true).is_err() {
+        if tcp.local_addr().is_ok_and(|local| port.ignores(local.ip())) || tcp.set_nodelay(true).is_err() {
             continue;
         }
         tokio::spawn(take_in(accept_stream(tcp, address, config.clone()), handoff.clone()));

@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
     AudioCodec, AuthenticationFailure, Blob, ClientInfo, CodeRejection, ControlRequest, ControlResponse, Controller,
-    Failure, HostFeature, HostInfo, HostPlatform, InputEvent, Integer, MacUser, PasskeyRole, ROUNDS, SessionOptions,
-    SessionRole, UnlockFailure, UnlockTarget, VideoCodec, decode_input, decode_receiver_report, decode_request, device_name, encode_blob,
-    encode_response, passkey_bit, passkey_commitment, passkey_opens,
+    Failure, HostFeature, HostInfo, HostPlatform, InputEvent, Integer, MacUser, MenuSource, PasskeyRole, ROUNDS,
+    RelayPhase as Phase, SessionOptions, SessionRole, UnlockFailure, UnlockTarget, VideoCodec, decode_input,
+    decode_receiver_report, decode_request, device_name, passkey_bit, passkey_commitment, passkey_opens,
 };
 use pinnace_ffi::{Connection, Frame};
 use rand::RngCore;
@@ -47,44 +47,6 @@ enum Admission {
     /// The password is being checked.
     Finishing,
     Admitted,
-}
-
-/// The phases of a connection, in order (section 6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    Admission,
-    Admitted,
-    Starting,
-    Session,
-}
-
-/// The phases a request may be sent in; outside them it is a protocol violation.
-fn phases(request: &ControlRequest) -> &'static [Phase] {
-    use ControlRequest::*;
-    use Phase::*;
-    match request {
-        RequestCode { .. } | PasskeyCommit { .. } | PasskeyReveal { .. } | Authenticate { .. } => &[Admission],
-        RequestPairing {} => &[Admission, Admitted],
-        BeginSession { .. } => &[Admitted],
-        FetchPreview {}
-        | FetchThreads { .. }
-        | WatchThread { .. }
-        | UnwatchThread { .. }
-        | StartThread { .. }
-        | SendPrompt { .. }
-        | AnswerRequest { .. }
-        | InterruptThread { .. }
-        | RenameThread { .. }
-        | FetchModels { .. }
-        | ForkThread { .. }
-        | RevertThread { .. }
-        | CompactThread { .. }
-        | StartReview { .. }
-        | FetchItemImage { .. }
-        | SendTerminalInput { .. } => &[Admitted, Session],
-        Leave {} => &[Admitted, Starting, Session],
-        _ => &[Session],
-    }
 }
 
 /// The request's case, for the log: never its fields, as an `authenticate` carries a password, which is not even
@@ -361,7 +323,7 @@ impl Session {
         if self.closing_since.is_some() {
             return;
         }
-        if !phases(&request).contains(&self.phase()) {
+        if !request.phases().contains(&self.phase()) {
             return self.violation(&request);
         }
         match self.admission.clone() {
@@ -420,7 +382,8 @@ impl Session {
                     streamer.request_keyframe();
                 }
             }
-            ControlRequest::SetMaxBitrate { bitrate, max_fps } => {
+            // `frameSpread` paces a frame's packets across frame intervals; this host sends each frame as it comes.
+            ControlRequest::SetMaxBitrate { bitrate, max_fps, .. } => {
                 self.max_bitrate = bitrate.0;
                 if let Some(streamer) = &self.streamer {
                     streamer.set_max_bitrate(bitrate.0);
@@ -455,11 +418,12 @@ impl Session {
             }
             ControlRequest::FetchLauncher { cached_icons } => self.fetch_launcher(cached_icons),
             ControlRequest::FetchMenuBar {} => self.tell_desk(desk::Request::FetchMenuBar),
-            ControlRequest::FetchMenu { pid, index } => {
+            ControlRequest::FetchMenu { source: MenuSource::Bar { pid, index } } => {
                 self.tell_desk(desk::Request::FetchMenu { pid, index: index.0.max(0) as usize })
             }
-            ControlRequest::PressMenuItem { pid, path } => {
-                let path = path.iter().map(|index| index.0.max(0) as usize).collect();
+            // The item's path starts in its top-level menu; the desk's starts at the menu bar.
+            ControlRequest::PressMenuItem { source: MenuSource::Bar { pid, index }, item } => {
+                let path = std::iter::once(index).chain(item).map(|index| index.0.max(0) as usize).collect();
                 self.tell_desk(desk::Request::PressMenuItem { pid, path })
             }
             ControlRequest::LeaveTextInput {} => self.tell_desk(desk::Request::LeaveTextInput),
@@ -489,13 +453,15 @@ impl Session {
                         return self.unlock(password);
                     }
                     UnlockTarget::Screen if crate::system::screen_locked() => {
-                        ControlResponse::ScreenLocked { user: self.user() }
+                        ControlResponse::ScreenLock { user: Some(self.user()) }
                     }
-                    UnlockTarget::Screen => ControlResponse::ScreenUnlocked {},
+                    UnlockTarget::Screen => ControlResponse::ScreenLock { user: None },
                 };
                 self.send_control(reply, false);
             }
             ControlRequest::CaptureFailed { reason } => log::info!("Client {} can't send its camera: {reason:?}", self.id),
+            // A host with no relay for a phone's developer tools ignores it (section 8).
+            ControlRequest::BridgeDevice(_) => {}
             other => self.unsupported(other),
         }
     }
@@ -511,22 +477,14 @@ impl Session {
             ControlRequest::PressTouchBarItem { .. } | ControlRequest::SetTouchBarValue { .. } => {
                 Some(ControlResponse::TouchBarFailed { failure: not_here() })
             }
-            ControlRequest::FetchDockMenu { .. } | ControlRequest::PressDockMenuItem { .. } => {
+            // The taskbar's jump lists aren't read yet.
+            ControlRequest::FetchMenu { source: MenuSource::Dock { .. } }
+            | ControlRequest::PressMenuItem { source: MenuSource::Dock { .. }, .. } => {
                 Some(ControlResponse::MenuFailed { failure: Failure::NotInDock {} })
             }
             // No agent provider runs on Windows yet, and none is offered in `hello`.
             ControlRequest::FetchThreads { .. } => Some(ControlResponse::Threads { threads: vec![] }),
-            ControlRequest::WatchThread { provider, id }
-            | ControlRequest::SendPrompt { provider, id, .. }
-            | ControlRequest::AnswerRequest { provider, id, .. }
-            | ControlRequest::InterruptThread { provider, id }
-            | ControlRequest::RenameThread { provider, id, .. }
-            | ControlRequest::ForkThread { provider, id }
-            | ControlRequest::RevertThread { provider, id, .. }
-            | ControlRequest::CompactThread { provider, id }
-            | ControlRequest::StartReview { provider, id, .. }
-            | ControlRequest::FetchItemImage { provider, id, .. }
-            | ControlRequest::SendTerminalInput { provider, id, .. } => Some(ControlResponse::ThreadError {
+            ControlRequest::Thread { provider, id, .. } => Some(ControlResponse::ThreadError {
                 failure: Failure::UnknownProvider { provider: provider.clone() },
                 provider,
                 id: Some(id),
@@ -872,12 +830,8 @@ impl Session {
         );
         self.send_control(ControlResponse::Controller { controller, shows_window: false }, false);
         // Whether the screen is locked now; the desktop tells each change from here on.
-        let lock = if crate::system::screen_locked() {
-            ControlResponse::ScreenLocked { user: self.user() }
-        } else {
-            ControlResponse::ScreenUnlocked {}
-        };
-        self.send_control(lock, false);
+        let user = crate::system::screen_locked().then(|| self.user());
+        self.send_control(ControlResponse::ScreenLock { user }, false);
         if !self.observing {
             self.injector = Some(Injector::start(stage));
         }
@@ -942,7 +896,7 @@ impl Session {
             }
             Event::Preview(jpeg) => {
                 if matches!(self.phase(), Phase::Admitted | Phase::Session) {
-                    let payload = encode_blob(Blob::Preview { jpeg });
+                    let payload = Blob::Preview { jpeg }.encode();
                     let _ = self.control.send(Frame { channel: Channel::Blob, payload, took_us: 0 });
                 }
             }
@@ -953,7 +907,7 @@ impl Session {
             }
             Event::Blob(blob) => {
                 if self.phase() == Phase::Session {
-                    let _ = self.control.send(Frame { channel: Channel::Blob, payload: encode_blob(blob), took_us: 0 });
+                    let _ = self.control.send(Frame { channel: Channel::Blob, payload: blob.encode(), took_us: 0 });
                 }
             }
             Event::StreamFailed(error) => {
@@ -1154,7 +1108,7 @@ impl Session {
 }
 
 fn control_frame(response: ControlResponse) -> Frame {
-    Frame { channel: Channel::Control, payload: encode_response(response), took_us: 0 }
+    Frame { channel: Channel::Control, payload: response.encode(), took_us: 0 }
 }
 
 /// What this host offers in `hello`: unlocking the screen only from the system service's process, which alone reaches
@@ -1179,12 +1133,5 @@ mod tests {
         };
         assert_eq!(name(&request), "Authenticate");
         assert_eq!(name(&ControlRequest::TakeControl {}), "TakeControl");
-    }
-
-    #[test]
-    fn phases_follow_the_spec() {
-        assert_eq!(phases(&ControlRequest::RequestPairing {}), &[Phase::Admission, Phase::Admitted]);
-        assert_eq!(phases(&ControlRequest::FetchPreview {}), &[Phase::Admitted, Phase::Session]);
-        assert_eq!(phases(&ControlRequest::RequestKeyframe {}), &[Phase::Session]);
     }
 }

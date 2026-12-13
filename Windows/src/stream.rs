@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
-    DisplaySize, Integer, ReceiverReport, StreamQuality, VideoCodec, VideoHeader, encode_video_header,
+    DisplaySize, Integer, ReceiverReport, StreamQuality, VideoCodec, VideoHeader,
 };
 use pinnace_ffi::{Connection, Frame};
 use tokio::sync::mpsc;
@@ -303,7 +303,7 @@ fn run(config: Config, shared: &Shared) {
             sequence: config.sequence.fetch_add(1, Ordering::Relaxed),
             sent_at: EPOCH.elapsed().as_micros() as u64,
         };
-        let mut payload = encode_video_header(header);
+        let mut payload = header.encode();
         payload.extend_from_slice(&encoded.units);
         let length = payload.len();
         config.pending_video.fetch_add(length, Ordering::Relaxed);

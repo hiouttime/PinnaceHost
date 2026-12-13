@@ -15,10 +15,10 @@ struct SetupNetworkStep: View {
         TimelineView(.periodic(from: .now, by: 2)) { _ in localNetwork }
       }
       if let tailscale = model.tailscale {
-        SetupSection(title: .Setup.tailscaleTitle) { tailscaleCard(tailscale) }
+        SetupSection(title: .Setup.tailscaleTitle) { tailscaleCard(tailscale).padding(14) }
       }
       if let remote = model.remote {
-        SetupSection(title: .Setup.cloudflareTitle) { cloudflare(remote) }
+        SetupSection(title: .Setup.cloudflareTitle) { cloudflare(remote).padding(14) }
       }
     }
   }
@@ -66,60 +66,52 @@ struct SetupNetworkStep: View {
   }
 
   @ViewBuilder private func tailscaleCard(_ tailscale: TailscaleAccess) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      if case .off = tailscale.phase {
-        HStack(spacing: 14) {
-          Image(systemName: "point.3.filled.connected.trianglepath.dotted")
-            .font(.title2)
-            .foregroundStyle(.blue)
-          Text(.Setup.tailscaleIntro)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-          Spacer(minLength: 12)
-          Button(String(localized: .Remote.customServer)) { tailscale.configure() }
-          Button(String(localized: .Setup.signInTailscale)) { tailscale.signIn(custom: false) }
-            .buttonStyle(.borderedProminent)
-        }
-        if let failure = tailscale.failure {
-          Text(failure.message)
-            .font(.caption)
-            .foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-        }
-      } else {
-        TailscaleSection(tailscale: tailscale)
+    if case .off = tailscale.phase {
+      intro(
+        "point.3.filled.connected.trianglepath.dotted", .blue, .Setup.tailscaleIntro,
+        failure: tailscale.failure?.message
+      ) {
+        Button(String(localized: .Remote.customServer)) { tailscale.configure() }
+        Button(String(localized: .Setup.signInTailscale)) { tailscale.signIn(custom: false) }
+          .buttonStyle(.borderedProminent)
       }
+    } else {
+      TailscaleSection(tailscale: tailscale)
     }
-    .padding(14)
   }
 
   @ViewBuilder private func cloudflare(_ remote: RemoteAccess) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      if case .off = remote.phase {
-        HStack(spacing: 14) {
-          Image(systemName: "cloud.fill")
-            .font(.title2)
-            .foregroundStyle(.orange)
-          Text(
-            model.cloudKitChannel != nil ? LocalizedStringResource.Setup.cloudflareIntroWithICloud : .Setup.cloudflareIntro
-          )
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-          Spacer(minLength: 12)
-          Button(String(localized: .Setup.signInCloudflare)) { remote.confirm() }
-        }
-        if let failure = remote.failure {
+    if case .off = remote.phase {
+      intro(
+        "cloud.fill", .orange, model.cloudKitChannel != nil ? .Setup.cloudflareIntroWithICloud : .Setup.cloudflareIntro,
+        failure: remote.failure
+      ) {
+        Button(String(localized: .Setup.signInCloudflare)) { remote.confirm() }
+      }
+    } else {
+      RemoteSection(remote: remote)
+    }
+  }
+
+  /// A service not signed in to yet: what it gives, and under that the buttons that start it.
+  private func intro(
+    _ symbol: String, _ tint: Color, _ text: LocalizedStringResource, failure: LocalizedStringResource?,
+    @ViewBuilder actions: () -> some View
+  ) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 14) {
+      Image(systemName: symbol)
+        .font(.title2)
+        .foregroundStyle(tint)
+      VStack(alignment: .leading, spacing: 10) {
+        Text(text).foregroundStyle(.secondary)
+        HStack { Spacer(); actions() }
+        if let failure {
           Text(failure)
             .font(.caption)
             .foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
         }
-      } else {
-        RemoteSection(remote: remote)
       }
     }
-    .padding(14)
   }
 }

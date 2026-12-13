@@ -15,6 +15,7 @@ mod autostart;
 mod capture;
 mod clipboard;
 mod desk;
+mod driver;
 #[cfg(test)]
 mod e2e;
 mod encode;
@@ -72,6 +73,8 @@ enum Mode {
     Service,
     InstallService,
     UninstallService,
+    InstallDisplayDriver,
+    UninstallDisplayDriver,
 }
 
 struct Options {
@@ -106,6 +109,8 @@ fn options() -> anyhow::Result<Options> {
             service::SERVICE => options.mode = Mode::Service,
             "--install-service" => options.mode = Mode::InstallService,
             "--uninstall-service" => options.mode = Mode::UninstallService,
+            "--install-display-driver" => options.mode = Mode::InstallDisplayDriver,
+            "--uninstall-display-driver" => options.mode = Mode::UninstallDisplayDriver,
             "--console" => options.console = true,
             autostart::IN_BACKGROUND => options.background = true,
             "--data-dir" => {
@@ -118,7 +123,7 @@ fn options() -> anyhow::Result<Options> {
             }
             "-h" | "--help" => {
                 println!(
-                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install-service    run as a system service, which reaches the lock screen and UAC prompts (as administrator)\n  --uninstall-service  remove the system service (as administrator)\n\nIn a console:\n{HELP}"
+                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install-service    run as a system service, which reaches the lock screen and UAC prompts (as administrator)\n  --uninstall-service  remove the system service (as administrator)\n  --install-display-driver    install the virtual display driver this host carries (as administrator)\n  --uninstall-display-driver  remove the virtual display driver (as administrator)\n\nIn a console:\n{HELP}"
                 );
                 std::process::exit(0);
             }
@@ -153,9 +158,13 @@ fn main() -> anyhow::Result<()> {
         Mode::InstallService => return exit_with(service::install()),
         Mode::UninstallService => return exit_with(service::uninstall()),
         Mode::Agent => system::set_agent(),
-        Mode::Service | Mode::Host => {}
+        Mode::Service | Mode::Host | Mode::InstallDisplayDriver | Mode::UninstallDisplayDriver => {}
     }
-    let log_name = if options.mode == Mode::Service { "service" } else { "host" };
+    let log_name = match options.mode {
+        Mode::Service => "service",
+        Mode::InstallDisplayDriver | Mode::UninstallDisplayDriver => "driver",
+        _ => "host",
+    };
     let log_file = system::data_dir().join(format!("{log_name}.log"));
     let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,mdns_sd=warn"));
     if !options.console {
@@ -166,6 +175,11 @@ fn main() -> anyhow::Result<()> {
         }
     }
     logger.init();
+    match options.mode {
+        Mode::InstallDisplayDriver => return exit_with(driver::install().inspect_err(|error| log::error!("{error}"))),
+        Mode::UninstallDisplayDriver => return exit_with(driver::uninstall().inspect_err(|error| log::error!("{error}"))),
+        _ => {}
+    }
     if options.mode == Mode::Service {
         return service::run();
     }

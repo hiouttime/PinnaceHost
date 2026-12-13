@@ -34,7 +34,6 @@ struct HostPanel: View {
   @State private var lastPairingWindow: DeviceTrust.PairingWindow?
   @State private var nat: NatReport?
   @State private var natProbing = false
-  @State private var natFailed = false
 
   var body: some View {
     TopAnchoredLayout {
@@ -69,6 +68,7 @@ struct HostPanel: View {
     .frame(width: 332)
     .onChange(of: state.isShown, initial: true) { _, isShown in
       guard isShown else { return }
+      probeNat()
       if !didOpenOnce {
         didOpenOnce = true
         if !permissions.allGranted { tab = .settings }
@@ -210,61 +210,34 @@ struct HostPanel: View {
     }
   }
 
-  /// The NAT as punching from afar sees it, probed when the row opens rather than each time the panel does.
+  /// How readily devices on other networks reach this Mac directly, probed each time the panel opens since the Mac may
+  /// have moved networks in between.
   private var natRow: some View {
-    let summary: LocalizedStringResource =
-      if natProbing {
-        .Panel.natProbing
-      } else if let nat {
-        nat.kind.title
-      } else if natFailed {
-        .Panel.natProbeFailed
-      } else {
-        .Panel.natNotProbed
-      }
-
-    return DisclosureChannelRow(
-      isExpanded: expanded == .nat,
-      onToggle: {
-        toggle(.nat)
-        if expanded == .nat, nat == nil, !natProbing { probeNat() }
-      }
-    ) {
+    DisclosureChannelRow(isExpanded: expanded == .nat, onToggle: { toggle(.nat) }) {
       Image(systemName: "point.3.filled.connected.trianglepath.dotted")
         .font(.system(size: 12, weight: .semibold))
         .foregroundStyle(.secondary)
         .frame(width: 18, height: 18)
       ChannelTitle(
         title: Text(.Panel.natTitle),
-        subtitle: Text(summary),
+        subtitle: Text(natProbing ? .Panel.natProbing : nat?.kind.rating ?? .Panel.natProbeFailed),
         monospacedSubtitle: false,
-        warns: !natProbing && (nat?.kind.warns ?? natFailed)
+        warns: !natProbing && nat?.kind.warns != false
       )
       Spacer(minLength: 4)
     } detail: {
       VStack(alignment: .leading, spacing: 5) {
-        if let nat, !natProbing {
-          Text(nat.kind.detail)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-          if let ip = nat.publicIP {
-            HStack {
-              Text(.Panel.natPublicIP)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-              Text(ip)
-                .font(.system(size: 11, design: .monospaced))
-                .textSelection(.enabled)
-              Spacer()
-              CopyIconButton(text: ip)
-            }
-          }
-          Text(nat.hasIPv6 ? LocalizedStringResource.Panel.natIPv6Available : .Panel.natIPv6None)
+        if !natProbing {
+          Text(nat?.kind.explanation ?? .Panel.natProbeFailedDetail)
             .font(.caption)
             .foregroundStyle(.secondary)
         }
         HStack {
+          if nat?.kind.warns == true, !natProbing {
+            // A placeholder until the page is written.
+            Link(String(localized: .Panel.natImprove), destination: URL(string: "https://pinnace.app/help/network")!)
+              .font(.caption)
+          }
           Spacer()
           Button(String(localized: .Panel.natProbeAgain)) { probeNat() }
             .controlSize(.small)
@@ -275,10 +248,10 @@ struct HostPanel: View {
   }
 
   private func probeNat() {
+    guard !natProbing else { return }
     natProbing = true
     Task {
       nat = try? await NatReport.probe()
-      natFailed = nat == nil
       natProbing = false
     }
   }
@@ -418,7 +391,13 @@ struct HostPanel: View {
         CopyIconButton(text: ip)
       }
     } detail: {
-      TailscaleSection(tailscale: tailscale, showsIPAddress: false)
+      VStack(alignment: .leading, spacing: 8) {
+        Text(.Panel.tailscaleHint)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+        TailscaleSection(tailscale: tailscale, showsIPAddress: false)
+      }
     }
   }
 
@@ -449,7 +428,13 @@ struct HostPanel: View {
       ChannelTitle(title: Text(verbatim: "Cloudflare"), subtitle: Text(summary), monospacedSubtitle: false, warns: warns)
       Spacer(minLength: 4)
     } detail: {
-      RemoteSection(remote: remote)
+      VStack(alignment: .leading, spacing: 8) {
+        Text(.Panel.cloudflareHint)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+        RemoteSection(remote: remote)
+      }
     }
   }
 
@@ -616,10 +601,6 @@ struct HostPanel: View {
           }
           .padding(.horizontal, 11)
           .frame(minHeight: 36)
-
-          Divider()
-
-          updateSettingRow
         }
       }
 
@@ -709,51 +690,17 @@ struct HostPanel: View {
     .frame(minHeight: 36)
   }
 
-  private var updateSettingRow: some View {
-    HStack(spacing: 8) {
-      VStack(alignment: .leading, spacing: 1.5) {
-        Text(.Panel.softwareUpdate)
-          .font(.system(size: 12.5))
-        if case .failed(let failure) = updater.phase {
-          Text(failure.message)
-            .font(.system(size: 10.5))
-            .foregroundStyle(.orange)
-            .lineLimit(1)
-        } else if case .updating(let version) = updater.phase {
-          Text(.Updates.updatingTo(version: version))
-            .font(.system(size: 10.5))
-            .foregroundStyle(.secondary)
-        }
-      }
-      Spacer()
-      switch updater.phase {
-      case .idle, .failed:
-        Button(String(localized: .Updates.checkForUpdates), action: updater.checkNow)
-          .controlSize(.small)
-      case .checking, .updating:
-        ProgressView().controlSize(.small)
-      case .upToDate:
-        Text(.Updates.upToDate)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      case .available(let release):
-        Button(String(localized: .Updates.updateTo(version: release.version))) { updater.install(release) }
-          .buttonStyle(.borderedProminent)
-          .controlSize(.small)
-      }
-    }
-    .padding(.horizontal, 11)
-    .padding(.vertical, 7)
-    .frame(minHeight: 36)
-  }
-
   // MARK: - Footer
 
   private var footer: some View {
-    HStack {
+    HStack(spacing: 8) {
       Text(verbatim: "v\(updater.currentVersion)")
         .font(.system(size: 11, design: .monospaced))
         .foregroundStyle(.secondary)
+      updateStatus
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+        .controlSize(.mini)
       Spacer()
       Button(String(localized: .Panel.quit), action: HostAppDelegate.quit)
         .buttonStyle(.plain)
@@ -763,6 +710,34 @@ struct HostPanel: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 7.5)
+  }
+
+  @ViewBuilder private var updateStatus: some View {
+    switch updater.phase {
+    case .idle:
+      checkButton
+    case .failed(let failure):
+      HStack(spacing: 3) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .foregroundStyle(.orange)
+        checkButton
+      }
+      .help(Text(failure.message))
+    case .checking:
+      ProgressView()
+    case .updating(let version):
+      Label { Text(.Updates.updatingTo(version: version)) } icon: { ProgressView() }
+    case .upToDate:
+      Text(.Updates.upToDate)
+    case .available(let release):
+      Button(String(localized: .Updates.updateTo(version: release.version))) { updater.install(release) }
+        .buttonStyle(.borderedProminent)
+    }
+  }
+
+  private var checkButton: some View {
+    Button(String(localized: .Updates.checkForUpdates), action: updater.checkNow)
+      .buttonStyle(.link)
   }
 }
 
@@ -901,6 +876,31 @@ private struct DisclosureChannelRow<Header: View, Detail: View>: View {
         }
         .background(.quaternary.opacity(0.32), in: .rect)
       }
+    }
+  }
+}
+
+extension NatReport.Kind {
+  /// The NAT in the network status row's plain words: what it means for devices on other networks.
+  fileprivate var rating: LocalizedStringResource {
+    switch self {
+    case .open: .Panel.natOpen
+    case .cone: .Panel.natCone
+    case .symmetric: .Panel.natSymmetric
+    case .blocked: .Panel.natBlocked
+    // A probe that couldn't tell reads as one that failed: either way there is nothing to say about the network.
+    case .unknown: .Panel.natProbeFailed
+    }
+  }
+
+  /// Under the rating when the row is open: why devices on other networks reach this Mac the way they do.
+  fileprivate var explanation: LocalizedStringResource {
+    switch self {
+    case .open: .Panel.natOpenDetail
+    case .cone: .Panel.natConeDetail
+    case .symmetric: .Panel.natSymmetricDetail
+    case .blocked: .Panel.natBlockedDetail
+    case .unknown: .Panel.natProbeFailedDetail
     }
   }
 }

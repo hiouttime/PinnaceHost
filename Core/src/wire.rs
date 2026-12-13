@@ -24,6 +24,10 @@ pub const MAX_AUDIO: usize = 64 << 10;
 /// The longest input event, a scroll.
 pub const MAX_INPUT: usize = 18;
 pub const MAX_BOTTLE: usize = 256;
+/// A tunnel payload's stream and op, before its body.
+pub const TUNNEL_HEADER_LEN: usize = 5;
+/// The most bytes one tunnel `data` carries, as small as a video part so no other frame waits long behind one.
+pub const MAX_TUNNEL_DATA: usize = 16 << 10;
 /// On the stream carrier a video packet longer than this goes out in parts this long, so no other frame waits behind
 /// more than one of them.
 pub const VIDEO_PART: usize = 16 << 10;
@@ -89,6 +93,8 @@ pub enum Channel {
     Report = 0x08,
     /// A part of a video packet that isn't its last, on the stream carrier only.
     VideoPart = 0x09,
+    /// Bytes of a TCP connection the host relays to a port of the client's own device (section 8).
+    Tunnel = 0x0A,
     Bottle = 0x42,
 }
 
@@ -99,9 +105,13 @@ impl Channel {
             Channel::Audio | Channel::Blob => end == Peer::Host,
             Channel::Input | Channel::Report => end == Peer::Client,
             // A client's video is its camera.
-            Channel::Video | Channel::VideoPart | Channel::Control | Channel::Ping | Channel::Pong | Channel::Bottle => {
-                true
-            }
+            Channel::Video
+            | Channel::VideoPart
+            | Channel::Control
+            | Channel::Ping
+            | Channel::Pong
+            | Channel::Tunnel
+            | Channel::Bottle => true,
         }
     }
 
@@ -115,6 +125,7 @@ impl Channel {
             Channel::Input => 0..=MAX_INPUT,
             Channel::Ping | Channel::Pong => PING_LEN..=PING_LEN,
             Channel::Report => REPORT_LEN..=REPORT_LEN,
+            Channel::Tunnel => TUNNEL_HEADER_LEN..=TUNNEL_HEADER_LEN + MAX_TUNNEL_DATA,
             Channel::Bottle => 0..=MAX_BOTTLE,
         }
     }
@@ -134,6 +145,7 @@ impl TryFrom<u8> for Channel {
             0x07 => Ok(Channel::Pong),
             0x08 => Ok(Channel::Report),
             0x09 => Ok(Channel::VideoPart),
+            0x0A => Ok(Channel::Tunnel),
             0x42 => Ok(Channel::Bottle),
             other => Err(Error::UnknownChannel(other)),
         }
@@ -584,7 +596,7 @@ mod tests {
 
     #[test]
     fn decoder_rejects_unknown_channel_at_once() {
-        assert_eq!(at_header(Peer::Host, 0x0A, 1), Err(Error::UnknownChannel(0x0A)));
+        assert_eq!(at_header(Peer::Host, 0x0B, 1), Err(Error::UnknownChannel(0x0B)));
         assert_eq!(at_header(Peer::Host, 0x00, 0), Err(Error::UnknownChannel(0x00)));
     }
 
@@ -667,6 +679,18 @@ mod tests {
             assert_eq!(at_header(Peer::Client, channel as u8, 1), Ok(None));
             assert_eq!(at_header(Peer::Host, channel as u8, 1), Ok(None));
         }
+        assert_eq!(at_header(Peer::Client, 0x0A, TUNNEL_HEADER_LEN), Ok(None));
+        assert_eq!(at_header(Peer::Host, 0x0A, TUNNEL_HEADER_LEN), Ok(None));
+    }
+
+    #[test]
+    fn tunnel_holds_a_header_and_at_most_16_kib() {
+        assert_eq!(at_header(Peer::Host, 0x0A, TUNNEL_HEADER_LEN - 1), Err(Error::Malformed(Channel::Tunnel)));
+        assert_eq!(at_header(Peer::Host, 0x0A, TUNNEL_HEADER_LEN + MAX_TUNNEL_DATA), Ok(None));
+        assert_eq!(
+            at_header(Peer::Client, 0x0A, TUNNEL_HEADER_LEN + MAX_TUNNEL_DATA + 1),
+            Err(Error::Oversize { channel: Channel::Tunnel, length: TUNNEL_HEADER_LEN + MAX_TUNNEL_DATA + 1 })
+        );
     }
 
     #[test]
@@ -778,13 +802,13 @@ mod tests {
         assert_eq!(bytes, vec![0x03, 1, 2, 3, 4, b'o', b'p']);
         assert_eq!(Datagram::decode(Bytes::from(bytes)).unwrap(), datagram);
         assert_eq!(Datagram::decode(Bytes::from_static(&[3, 0, 0])), Err(Error::Truncated));
-        assert_eq!(Datagram::decode(Bytes::from_static(&[0x0A, 0, 0, 0, 0])), Err(Error::UnknownChannel(0x0A)));
+        assert_eq!(Datagram::decode(Bytes::from_static(&[0x0B, 0, 0, 0, 0])), Err(Error::UnknownChannel(0x0B)));
     }
 
     #[test]
     fn datagrams_carry_only_audio_and_input() {
         assert!(Datagram::decode(Bytes::from_static(&[0x04, 0, 0, 0, 0, 1])).is_ok());
-        for channel in [Channel::Control, Channel::Video, Channel::Blob, Channel::Ping, Channel::Report, Channel::VideoPart] {
+        for channel in [Channel::Control, Channel::Video, Channel::Blob, Channel::Ping, Channel::Report, Channel::VideoPart, Channel::Tunnel] {
             let bytes = Bytes::from(vec![channel as u8, 0, 0, 0, 0]);
             assert_eq!(Datagram::decode(bytes), Err(Error::UnexpectedChannel(channel)));
         }

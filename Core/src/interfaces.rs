@@ -12,11 +12,8 @@ pub(crate) struct Interface {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub index: Option<u32>,
     pub ip: IpAddr,
-    /// Turned on.
-    pub up: bool,
     /// Turned on and carrying traffic.
     pub running: bool,
-    pub loopback: bool,
 }
 
 /// Interfaces that carry a tunnel, an overlay (Tailscale has its own way), a virtual machine's network, a Thunderbolt
@@ -74,9 +71,7 @@ pub(crate) fn all() -> Vec<Interface> {
             Some(Interface {
                 index: nix::net::if_::if_nametoindex(ifa.interface_name.as_str()).ok(),
                 ip,
-                up: ifa.flags.contains(InterfaceFlags::IFF_UP),
                 running: ifa.flags.contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING),
-                loopback: ifa.flags.contains(InterfaceFlags::IFF_LOOPBACK),
                 name: ifa.interface_name,
             })
         })
@@ -102,9 +97,7 @@ pub(crate) fn all() -> Vec<Interface> {
         .map(|adapter| Interface {
             index: adapter.index,
             ip: adapter.ip(),
-            up: adapter.is_oper_up(),
             running: adapter.is_oper_up(),
-            loopback: adapter.is_loopback(),
             name: adapter.name,
         })
         .collect()

@@ -47,6 +47,8 @@ eframe = { version = "0.38", default-features = false, features = [
 ] }
 tray-icon = "0.28"
 raw-window-handle = "0.6"
+# The welcome guide's QR code for the download page; no image crates.
+qrcode = { version = "0.14", default-features = false }
 # This PC's addresses, for the panel; mdns-sd finds them the same way.
 if-addrs = "0.15"
 
@@ -88,6 +90,7 @@ features = [
     "Win32_System_Variant",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",

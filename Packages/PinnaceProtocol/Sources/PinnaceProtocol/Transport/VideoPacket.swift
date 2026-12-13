@@ -22,17 +22,17 @@ public struct VideoPacket: Equatable, Sendable {
     self.nalUnits = nalUnits
   }
 
-  /// Reads a packet, failing unless its flags are 0 or 1 and one or more NAL units, none empty, fill it exactly.
-  public init(_ payload: Data) throws(WireError) {
+  /// Reads a packet, nil unless its flags are 0 or 1 and one or more NAL units, none empty, fill it exactly.
+  public init?(_ payload: Data) {
     let nalUnits = Data(payload.dropFirst(Self.headerLength))
     guard let header = decodeVideoHeader(header: payload.prefix(Self.headerLength)),
           Self.unitRanges(in: nalUnits) != nil
-    else { throw .malformed(.video) }
+    else { return nil }
     self.init(keyframe: header.keyframe, sequence: header.sequence, sentAt: header.sentAt, nalUnits: nalUnits)
   }
 
   public func encode() -> Data {
-    encodeVideoHeader(header: VideoHeader(keyframe: keyframe, sequence: sequence, sentAt: sentAt)) + nalUnits
+    VideoHeader(keyframe: keyframe, sequence: sequence, sentAt: sentAt).encode() + nalUnits
   }
 
   /// The NAL units without their lengths; none for units that don't parse, which no decoded packet holds.
@@ -40,7 +40,7 @@ public struct VideoPacket: Equatable, Sendable {
     (Self.unitRanges(in: nalUnits) ?? []).map { Data(nalUnits[$0]) }
   }
 
-  private static let headerLength = 13
+  private static let headerLength = Int(videoHeaderLen())
 
   /// Where each unit lies in `nalUnits`, past its length; nil unless one or more, none empty, fill it exactly.
   private static func unitRanges(in nalUnits: Data) -> [Range<Data.Index>]? {
