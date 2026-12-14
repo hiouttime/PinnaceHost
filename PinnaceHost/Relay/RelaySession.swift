@@ -641,7 +641,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       frameSpread: options.frameSpread,
       fitsContent: options.fitsContent,
       fullChromaAllowed: options.fullChroma,
-      highDynamicRange: options.hdr && start.highDynamicRange,
+      hdrAllowed: options.hdr && start.highDynamicRange,
       audio: options.audio,
       queue: queue,
       // Pictures go out whole: the core splits each into parts, so sound and replies go between them.

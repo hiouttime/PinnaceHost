@@ -21,9 +21,9 @@ private let log = Logger.host("ScreenStreamer")
 /// interval the encoder keeps every frame close to what the bitrate carries in it, so a sudden scroll blurs rather than
 /// lags; above it low-latency rate control spends what motion needs, and a scroll's first frames run to a few
 /// intervals. The frame rate follows the bitrate; the video's size and chroma only step down once it has stayed low.
-/// For a phone with an HDR screen the video is 10-bit BT.2100 HLG throughout, from ScreenCaptureKit's canonical HDR
-/// capture, though the stream names only its BT.2020 primaries; see `encoder(for:)`. Everything runs on `queue`, the
-/// session's own, which callers must be on too.
+/// For a phone with an HDR screen the video is 10-bit BT.2100 HLG, from ScreenCaptureKit's canonical HDR capture, while
+/// anything on the display is HDR (see `HDRContentWatcher`), and names only its BT.2020 primaries (see `encoder(for:)`).
+/// Everything runs on `queue`, the session's own, which callers must be on too.
 public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
   private static let minimumBitrate = 400_000
   private static let startBitrate = 20_000_000
@@ -59,18 +59,21 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var sent = (start: ContinuousClock.now, bytes: 0)
   /// The phone decodes 4:4:4.
   private let fullChromaAllowed: Bool
-  /// The phone's screen shows HDR.
-  private let highDynamicRange: Bool
+  /// The phone's screen shows HDR, so the video may be.
+  private let hdrAllowed: Bool
+  /// Turns `quality.hdr` on while the display shows HDR content, when `hdrAllowed`.
+  private var watcher: HDRContentWatcher?
   /// Network resolution tier (`1.0`, `0.75`, `0.5`), kept separate from `quality.scale` because a 1x non-HiDPI display
   /// already encodes at its native pixel ratio (< 1.0) even at the top tier.
   private var ladderScale = 1.0
   private var quality: StreamQuality
-  /// The encoder, the size and pixel format of the frames it was made for, and whether each frame is flushed through it.
-  /// Replacing or clearing it first emits the frames still in the old one, so each reports back and `encoding` drains.
-  /// Invalidating with frames in flight may leave some unreported, and each one left counted holds every later frame.
+  /// The encoder, the size, pixel format and range of the frames it was made for, and whether each frame is flushed
+  /// through it. Replacing or clearing it first emits the frames still in the old one, so each reports back and
+  /// `encoding` drains. Invalidating with frames in flight may leave some unreported, and each one left counted holds
+  /// every later frame.
   private var encoder: (
     session: VTCompressionSession,
-    format: (width: Int, height: Int, pixelFormat: OSType),
+    format: (width: Int, height: Int, pixelFormat: OSType, hdr: Bool),
     flushesPerFrame: Bool
   )? {
     didSet {
@@ -104,7 +107,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var lastEncode = ContinuousClock.now - .seconds(1)
   private var needsKeyframe = true
   private var lastCut = ContinuousClock.now - .seconds(10)
-  /// When the video's size or chroma last changed. Each change restarts the capture, which holds frames up for a moment.
+  /// When the video's size, chroma or range last changed. Each change restarts the capture, which holds frames up for a
+  /// moment.
   private var lastReshape = ContinuousClock.now
   /// When the bitrate last allowed the current size and chroma; they step down only once it hasn't for a while.
   private var shapeAllowed = ContinuousClock.now
@@ -161,7 +165,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     frameSpread: Int,
     fitsContent: Bool,
     fullChromaAllowed: Bool,
-    highDynamicRange: Bool,
+    hdrAllowed: Bool,
     audio: Bool,
     queue: DispatchQueue,
     send: @escaping (Channel, Data) -> Void,
@@ -177,7 +181,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     self.frameSpread = max(frameSpread, 1)
     self.fitsContent = fitsContent
     self.fullChromaAllowed = fullChromaAllowed
-    self.highDynamicRange = highDynamicRange
+    self.hdrAllowed = hdrAllowed
     self.sendsAudio = audio
     self.queue = queue
     self.send = send
@@ -185,7 +189,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     self.onFailure = onFailure
     self.backlog = backlog
     let start = Self.initialBitrate(for: maxBitrate)
-    quality = StreamQuality(bitrate: start, fps: 30, fullChroma: false, scale: 1, hdr: highDynamicRange, size: areaSize)
+    quality = StreamQuality(bitrate: start, fps: 30, fullChroma: false, scale: 1, hdr: false, size: areaSize)
     super.init()
     let initial = ladder(for: start)
     ladderScale = initial.tierScale
@@ -223,13 +227,26 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     let stream = SCStream(filter: filter, configuration: configuration(), delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
     try await stream.startCapture()
+    // A switch restarts the capture in the other range; the frames each side of it are told apart in `encoder(for:)`.
+    let watcher = try await hdrAllowed
+      ? HDRContentWatcher(displayID: displayID, filter: filter, queue: queue) { [weak self] hdr in
+        guard let self, !isStopped, hdr != quality.hdr else { return }
+        log.notice("HDR content \(hdr ? "showed" : "went", privacy: .public)")
+        quality.hdr = hdr
+        lastReshape = .now
+        reconfigure()
+        onQuality(quality)
+      }
+      : nil
     queue.async { [self] in
       // The phone went while the capture started: nothing else would stop it, and the Mac would go on recording.
       guard !isStopped else {
         tap.stop()
+        watcher?.stop()
         return stream.stopCapture { _ in }
       }
       self.stream = stream
+      self.watcher = watcher
       if needsReconfigure { reconfigure() }
       systemAudio = tap
       audio = AudioEncoder()
@@ -255,6 +272,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     timer = nil
     stream?.stopCapture { _ in }
     stream = nil
+    watcher?.stop()
+    watcher = nil
     systemAudio?.stop()
     systemAudio = nil
     encoder = nil
@@ -528,13 +547,16 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     if self.encoder?.flushesPerFrame == true { VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: pts) }
   }
 
-  /// The encoder for frames like `frame`, made anew when their size or format changes. Its first frame is a keyframe,
-  /// which carries the new parameter sets.
+  /// The encoder for frames like `frame`, made anew when their size, format or range changes. Its first frame is a
+  /// keyframe, which carries the new parameter sets.
   private func encoder(for frame: CVPixelBuffer) -> VTCompressionSession? {
     let format = (
       width: CVPixelBufferGetWidth(frame),
       height: CVPixelBufferGetHeight(frame),
-      pixelFormat: CVPixelBufferGetPixelFormatType(frame)
+      pixelFormat: CVPixelBufferGetPixelFormatType(frame),
+      // ScreenCaptureKit hands an SDR frame its sRGB color space and an HDR one only an ICC profile. Frames still
+      // queued from before a switch, and 4:4:4 frames, whose pixel format is the same in both, tell only by this.
+      hdr: CVImageBufferGetColorSpace(frame) == nil
     )
     if let encoder, encoder.format == format { return encoder.session }
     guard let session = makeSession(width: format.width, height: format.height) else {
@@ -550,12 +572,12 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       kVTCompressionPropertyKey_AllowFrameReordering: false,
       // Main 4:4:4 10 has no constant; anything else encodes 4:4:4 frames as 4:2:0.
       kVTCompressionPropertyKey_ProfileLevel: fullChroma ? "HEVC_Main44410_AutoLevel" as CFString
-        : highDynamicRange ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel,
+        : format.hdr ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel,
       kVTCompressionPropertyKey_MaxKeyFrameInterval: 36_000,
       kVTCompressionPropertyKey_ExpectedFrameRate: quality.fps,
       kVTCompressionPropertyKey_AverageBitRate: quality.bitrate,
       kVTCompressionPropertyKey_DataRateLimits: rateLimits(quality),
-      kVTCompressionPropertyKey_ColorPrimaries: highDynamicRange
+      kVTCompressionPropertyKey_ColorPrimaries: format.hdr
         ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2,
       // ScreenCaptureKit's own matrix, which it keeps to in HDR whatever it is asked for.
       kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
@@ -563,7 +585,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // SDR declares the sRGB curve it is captured in: declared BT.709, the phone shows its middle tones up to 9 levels
     // lighter. HDR declares none, and the phone takes BT.2020 for HLG: told HLG, normal rate control ignores
     // `DataRateLimits`, and opens a fast scroll with a frame of nine intervals.
-    if !highDynamicRange {
+    if !format.hdr {
       VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_sRGB)
     }
     // Text at QP 22 already looks right; below it the encoder only spends more. On a still screen and on scrolling text
@@ -574,7 +596,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_EncoderID, allocator: nil, valueOut: &encoderID)
     let id = encoderID?.takeRetainedValue() as? String
     log.info(
-      "Encoder \(id ?? "?", privacy: .public) \(format.width)x\(format.height) \(fullChroma ? "4:4:4" : "4:2:0", privacy: .public) \(self.highDynamicRange ? "HDR" : "SDR", privacy: .public) at \(self.quality.bitrate) bps, frames over \(self.frameSpread) intervals\(self.fitsContent ? ", fitting content" : "", privacy: .public)"
+      "Encoder \(id ?? "?", privacy: .public) \(format.width)x\(format.height) \(fullChroma ? "4:4:4" : "4:2:0", privacy: .public) \(format.hdr ? "HDR" : "SDR", privacy: .public) at \(self.quality.bitrate) bps, frames over \(self.frameSpread) intervals\(self.fitsContent ? ", fitting content" : "", privacy: .public)"
     )
     encoder = (session, format, id == Self.intelGPUEncoder)
     return session
@@ -712,7 +734,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     return (
       StreamQuality(
         bitrate: bitrate, fps: min(fast ? 60 : 30, maxFrameRate), fullChroma: fullChroma, scale: tierScale,
-        hdr: highDynamicRange, size: size
+        hdr: quality.hdr, size: size
       ),
       tierScale
     )
@@ -742,15 +764,15 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     configuration.height = quality.size.height
     configuration.sourceRect = base.sourceRect
     configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
-    configuration.pixelFormat = switch (quality.fullChroma, highDynamicRange) {
+    configuration.pixelFormat = switch (quality.fullChroma, quality.hdr) {
     case (true, _): kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
     case (false, true): kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
     case (false, false): kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     }
     // HLG in Display P3 comes out black wherever a color lies beyond P3, as Messages' sent bubbles and the glass over them
     // do on an HDR display; BT.2100 holds them.
-    configuration.colorSpaceName = highDynamicRange ? CGColorSpace.itur_2100_HLG : CGColorSpace.sRGB
-    if highDynamicRange { configuration.captureDynamicRange = .hdrCanonicalDisplay }
+    configuration.colorSpaceName = quality.hdr ? CGColorSpace.itur_2100_HLG : CGColorSpace.sRGB
+    if quality.hdr { configuration.captureDynamicRange = .hdrCanonicalDisplay }
     // ScreenCaptureKit draws the pointer by default; the video never has it, the phone drawing its own where needed.
     configuration.showsCursor = false
     configuration.queueDepth = 5
