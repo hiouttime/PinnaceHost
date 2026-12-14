@@ -157,7 +157,8 @@ The last two are optional, enabling capabilities tied to your own developer and 
   `com.apple.developer.icloud-services`) enables zero-code trust and P2P signaling across devices on your iCloud
   account.
 - `PINNACE_CLOUDFLARE_CLIENT_ID` enables Cloudflare OAuth sign-in with an OAuth client of your own; see
-  `Config/PinnaceHost.xcconfig`. (Embedded Tailscale / Headscale sign-in works without extra build flags.)
+  `Config/PinnaceHost.xcconfig`. (Embedded Tailscale / Headscale sign-in works without extra build flags.) The Windows
+  host takes it from the environment instead, as it is built or run.
 
 ### Tests
 

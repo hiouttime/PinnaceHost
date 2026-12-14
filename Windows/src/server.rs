@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use pinnace_core::wire::UpdateStage;
-use pinnace_ffi::{Connection, Listener, PinnaceError};
+use pinnace_ffi::{Connection, Listener, PinnaceError, UpdateRequest};
 use tokio::sync::watch;
 
 use crate::hub::Hub;
 use crate::session;
-use crate::trust::Trust;
+use crate::trust::{Standing, Trust};
+use crate::updater::Updater;
 
 /// How many connections a host keeps that it hasn't let in, in all and from one address; the oldest makes room.
 const MAX_UNADMITTED: usize = 32;
@@ -44,18 +45,21 @@ pub struct Host {
     pub user_name: String,
     /// The stage every session shows, and who operates the PC.
     pub hub: Arc<Hub>,
+    pub updater: Arc<Updater>,
     connections: Mutex<HashMap<u64, Entry>>,
     next_id: AtomicU64,
 }
 
 impl Host {
     pub fn new(key: String, trust: Arc<Trust>, computer_name: String, user_name: String) -> Arc<Self> {
+        let hub = Hub::new();
         Arc::new(Host {
+            updater: Updater::new(Arc::clone(&hub), Arc::clone(&trust)),
             key,
             trust,
             computer_name,
             user_name,
-            hub: Hub::new(),
+            hub,
             connections: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         })
@@ -72,10 +76,7 @@ impl Host {
             let (host, listener) = (Arc::clone(&self), Arc::clone(&listener));
             async move {
                 while let Ok(request) = listener.next_update().await {
-                    let stage = host.update_stage(&request.peer_key());
-                    tokio::spawn(async move {
-                        let _ = request.send(stage).await;
-                    });
+                    tokio::spawn(Arc::clone(&host).update(request));
                 }
             }
         });
@@ -90,19 +91,25 @@ impl Host {
         accepted
     }
 
-    /// A phone asks this host to update itself (section 3, update stream). A device not approved is refused, as on a Mac; this host
-    /// has no updater yet, so an approved one hears that the update failed and updates the host by hand.
-    fn update_stage(&self, key: &str) -> UpdateStage {
-        match self.trust.standing(key) {
-            crate::trust::Standing::Approved => {
-                log::info!("An approved device asked to update the host, which can't update itself yet");
-                UpdateStage::Failed
-            }
-            crate::trust::Standing::Unknown => {
-                log::info!("Refused an update request from a device not approved");
-                UpdateStage::Refused
-            }
+    /// A phone asks this host to update itself (section 3, update stream), hearing each stage as it comes. A device not
+    /// approved is refused, as on a Mac.
+    async fn update(self: Arc<Self>, request: Arc<UpdateRequest>) {
+        let key = request.peer_key();
+        if self.trust.standing(&key) == Standing::Unknown {
+            log::info!("Refused an update request from a device not approved");
+            let _ = request.send(UpdateStage::Refused).await;
+            return;
         }
+        let (tell, mut stages) = tokio::sync::mpsc::unbounded_channel();
+        let updating = tokio::task::spawn_blocking(move || {
+            self.updater.install_for(&key, |stage| {
+                let _ = tell.send(stage);
+            })
+        });
+        while let Some(stage) = stages.recv().await {
+            let _ = request.send(stage).await;
+        }
+        let _ = updating.await;
     }
 
     fn welcome(self: &Arc<Self>, connection: Arc<Connection>) {

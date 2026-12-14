@@ -11,7 +11,6 @@ compile_error!("Pinnace Host for Windows builds only for Windows.");
 
 mod advertise;
 mod audio;
-mod autostart;
 mod capture;
 mod clipboard;
 mod desk;
@@ -25,6 +24,7 @@ mod i18n;
 mod identity;
 mod input;
 mod input_desktop;
+mod install;
 mod launcher;
 mod menus;
 mod preview;
@@ -39,6 +39,7 @@ mod tailnet;
 mod taskbar;
 mod trust;
 mod ui;
+mod updater;
 mod vdisplay;
 
 use std::sync::Arc;
@@ -71,8 +72,9 @@ enum Mode {
     Agent,
     /// The system service itself, started by Windows.
     Service,
-    InstallService,
-    UninstallService,
+    /// Putting the host in place and registering its service (`install`), as the guide and updates do.
+    Install,
+    Uninstall,
     InstallDisplayDriver,
     UninstallDisplayDriver,
 }
@@ -83,7 +85,11 @@ struct Options {
     pair: bool,
     console: bool,
     background: bool,
+    /// Started by an update in place of the host before it, which it waits for to quit.
+    updated: bool,
     data_dir: Option<std::path::PathBuf>,
+    /// The folder the person chose to install the host in (`--install FOLDER`).
+    install_folder: Option<std::path::PathBuf>,
     test_password: Option<String>,
 }
 
@@ -97,8 +103,18 @@ fn is_test_password(password: &str) -> bool {
 
 fn options() -> anyhow::Result<Options> {
     let mut options =
-        Options { mode: Mode::Host, port: DEFAULT_PORT, pair: false, console: false, background: false, data_dir: None, test_password: None };
-    let mut arguments = std::env::args().skip(1);
+        Options {
+        mode: Mode::Host,
+        port: DEFAULT_PORT,
+        pair: false,
+        console: false,
+        background: false,
+        updated: false,
+        data_dir: None,
+        install_folder: None,
+        test_password: None,
+    };
+    let mut arguments = std::env::args().skip(1).peekable();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--port" => {
@@ -107,12 +123,16 @@ fn options() -> anyhow::Result<Options> {
             "--pair" => options.pair = true,
             service::AGENT => options.mode = Mode::Agent,
             service::SERVICE => options.mode = Mode::Service,
-            "--install-service" => options.mode = Mode::InstallService,
-            "--uninstall-service" => options.mode = Mode::UninstallService,
+            install::INSTALL => {
+                options.mode = Mode::Install;
+                options.install_folder = arguments.next_if(|next| !next.starts_with("--")).map(Into::into);
+            }
+            install::UNINSTALL => options.mode = Mode::Uninstall,
             "--install-display-driver" => options.mode = Mode::InstallDisplayDriver,
             "--uninstall-display-driver" => options.mode = Mode::UninstallDisplayDriver,
             "--console" => options.console = true,
-            autostart::IN_BACKGROUND => options.background = true,
+            service::IN_BACKGROUND => options.background = true,
+            updater::UPDATED => options.updated = true,
             "--data-dir" => {
                 options.data_dir = Some(arguments.next().ok_or_else(|| anyhow::anyhow!("--data-dir needs a folder"))?.into());
             }
@@ -121,9 +141,14 @@ fn options() -> anyhow::Result<Options> {
                 options.test_password =
                     Some(arguments.next().ok_or_else(|| anyhow::anyhow!("--test-password needs a password"))?);
             }
+            // What an update checks its download says, before it replaces this program.
+            "--version" => {
+                println!("{}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             "-h" | "--help" => {
                 println!(
-                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install-service    run as a system service, which reaches the lock screen and UAC prompts (as administrator)\n  --uninstall-service  remove the system service (as administrator)\n  --install-display-driver    install the virtual display driver this host carries (as administrator)\n  --uninstall-display-driver  remove the virtual display driver (as administrator)\n\nIn a console:\n{HELP}"
+                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --version        print this host's version\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install [FOLDER]  install this program in FOLDER, or where it is installed already, else Program Files, as a system service, which reaches the lock screen and UAC prompts, with the virtual display driver (as administrator)\n  --uninstall    remove it, the virtual display driver included\n  --install-display-driver    install the virtual display driver this host carries (as administrator)\n  --uninstall-display-driver  remove the virtual display driver (as administrator)\n\nIn a console:\n{HELP}"
                 );
                 std::process::exit(0);
             }
@@ -154,14 +179,16 @@ fn main() -> anyhow::Result<()> {
     if let Some(dir) = options.data_dir.clone() {
         system::use_data_dir(dir);
     }
-    match options.mode {
-        Mode::InstallService => return exit_with(service::install()),
-        Mode::UninstallService => return exit_with(service::uninstall()),
-        Mode::Agent => system::set_agent(),
-        Mode::Service | Mode::Host | Mode::InstallDisplayDriver | Mode::UninstallDisplayDriver => {}
+    if options.mode == Mode::Agent {
+        system::set_agent();
+    }
+    // Opened again, as from the Start menu, while the host runs or the person has it quit: that host shows its panel.
+    if options.mode == Mode::Host && !options.console && !options.background && !options.updated && show_running_host() {
+        return Ok(());
     }
     let log_name = match options.mode {
         Mode::Service => "service",
+        Mode::Install | Mode::Uninstall => "install",
         Mode::InstallDisplayDriver | Mode::UninstallDisplayDriver => "driver",
         _ => "host",
     };
@@ -175,15 +202,22 @@ fn main() -> anyhow::Result<()> {
         }
     }
     logger.init();
-    match options.mode {
-        Mode::InstallDisplayDriver => return exit_with(driver::install().inspect_err(|error| log::error!("{error}"))),
-        Mode::UninstallDisplayDriver => return exit_with(driver::uninstall().inspect_err(|error| log::error!("{error}"))),
-        _ => {}
+    let done = match options.mode {
+        Mode::Install => Some(install::install(options.install_folder.clone())),
+        Mode::Uninstall => Some(install::uninstall()),
+        Mode::InstallDisplayDriver => Some(driver::install()),
+        Mode::UninstallDisplayDriver => Some(driver::uninstall()),
+        Mode::Host | Mode::Agent | Mode::Service => None,
+    };
+    if let Some(done) = done {
+        return exit_with(done.inspect_err(|error| log::error!("{error:#}")));
     }
     if options.mode == Mode::Service {
         return service::run();
     }
-    if !options.console && !first_instance() {
+    // The service's host may start while the one it replaces, or the one installing it, still quits.
+    let patient = options.updated || system::is_agent();
+    if !options.console && !first_instance(if patient { Duration::from_secs(10) } else { Duration::ZERO }) {
         log::info!("Pinnace Host is running already");
         return Ok(());
     }
@@ -203,13 +237,18 @@ fn main() -> anyhow::Result<()> {
         return runtime.block_on(console(started, listening));
     }
     let _entered = runtime.enter();
+    updater::clean_up();
+    // Only the installed host keeps itself up to date: the program downloaded only installs it.
+    if system::is_agent() {
+        Arc::clone(&started.host.updater).run();
+    }
     let result = ui::run(ui::Panel {
-        host: Arc::clone(&started.host),
         trust: Arc::clone(&started.trust),
         listening: started.listening.clone(),
         computer_name: started.computer_name.clone(),
         tailnet: Arc::clone(&started.tailnet),
         remote: started.remote.clone(),
+        updater: Arc::clone(&started.host.updater),
         background: options.background,
         log_file,
     });
@@ -224,8 +263,22 @@ fn main() -> anyhow::Result<()> {
         }
     }
     log::info!("Quit");
-    // The server's tasks and threads end with the process.
-    std::process::exit(if result.is_ok() { 0 } else { 1 });
+    // The server's tasks and threads end with the process. Only Quit ends the service's host's panel without an error:
+    // the service leaves it quit.
+    std::process::exit(match result {
+        Err(_) => 1,
+        Ok(()) if system::is_agent() => service::QUIT as i32,
+        Ok(()) => 0,
+    });
+}
+
+/// Has the host already running in this session show its panel, or the service start the one the person quit, with
+/// its panel open; whether either was there.
+fn show_running_host() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY: a plain call. The host runs as `SYSTEM`, which may otherwise not bring its panel to the front.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    system::set_event(ui::SHOW) || system::set_event(service::START)
 }
 
 /// Ends an install or uninstall run with its outcome, for whoever ran it: the panel, through its exit code.
@@ -237,14 +290,28 @@ fn exit_with(result: anyhow::Result<()>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether no other Pinnace Host runs in this session, which would hold the port.
-fn first_instance() -> bool {
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+/// Whether no other Pinnace Host runs in this session, which would hold the port, waiting up to `wait` for one to quit,
+/// as the host an update replaces does.
+fn first_instance(wait: Duration) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
-    // SAFETY: the mutex is left open for the life of the process, which is the point.
-    unsafe {
-        let made = CreateMutexW(None, false, windows::core::w!("Local\\PinnaceHost"));
-        made.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
+    let until = Instant::now() + wait;
+    loop {
+        // SAFETY: the mutex is left open for the life of the process, which is the point; one the other host made is
+        // closed again, or it would outlive that host.
+        unsafe {
+            match CreateMutexW(None, false, windows::core::w!("Local\\PinnaceHost")) {
+                Ok(_) if GetLastError() != ERROR_ALREADY_EXISTS => return true,
+                Ok(theirs) => {
+                    let _ = CloseHandle(theirs);
+                }
+                Err(_) => {}
+            }
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
@@ -267,7 +334,7 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
         move |text| hub.copied(text)
     });
     let mut bound = None;
-    let listening = match bind(identity, options.port).await {
+    let listening = match bind(identity, options.port, system::is_agent() || options.updated).await {
         Ok(listener) => {
             let port = listener.port();
             bound = Some(Arc::clone(&listener));
@@ -297,13 +364,17 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
     Ok(Started { host, trust, listening, computer_name, key, tailnet, remote })
 }
 
-/// Listens on `port`. The system service's host waits for it, as a host the user ran may still hold it while the
-/// service starts.
-async fn bind(identity: Arc<pinnace_ffi::Identity>, port: u16) -> Result<Arc<Listener>, pinnace_ffi::PinnaceError> {
+/// Listens on `port`. A `patient` host waits for it: the system service's, as a host the user ran may still hold it
+/// while the service starts, and an updated one, as the host it replaces may still be quitting.
+async fn bind(
+    identity: Arc<pinnace_ffi::Identity>,
+    port: u16,
+    patient: bool,
+) -> Result<Arc<Listener>, pinnace_ffi::PinnaceError> {
     let mut tries = 0;
     loop {
         match Listener::bind(Arc::clone(&identity), port).await {
-            Err(error) if system::is_agent() && tries < 30 => {
+            Err(error) if patient && tries < 30 => {
                 tries += 1;
                 log::info!("Port {port} isn't free yet ({error}); trying again");
                 tokio::time::sleep(Duration::from_secs(2)).await;

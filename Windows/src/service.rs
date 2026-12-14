@@ -6,8 +6,13 @@
 //! (`input_desktop`), and opens what the person asks for, apps, pages and files, as the user signed in at the console
 //! (`system::open_for_user`), never as `SYSTEM`.
 //!
-//! `--install-service` registers the service and starts it; `--uninstall-service` stops and removes it. Both need an
-//! administrator.
+//! Quit from its icon, the host stays quit until someone next signs in, or opens it from the Start menu (`START`). Set
+//! not to open at startup (`opens_at_startup`), the service still starts with Windows, and keeps the host quit until
+//! it is opened from the Start menu; once opened, the host ends with the sign-in it was opened in, as a Mac app whose
+//! login item is off.
+//!
+//! `install` registers the service and starts it, and `uninstall` stops and removes it, as installing the host does
+//! (`install`). Both need an administrator.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -20,21 +25,21 @@ use windows::Win32::Security::{
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
 use windows::Win32::System::Services::{
-    ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService, OpenSCManagerW,
-    OpenServiceW, RegisterServiceCtrlHandlerExW, SC_ACTION, SC_ACTION_RESTART, SC_MANAGER_ALL_ACCESS,
-    SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS,
-    SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_INTERROGATE,
-    SERVICE_CONTROL_SESSIONCHANGE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW,
-    SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING,
-    SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOP_PENDING,
-    SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, StartServiceCtrlDispatcherW, StartServiceW,
-    SetServiceStatus,
+    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
+    OpenSCManagerW, OpenServiceW, QueryServiceStatus, RegisterServiceCtrlHandlerExW, SC_ACTION, SC_ACTION_RESTART,
+    SC_HANDLE, SC_MANAGER_ALL_ACCESS, SC_MANAGER_CONNECT, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN,
+    SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
+    SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SESSIONCHANGE,
+    SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL,
+    SERVICE_FAILURE_ACTIONSW, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS,
+    SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED,
+    SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
 };
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
-    PROCESS_INFORMATION, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess,
+    OpenProcessToken, PROCESS_INFORMATION, ResetEvent, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
-use windows::Win32::System::Threading::CreateProcessAsUserW;
+use windows::Win32::UI::WindowsAndMessaging::{WTS_SESSION_LOGOFF, WTS_SESSION_LOGON};
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 /// The service's name, as `sc` and the Services console know it.
@@ -46,6 +51,14 @@ const DESCRIPTION: &str =
 pub const AGENT: &str = "--agent";
 /// The argument Windows starts the service with.
 pub const SERVICE: &str = "--service";
+/// The argument the host starts in the tray with, its panel closed.
+pub const IN_BACKGROUND: &str = "--background";
+/// The exit code of a host the person quit, which the service leaves quit.
+pub const QUIT: u32 = 0x5155_4954;
+/// Set by the program opened from the Start menu while the host is quit, to start it with its panel open.
+pub const START: PCWSTR = w!("Global\\PinnaceHostStart");
+/// The marker of a host the person set not to open at startup.
+const NOT_AT_STARTUP: &str = "no-open-at-startup";
 
 /// The console session's process ends: started again after this, doubling up to `LONGEST_WAIT` while it keeps ending
 /// within a minute.
@@ -56,6 +69,8 @@ const NO_CONSOLE: u32 = u32::MAX;
 
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static SESSIONS_CHANGED: AtomicBool = AtomicBool::new(false);
+static SIGNED_IN: AtomicBool = AtomicBool::new(false);
+static SIGNED_OUT: AtomicBool = AtomicBool::new(false);
 static STATUS_HANDLE: AtomicUsize = AtomicUsize::new(0);
 
 /// Runs as the service, until Windows stops it. Only Windows' service manager starts a program this way.
@@ -70,7 +85,7 @@ pub fn run() -> anyhow::Result<()> {
         .map_err(|error| anyhow::anyhow!("not started as a service ({error}); see --help"))
 }
 
-unsafe extern "system" fn service_main(_count: u32, _arguments: *mut PWSTR) {
+unsafe extern "system" fn service_main(count: u32, _arguments: *mut PWSTR) {
     // SAFETY: the name is a static string; the handler takes no context.
     let handle = match unsafe { RegisterServiceCtrlHandlerExW(&HSTRING::from(NAME), Some(handler), None) } {
         Ok(handle) => handle,
@@ -83,14 +98,14 @@ unsafe extern "system" fn service_main(_count: u32, _arguments: *mut PWSTR) {
     report(SERVICE_START_PENDING);
     report(SERVICE_RUNNING);
     log::info!("Service started");
-    supervise();
+    supervise(count > 1);
     report(SERVICE_STOPPED);
     log::info!("Service stopped");
 }
 
 unsafe extern "system" fn handler(
     control: u32,
-    _event: u32,
+    event: u32,
     _data: *mut core::ffi::c_void,
     _context: *mut core::ffi::c_void,
 ) -> u32 {
@@ -99,7 +114,15 @@ unsafe extern "system" fn handler(
             STOPPING.store(true, Ordering::SeqCst);
             report(SERVICE_STOP_PENDING);
         }
-        SERVICE_CONTROL_SESSIONCHANGE => SESSIONS_CHANGED.store(true, Ordering::SeqCst),
+        SERVICE_CONTROL_SESSIONCHANGE => {
+            SESSIONS_CHANGED.store(true, Ordering::SeqCst);
+            if event == WTS_SESSION_LOGON {
+                SIGNED_IN.store(true, Ordering::SeqCst);
+            }
+            if event == WTS_SESSION_LOGOFF {
+                SIGNED_OUT.store(true, Ordering::SeqCst);
+            }
+        }
         SERVICE_CONTROL_INTERROGATE => {}
         _ => return 120, // ERROR_CALL_NOT_IMPLEMENTED
     }
@@ -127,8 +150,9 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE) {
     }
 }
 
-/// Keeps the host running in the console's session until the service stops.
-fn supervise() {
+/// Keeps the host running in the console's session until the service stops; opened `now` when installing started the
+/// service, not Windows as it starts.
+fn supervise(now: bool) {
     let program = match std::env::current_exe() {
         Ok(program) => program,
         Err(error) => {
@@ -136,7 +160,16 @@ fn supervise() {
             return;
         }
     };
+    let start = match crate::system::shared_event(START) {
+        Ok(start) => start,
+        Err(error) => {
+            log::error!("The Start menu can't start the host once it is quit: {error}");
+            HANDLE::default()
+        }
+    };
     let mut wait = FIRST_WAIT;
+    let mut with_panel = false;
+    let mut quit = !now && !opens_at_startup();
     while !STOPPING.load(Ordering::SeqCst) {
         // SAFETY: a plain query.
         let session = unsafe { WTSGetActiveConsoleSessionId() };
@@ -144,9 +177,16 @@ fn supervise() {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
+        // Checked once the host has ended, which it may before Windows says its sign-in ended.
+        if std::mem::take(&mut quit) || SIGNED_OUT.swap(false, Ordering::SeqCst) && !opens_at_startup() {
+            with_panel = sleep_while_quit(start, session);
+            // Signing out while it is quit doesn't quit it again once opened.
+            SIGNED_OUT.store(false, Ordering::SeqCst);
+            continue;
+        }
         SESSIONS_CHANGED.store(false, Ordering::SeqCst);
         let started = Instant::now();
-        match launch(&program, session) {
+        match launch(&program, session, std::mem::take(&mut with_panel)) {
             Ok(process) => {
                 log::info!("Started the host in session {session}");
                 let ended = watch(process, session);
@@ -154,8 +194,13 @@ fn supervise() {
                 unsafe {
                     let _ = CloseHandle(process);
                 }
-                if !ended {
-                    continue;
+                match ended {
+                    None => continue,
+                    Some(QUIT) => {
+                        quit = true;
+                        continue;
+                    }
+                    Some(_) => {}
                 }
             }
             Err(error) => log::error!("Couldn't start the host in session {session}: {error}"),
@@ -171,9 +216,34 @@ fn supervise() {
     }
 }
 
-/// Waits for `process`: true when it ended by itself, false when it was ended here, as the service stops or the console
-/// passes to another session.
-fn watch(process: HANDLE, session: u32) -> bool {
+/// Waits while the host is quit: until the program is opened from the Start menu, which is the one that wants the panel
+/// open (true), or, as it opens at startup, someone signs in or the console passes to another session.
+fn sleep_while_quit(start: HANDLE, session: u32) -> bool {
+    let at_sign_in = opens_at_startup();
+    let when = if at_sign_in { "at the next sign-in, or " } else { "" };
+    log::info!("The host in session {session} is quit; it starts again {when}from the Start menu");
+    SIGNED_IN.store(false, Ordering::SeqCst);
+    // SAFETY: the event this service made, or none, which every call here fails on.
+    unsafe {
+        let _ = ResetEvent(start);
+        while !STOPPING.load(Ordering::SeqCst) {
+            if WaitForSingleObject(start, 500) == WAIT_OBJECT_0 {
+                return true;
+            }
+            if start.is_invalid() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            if at_sign_in && (SIGNED_IN.swap(false, Ordering::SeqCst) || WTSGetActiveConsoleSessionId() != session) {
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// Waits for `process`: its exit code when it ended by itself, none when it was ended here, as the service stops or the
+/// console passes to another session.
+fn watch(process: HANDLE, session: u32) -> Option<u32> {
     loop {
         // SAFETY: a live process handle.
         if unsafe { WaitForSingleObject(process, 500) } == WAIT_OBJECT_0 {
@@ -183,7 +253,7 @@ fn watch(process: HANDLE, session: u32) -> bool {
                 let _ = GetExitCodeProcess(process, &mut code);
             }
             log::warn!("The host in session {session} ended ({code})");
-            return true;
+            return Some(code);
         }
         let stopping = STOPPING.load(Ordering::SeqCst);
         // SAFETY: a plain query.
@@ -197,13 +267,13 @@ fn watch(process: HANDLE, session: u32) -> bool {
                 let _ = TerminateProcess(process, 0);
                 WaitForSingleObject(process, 5000);
             }
-            return false;
+            return None;
         }
     }
 }
 
-/// Starts the host as `SYSTEM` in `session`, on its user's desktop.
-fn launch(program: &std::path::Path, session: u32) -> windows::core::Result<HANDLE> {
+/// Starts the host as `SYSTEM` in `session`, on its user's desktop, in the tray unless `with_panel`.
+fn launch(program: &std::path::Path, session: u32, with_panel: bool) -> windows::core::Result<HANDLE> {
     // SAFETY: every handle is closed below; strings and blocks outlive the calls that read them.
     unsafe {
         let mut own = HANDLE::default();
@@ -222,11 +292,9 @@ fn launch(program: &std::path::Path, session: u32) -> windows::core::Result<HAND
             SetTokenInformation(token, TokenSessionId, (&raw const session).cast(), size_of::<u32>() as u32)?;
             let mut environment = std::ptr::null_mut();
             CreateEnvironmentBlock(&mut environment, Some(token), false)?;
+            let background = if with_panel { "" } else { IN_BACKGROUND };
             let mut command: Vec<u16> =
-                format!("\"{}\" {AGENT} {}", program.display(), crate::autostart::IN_BACKGROUND)
-                    .encode_utf16()
-                    .chain(Some(0))
-                    .collect();
+                format!("\"{}\" {AGENT} {background}", program.display()).encode_utf16().chain(Some(0)).collect();
             let desktop = w!("winsta0\\default");
             let startup = STARTUPINFOW {
                 cb: size_of::<STARTUPINFOW>() as u32,
@@ -257,38 +325,53 @@ fn launch(program: &std::path::Path, session: u32) -> windows::core::Result<HAND
     }
 }
 
-/// Registers the service to start with Windows, starting it again if it fails, and starts it. The host no longer opens
-/// at sign-in on its own: the service starts it.
-pub fn install() -> anyhow::Result<()> {
-    let program = std::env::current_exe()?;
+/// Registers the service to start `program` with Windows, starting it again if it fails, and starts it. Run stopped
+/// (`stop`), as installing does.
+pub fn install(program: &std::path::Path) -> anyhow::Result<()> {
     let command = HSTRING::from(format!("\"{}\" {SERVICE}", program.display()));
-    // SAFETY: handles are closed below; strings and structures outlive the calls that read them.
+    let display_name = HSTRING::from(DISPLAY_NAME);
+    // SAFETY: handles close as they drop; strings and structures outlive the calls that read them.
     unsafe {
-        let manager = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS)?;
-        let service = match OpenServiceW(manager, &HSTRING::from(NAME), SERVICE_ALL_ACCESS) {
-            Ok(service) => service,
-            Err(_) => CreateServiceW(
-                manager,
-                &HSTRING::from(NAME),
-                &HSTRING::from(DISPLAY_NAME),
-                SERVICE_ALL_ACCESS,
-                SERVICE_WIN32_OWN_PROCESS,
-                SERVICE_AUTO_START,
-                SERVICE_ERROR_NORMAL,
-                &command,
-                PCWSTR::null(),
-                None,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                PCWSTR::null(),
-            )
-            .inspect_err(|_| {
-                let _ = CloseServiceHandle(manager);
-            })?,
+        let service = match open(SERVICE_ALL_ACCESS)? {
+            // Installed before, perhaps from another folder: points it at `program`.
+            Some(service) => {
+                ChangeServiceConfigW(
+                    service.0,
+                    SERVICE_WIN32_OWN_PROCESS,
+                    SERVICE_AUTO_START,
+                    SERVICE_ERROR_NORMAL,
+                    &command,
+                    PCWSTR::null(),
+                    None,
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    &display_name,
+                )?;
+                service
+            }
+            None => {
+                let manager = Managed(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS)?);
+                Managed(CreateServiceW(
+                    manager.0,
+                    &HSTRING::from(NAME),
+                    &display_name,
+                    SERVICE_ALL_ACCESS,
+                    SERVICE_WIN32_OWN_PROCESS,
+                    SERVICE_AUTO_START,
+                    SERVICE_ERROR_NORMAL,
+                    &command,
+                    PCWSTR::null(),
+                    None,
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                )?)
+            }
         };
         let mut description: Vec<u16> = DESCRIPTION.encode_utf16().chain(Some(0)).collect();
         let described = SERVICE_DESCRIPTIONW { lpDescription: PWSTR(description.as_mut_ptr()) };
-        let _ = ChangeServiceConfig2W(service, SERVICE_CONFIG_DESCRIPTION, Some((&raw const described).cast()));
+        let _ = ChangeServiceConfig2W(service.0, SERVICE_CONFIG_DESCRIPTION, Some((&raw const described).cast()));
         // Started again 5 seconds after it fails, each time; the count of failures resets after a day.
         let mut actions = [SC_ACTION { Type: SC_ACTION_RESTART, Delay: 5000 }; 3];
         let failures = SERVICE_FAILURE_ACTIONSW {
@@ -297,64 +380,84 @@ pub fn install() -> anyhow::Result<()> {
             lpsaActions: actions.as_mut_ptr(),
             ..Default::default()
         };
-        let _ = ChangeServiceConfig2W(service, SERVICE_CONFIG_FAILURE_ACTIONS, Some((&raw const failures).cast()));
-        let started = StartServiceW(service, None);
-        let _ = CloseServiceHandle(service);
-        let _ = CloseServiceHandle(manager);
-        if let Err(error) = started {
-            // Already running is fine.
-            if error.code() != windows::Win32::Foundation::ERROR_SERVICE_ALREADY_RUNNING.to_hresult() {
-                return Err(error.into());
-            }
-        }
-    }
-    if crate::autostart::is_on() {
-        let _ = crate::autostart::set(false);
+        let _ = ChangeServiceConfig2W(service.0, SERVICE_CONFIG_FAILURE_ACTIONS, Some((&raw const failures).cast()));
+        // With an argument, which Windows starting the service gives none: the host opens now, whatever it opens at.
+        StartServiceW(service.0, Some(&[w!("installed")]))?;
     }
     log::info!("Installed and started the system service");
     Ok(())
 }
 
+/// Stops the service, and the host it started with it, waiting until it has. Not installed or not running is fine.
+pub fn stop() -> anyhow::Result<()> {
+    let Some(service) = open(SERVICE_STOP | SERVICE_QUERY_STATUS)? else {
+        return Ok(());
+    };
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut status = SERVICE_STATUS::default();
+    // SAFETY: a live handle; the status is written in place. Asking a stopped service to stop fails, which is fine.
+    unsafe {
+        let _ = ControlService(service.0, SERVICE_CONTROL_STOP, &mut status);
+        loop {
+            QueryServiceStatus(service.0, &mut status)?;
+            if status.dwCurrentState == SERVICE_STOPPED {
+                return Ok(());
+            }
+            anyhow::ensure!(Instant::now() < until, "the system service didn't stop within 30 seconds");
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+}
+
 /// Stops the service and removes it. Not installed is fine.
 pub fn uninstall() -> anyhow::Result<()> {
-    // SAFETY: handles are closed below.
-    unsafe {
-        let manager = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS)?;
-        let service = match OpenServiceW(manager, &HSTRING::from(NAME), SERVICE_ALL_ACCESS) {
-            Ok(service) => service,
-            Err(error) => {
-                let _ = CloseServiceHandle(manager);
-                if error.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() {
-                    return Ok(());
-                }
-                return Err(error.into());
-            }
-        };
-        let mut status = SERVICE_STATUS::default();
-        let _ = ControlService(service, SERVICE_CONTROL_STOP, &mut status);
-        let deleted = DeleteService(service);
-        let _ = CloseServiceHandle(service);
-        let _ = CloseServiceHandle(manager);
-        deleted?;
-    }
+    stop()?;
+    let Some(service) = open(SERVICE_ALL_ACCESS)? else {
+        return Ok(());
+    };
+    // SAFETY: a live handle.
+    unsafe { DeleteService(service.0)? };
     log::info!("Removed the system service");
     Ok(())
 }
 
+/// Whether the service opens the host as Windows starts and at each sign-in: unless turned off.
+pub fn opens_at_startup() -> bool {
+    !crate::system::data_dir().join(NOT_AT_STARTUP).exists()
+}
+
+pub fn set_opens_at_startup(on: bool) {
+    let marker = crate::system::data_dir().join(NOT_AT_STARTUP);
+    let changed = if on { std::fs::remove_file(&marker) } else { std::fs::write(&marker, b"") };
+    if let Err(error) = changed {
+        log::warn!("Couldn't turn opening at startup {}: {error}", if on { "on" } else { "off" });
+    }
+}
+
 /// Whether the service is installed, which any user may ask.
 pub fn is_installed() -> bool {
-    use windows::Win32::System::Services::SC_MANAGER_CONNECT;
-    // SAFETY: handles are closed below.
+    open(SERVICE_QUERY_STATUS).is_ok_and(|service| service.is_some())
+}
+
+/// The service, opened for `access`; none when it isn't installed.
+fn open(access: u32) -> windows::core::Result<Option<Managed>> {
+    // SAFETY: handles close as they drop.
     unsafe {
-        let Ok(manager) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) else {
-            return false;
-        };
-        let service = OpenServiceW(manager, &HSTRING::from(NAME), SERVICE_QUERY_STATUS);
-        let installed = service.is_ok();
-        if let Ok(service) = service {
-            let _ = CloseServiceHandle(service);
+        let manager = Managed(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT)?);
+        match OpenServiceW(manager.0, &HSTRING::from(NAME), access) {
+            Ok(service) => Ok(Some(Managed(service))),
+            Err(error) if error.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => Ok(None),
+            Err(error) => Err(error),
         }
-        let _ = CloseServiceHandle(manager);
-        installed
+    }
+}
+
+/// A handle from the service manager, closed when dropped.
+struct Managed(SC_HANDLE);
+
+impl Drop for Managed {
+    fn drop(&mut self) {
+        // SAFETY: a handle the service manager gave, closed once.
+        let _ = unsafe { CloseServiceHandle(self.0) };
     }
 }

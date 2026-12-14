@@ -111,26 +111,18 @@ impl Hub {
         hub
     }
 
-    /// The devices showing the stage, by name, and whether each operates the PC, for the panel.
-    pub fn viewers(&self) -> Vec<(String, bool)> {
-        let inner = self.inner();
-        let mut viewers: Vec<_> = inner
-            .viewers
-            .iter()
-            .map(|(id, viewer)| (*id, viewer.name.clone(), inner.controller == Some(*id)))
-            .collect();
-        viewers.sort_by_key(|(id, ..)| *id);
-        viewers.into_iter().map(|(_, name, controls)| (name, controls)).collect()
-    }
-
     /// Whether a phone is connected, so remote access checks its mailbox less often.
     pub fn in_session(&self) -> bool {
         !self.inner().viewers.is_empty()
     }
 
-    /// Whether the stage is a display of the phone's own, not the PC's monitor.
-    pub fn has_display(&self) -> bool {
-        self.inner().display.is_some()
+    /// Whether restarting the host would cut off a phone other than the one with `except` (any phone, for none): one
+    /// watching, a stage being made for one, or, for none, the stage kept for one whose connection dropped.
+    pub fn busy(&self, except: Option<&str>) -> bool {
+        let inner = self.inner();
+        inner.viewers.values().any(|viewer| except != Some(viewer.key.as_str()))
+            || (except.is_none() && inner.spare.is_some())
+            || self.making.try_lock().is_err()
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {

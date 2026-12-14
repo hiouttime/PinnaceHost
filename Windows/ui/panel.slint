@@ -1,0 +1,734 @@
+// The tray panel, as the Mac host's popover, for a taskbar at the bottom of the screen.
+//
+// The window keeps one size, room for the tallest panel and its shadow, and is clear around the panel; the panel draws
+// itself in it, so that nothing is ever resized while it moves. It rests on the taskbar side: its bottom, where the
+// tab picker and the footer are, stays put, and it grows and shrinks upward. What opens in it opens downward from the
+// row that opens it while the panel's top rises by as much, so what is under that row stays where it is and what is
+// over it, the header too, moves up. It comes up from a little below where it rests, from behind the taskbar, fading
+// in, and goes back down the same way.
+
+import { Button, CheckBox, Switch, Spinner, LineEdit } from "std-widgets.slint";
+import {
+    Theme, Words, Host, Channel, Way, Glyph, Emblem, Clickable, IconButton, CopyButton, TextButton, PairButton, Card,
+    DeviceCard, Divider, Reveal, Row, InstallState, Hint, Mono, TailscaleControls, CloudflareControls,
+} from "common.slint";
+
+// A tab, over the others in the same place. The one going is gone fast and the one coming fades in as it goes, so
+// the two are never seen over each other, nor nothing between them.
+component Tab inherits VerticalLayout {
+    in property <bool> selected;
+    y: 0;
+    height: self.preferred-height;
+    padding-left: 12px;
+    padding-right: 12px;
+    opacity: root.selected ? 1 : 0;
+    visible: self.opacity > 0;
+    animate opacity {
+        duration: root.selected ? 180ms : 90ms;
+        delay: root.selected ? 60ms : 0ms;
+    }
+}
+
+// A group's header over its card, and what acts on the group after it.
+component Caption inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 4px;
+    Text {
+        text: root.text;
+        color: Theme.secondary;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-stretch: 1;
+        vertical-alignment: center;
+    }
+    @children
+}
+
+// A row of Connections: its way's mark, name and state, and a chevron; a click opens what it has in place under it.
+// One row is open at a time, but a row held open (something under way in it) stays open whichever is opened.
+component ChannelRow inherits VerticalLayout {
+    in property <int> index;
+    in-out property <int> expanded;
+    in property <Way> way;
+    in property <string> glyph;
+    in property <string> title;
+    in property <Channel> channel;
+    property <bool> open: root.expanded == root.index || root.channel.held;
+    if root.index > 0: Divider { }
+    Clickable {
+        height: 52px;
+        radius: 0;
+        clicked => {
+            root.expanded = root.open ? -1 : root.index;
+        }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 6px;
+            spacing: 14px;
+            VerticalLayout {
+                alignment: center;
+                Emblem {
+                    way: root.way;
+                    lit: root.channel.lit;
+                    glyph: root.glyph;
+                    tint: Theme.secondary;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 14px;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.channel.subtitle;
+                    color: root.channel.warns ? Theme.caution : Theme.secondary;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+            if root.channel.copy != "": VerticalLayout {
+                alignment: center;
+                CopyButton {
+                    text: root.channel.copy;
+                }
+            }
+            // The chevron turns over as the row opens.
+            Glyph {
+                width: 24px;
+                text: "\u{E70D}";
+                font-size: 11px;
+                color: Theme.secondary;
+                transform-rotation: root.open ? 180deg : 0deg;
+                animate transform-rotation { duration: Theme.resize; easing: Theme.decelerate; }
+            }
+        }
+    }
+    Reveal {
+        open: root.open;
+        // Indented past the row's icon.
+        VerticalLayout {
+            padding-left: 48px;
+            padding-right: 12px;
+            padding-bottom: 12px;
+            spacing: 8px;
+            @children
+        }
+    }
+}
+
+// The ways a phone reaches this PC, and how the network treats reaching it from afar.
+component Connections inherits Tab {
+    in-out property <int> expanded: -1;
+    Card {
+        ChannelRow {
+            index: 0;
+            expanded <=> root.expanded;
+            way: Way.lan;
+            title: Words.t("LocalNetwork");
+            channel: Host.lan;
+            for address in Host.addresses: HorizontalLayout {
+                spacing: 4px;
+                CheckBox {
+                    checked: address.shown;
+                    toggled => {
+                        Host.show-address(address.ip, self.checked);
+                    }
+                }
+                Mono {
+                    text: address.ip;
+                    color: address.shown ? Theme.text : Theme.tertiary;
+                }
+                CopyButton {
+                    text: address.ip;
+                }
+            }
+            if Host.addresses.length == 0: Hint {
+                text: Words.t("NoLocalNetwork");
+            }
+            Divider { }
+            HorizontalLayout {
+                Mono {
+                    text: Host.local-name;
+                    color: Theme.secondary;
+                }
+                CopyButton {
+                    text: Host.local-name;
+                }
+            }
+        }
+        ChannelRow {
+            index: 1;
+            expanded <=> root.expanded;
+            way: Way.tailscale;
+            title: "Tailscale";
+            channel: Host.tailnet;
+            Hint {
+                text: Words.t("TailscaleHint");
+            }
+            TailscaleControls { }
+        }
+        if Host.has-cloudflare: ChannelRow {
+            index: 2;
+            expanded <=> root.expanded;
+            way: Way.cloudflare;
+            title: "Cloudflare";
+            channel: Host.remote;
+            Hint {
+                text: Words.t("CloudflareHint");
+            }
+            CloudflareControls { }
+        }
+        ChannelRow {
+            index: 3;
+            expanded <=> root.expanded;
+            glyph: "\u{E701}";
+            title: Words.t("NatTitle");
+            channel: Host.nat;
+            if Host.nat-detail != "": Hint {
+                text: Host.nat-detail;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                if Host.nat-improve: TextButton {
+                    text: Words.t("NatImprove");
+                    clicked => {
+                        Host.nat-help();
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    text: Words.t("NatProbeAgain");
+                    enabled: !Host.nat-probing;
+                    clicked => {
+                        Host.probe();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The phones and tablets let in, and letting in another with a code.
+component Devices inherits Tab {
+    // The key of the device being renamed, if one is.
+    in-out property <string> renaming;
+    spacing: 6px;
+    Caption {
+        text: Words.t("PairedManually");
+        PairButton { }
+    }
+    DeviceCard {
+        for device[index] in Host.devices: VerticalLayout {
+            if index > 0: Divider { }
+            HorizontalLayout {
+                height: 48px;
+                padding-left: 14px;
+                padding-right: 6px;
+                spacing: 14px;
+                Glyph {
+                    width: 20px;
+                    text: device.glyph;
+                    color: Theme.secondary;
+                }
+                if root.renaming != device.key: HorizontalLayout {
+                    spacing: 14px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Text {
+                            width: parent.width;
+                            text: device.name;
+                            color: Theme.text;
+                            font-size: 14px;
+                            overflow: elide;
+                        }
+                        TouchArea {
+                            double-clicked => {
+                                root.renaming = device.key;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            glyph: "\u{E70F}";
+                            clicked => {
+                                root.renaming = device.key;
+                            }
+                        }
+                    }
+                }
+                // Enter or the check keeps the name; Escape, or anything else, leaves it as it was.
+                if root.renaming == device.key: HorizontalLayout {
+                    spacing: 14px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        editor := LineEdit {
+                            text: device.name;
+                            font-size: 13px;
+                            init => {
+                                self.focus();
+                                self.select-all();
+                            }
+                            accepted(text) => {
+                                Host.rename(device.key, text);
+                                root.renaming = "";
+                            }
+                            key-pressed(event) => {
+                                if event.text == Key.Escape {
+                                    root.renaming = "";
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            glyph: "\u{E73E}";
+                            clicked => {
+                                Host.rename(device.key, editor.text);
+                                root.renaming = "";
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        glyph: "\u{E711}";
+                        clicked => {
+                            Host.remove(device.key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Settings inherits Tab {
+    spacing: 6px;
+    Caption {
+        text: Words.t("PermissionsAndExtensions");
+    }
+    Card {
+        Row {
+            title: Words.t("SystemService");
+            detail: Host.service.detail;
+            note: Host.service.note;
+            InstallState {
+                state: Host.service;
+                installs: true;
+                install => {
+                    Host.enable-service();
+                }
+            }
+        }
+        Divider { }
+        Row {
+            title: Words.t("VirtualDisplay");
+            note: Host.display.note;
+            InstallState {
+                state: Host.display;
+                installs: true;
+                install => {
+                    Host.enable-display();
+                }
+            }
+        }
+    }
+    Caption {
+        padding-top: 6px;
+        text: Words.t("General");
+    }
+    Card {
+        // The system service opens the host, so only its host has this.
+        if Host.service.done: Row {
+            title: Words.t("OpenAtStartup");
+            Switch {
+                checked: Host.opens-at-startup;
+                toggled => {
+                    Host.set-opens-at-startup(self.checked);
+                }
+            }
+        }
+        if Host.service.done: Divider { }
+        Row {
+            title: Words.t("AutomaticUpdates");
+            Switch {
+                checked: Host.updates.automatic;
+                toggled => {
+                    Host.set-automatic-updates(self.checked);
+                }
+            }
+        }
+    }
+}
+
+// Keeping up to date, beside the version, as the Mac host's: a link to look, a spinner while it looks or installs, a
+// moment's "Up to date", the newer version to install, and why it failed.
+component UpdateStatus inherits HorizontalLayout {
+    spacing: 6px;
+    if Host.updates.phase == 5: Glyph {
+        text: "\u{E7BA}";
+        color: Theme.caution;
+        font-size: 12px;
+    }
+    if Host.updates.phase == 1 || Host.updates.phase == 4: VerticalLayout {
+        alignment: center;
+        Spinner {
+            indeterminate: true;
+            width: 16px;
+            height: 16px;
+        }
+    }
+    if Host.updates.phase == 2 || Host.updates.phase == 4 || Host.updates.phase == 5: Text {
+        text: Host.updates.text;
+        color: Host.updates.phase == 5 ? Theme.caution : Theme.secondary;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+        min-width: 24px;
+    }
+    if Host.updates.phase == 3: VerticalLayout {
+        alignment: center;
+        Button {
+            text: Host.updates.text;
+            primary: true;
+            clicked => {
+                Host.install-update();
+            }
+        }
+    }
+    if Host.updates.phase == 0 || Host.updates.phase == 5: VerticalLayout {
+        alignment: center;
+        TextButton {
+            text: Words.t("CheckForUpdates");
+            clicked => {
+                Host.check-for-updates();
+            }
+        }
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+    }
+}
+
+// Windows' segmented control (`SelectorBar`): the selection slides under the tabs.
+component Picker {
+    in property <[string]> items;
+    in-out property <int> selected;
+    height: 32px;
+    Rectangle {
+        border-radius: 6px;
+        background: Theme.track;
+    }
+    Rectangle {
+        x: 2px + root.selected * self.width;
+        y: 2px;
+        width: (root.width - 4px) / root.items.length;
+        height: root.height - 4px;
+        border-radius: 4px;
+        background: Theme.thumb;
+        drop-shadow-blur: 2px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000026;
+        animate x { duration: Theme.resize; easing: Theme.decelerate; }
+    }
+    HorizontalLayout {
+        padding: 2px;
+        for item[index] in root.items: TouchArea {
+            clicked => {
+                root.selected = index;
+            }
+            Text {
+                text: item;
+                font-size: 13px;
+                font-weight: root.selected == index ? 600 : 400;
+                color: root.selected == index ? Theme.text : Theme.secondary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// The panel is all that shows: the window is clear around it, frameless, and takes no taskbar button.
+export component Flyout inherits Window {
+    background: transparent;
+    no-frame: true;
+    title: "Pinnace Host";
+    forward-focus: keys;
+
+    in property <bool> open;
+    // Set once the window has been drawn. Slint 1.19.1 empties its text layout cache as it makes the window's surface,
+    // and a size measured before then no longer follows its text: the tabs are not measured until then.
+    in property <bool> drawn;
+    in-out property <int> tab;
+    in-out property <int> expanded: -1;
+    in-out property <string> renaming;
+    callback dismiss;
+    callback quit;
+    // The panel's top moved: the window takes clicks down from there.
+    callback reach-changed;
+
+    // The panel's width, the room around it for its shadow, and how far below where it rests it comes from.
+    out property <length> panel-width: 360px;
+    out property <length> margin: 24px;
+    out property <length> slide: 18px;
+
+    property <length> picker-height: 48px;
+    property <length> footer-height: 44px;
+    property <length> content-padding: 4px;
+    property <length> chrome: header.preferred-height + root.picker-height + root.footer-height + 2 * root.content-padding;
+    property <length> content-max: root.height - 2 * root.margin - root.slide - root.chrome;
+
+    // How much each tab counts toward the panel's height: changing tabs, the height goes from one's to the other's; in
+    // a tab, it is that tab's, as rows open and close in it. (Animating the height itself would start over at every
+    // step of a row opening, and lag behind it.)
+    property <float> weight0: root.tab == 0 ? 1 : 0;
+    property <float> weight1: root.tab == 1 ? 1 : 0;
+    property <float> weight2: root.tab == 2 ? 1 : 0;
+    animate weight0, weight1, weight2 { duration: Theme.resize; easing: Theme.decelerate; }
+    property <length> selected-height: !root.drawn ? 0 : root.tab == 0 ? connections.preferred-height : root.tab == 1 ? devices.preferred-height : settings.preferred-height;
+    property <length> natural: !root.drawn ? 0 : root.weight0 * connections.preferred-height + root.weight1 * devices.preferred-height + root.weight2 * settings.preferred-height;
+    property <length> panel-height: root.chrome + min(root.natural, root.content-max);
+
+    // Where the panel's top is, resting: the click region's bound.
+    out property <length> reach: root.height - root.margin - root.slide - root.panel-height;
+    changed reach => {
+        root.reach-changed();
+    }
+
+    // What is being renamed is left as it was once it is out of sight.
+    changed tab => {
+        root.renaming = "";
+    }
+    changed open => {
+        root.renaming = "";
+    }
+    // Escape closes the panel again once the name's editor is gone.
+    changed renaming => {
+        if root.renaming == "" {
+            keys.focus();
+        }
+    }
+
+    // How far below where it rests the panel is, and how much of it shows: set by `states` below.
+    property <length> offset: root.slide;
+    property <float> fade: 0;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+
+        lift := Rectangle {
+            x: root.margin;
+            y: root.reach + root.offset;
+            width: root.panel-width;
+            height: root.panel-height;
+            opacity: root.fade;
+
+            // The surface and its shadow, under what it shows.
+            Rectangle {
+                border-radius: 8px;
+                background: Theme.surface;
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-color: Theme.dark ? #00000066 : #00000038;
+            }
+
+            Rectangle {
+                border-radius: 8px;
+                clip: true;
+
+                // Header and content hang from the top, moving with it.
+                header := VerticalLayout {
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    HorizontalLayout {
+                        height: 64px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 32px;
+                                height: 32px;
+                                source: @image-url("logo.svg");
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: Host.computer-name;
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 7px;
+                                        height: 7px;
+                                        border-radius: 3.5px;
+                                        background: Host.listening ? Theme.success : Theme.critical;
+                                    }
+                                }
+                                Hint {
+                                    text: Host.listening ? Words.t("Running") : Words.t("StatusError");
+                                    wrap: no-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+                    if Host.alert != "": HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-bottom: 10px;
+                        Rectangle {
+                            background: Theme.card;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.critical;
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+                                Glyph {
+                                    text: "\u{EA39}";
+                                    font-size: 14px;
+                                    color: Theme.critical;
+                                    vertical-alignment: top;
+                                }
+                                Text {
+                                    text: Host.alert;
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Flickable {
+                    y: header.height + root.content-padding;
+                    height: lift.height - root.chrome;
+                    // The tabs are as wide as the panel: the default, their widest minimum, would measure them early.
+                    content-width: self.width;
+                    content-height: root.selected-height;
+                    interactive: root.selected-height > root.content-max;
+                    connections := Connections {
+                        width: parent.width;
+                        selected: root.tab == 0;
+                        expanded <=> root.expanded;
+                    }
+                    devices := Devices {
+                        width: parent.width;
+                        selected: root.tab == 1;
+                        renaming <=> root.renaming;
+                    }
+                    settings := Settings {
+                        width: parent.width;
+                        selected: root.tab == 2;
+                    }
+                }
+
+                // The picker and the footer stay on the taskbar side, where the panel rests.
+                HorizontalLayout {
+                    y: lift.height - root.footer-height - root.picker-height;
+                    width: parent.width;
+                    height: root.picker-height;
+                    padding: 8px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Picker {
+                        items: [Words.t("TabConnections"), Words.t("TabDevices"), Words.t("TabSettings")];
+                        selected <=> root.tab;
+                    }
+                }
+
+                Rectangle {
+                    y: lift.height - root.footer-height;
+                    height: root.footer-height;
+                    background: Theme.footer;
+                    Divider {
+                        y: 0;
+                    }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 6px;
+                        spacing: 8px;
+                        Mono {
+                            text: "v" + Host.version;
+                            color: Theme.tertiary;
+                            horizontal-stretch: 0;
+                        }
+                        UpdateStatus {
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            TextButton {
+                                text: Words.t("Quit");
+                                tint: Theme.secondary;
+                                clicked => {
+                                    root.quit();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // The border, over what the panel shows, as a flyout's.
+            Rectangle {
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.stroke;
+            }
+        }
+    }
+
+    states [
+        shown when root.open: {
+            offset: 0px;
+            fade: 1;
+            in {
+                animate offset { duration: Theme.resize; easing: Theme.decelerate; }
+                animate fade { duration: 120ms; easing: linear; }
+            }
+        }
+        gone when !root.open: {
+            offset: root.slide;
+            fade: 0;
+            in {
+                animate offset { duration: 150ms; easing: Theme.accelerate; }
+                animate fade { duration: 150ms; easing: Theme.accelerate; }
+            }
+        }
+    ]
+}

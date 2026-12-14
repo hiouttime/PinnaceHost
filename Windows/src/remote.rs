@@ -269,7 +269,7 @@ fn client_id() -> Option<String> {
 
 /// Where phones on this PC's own network reach it: three of its IPv4 addresses at most, as a phone keeps.
 fn addresses() -> Vec<String> {
-    let mut found = crate::ui::addresses();
+    let mut found = crate::advertise::published_addresses();
     found.truncate(3);
     found
 }

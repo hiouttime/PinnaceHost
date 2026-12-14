@@ -50,6 +50,11 @@ macro_rules! texts {
             let row: [&'static str; 6] = match key { $(T::$key => [$en, $hans, $hant, $ja, $ru, $tr],)* };
             row[language().column()]
         }
+
+        /// The key named `name`, as the panel's .slint files name them.
+        pub fn by_name(name: &str) -> Option<T> {
+            match name { $(stringify!($key) => Some(T::$key),)* _ => None }
+        }
     };
 }
 
@@ -63,14 +68,7 @@ texts! {
     TabDevices => ["Devices", "设备", "裝置", "デバイス", "Устройства", "Cihazlar"],
     TabSettings => ["Settings", "设置", "設定", "設定", "Настройки", "Ayarlar"],
     StatusError => ["Error", "异常", "異常", "エラー", "Ошибка", "Hata"],
-    RunningOnPort => [
-        "Running · Listening on port {}",
-        "运行正常 · 监听端口 {}",
-        "運作正常 · 監聽通訊埠 {}",
-        "正常に動作中・ポート {} で待ち受け中",
-        "Работает · ожидание на порту {}",
-        "Çalışıyor · Port {} dinleniyor"
-    ],
+    Running => ["Running", "运行正常", "運作正常", "正常に動作中", "Работает", "Çalışıyor"],
     LocalNetwork => ["Local Network", "局域网", "區域網路", "ローカルネットワーク", "Локальная сеть", "Yerel Ağ"],
     NoLocalNetwork => [
         "Not connected to a local network",
@@ -80,19 +78,7 @@ texts! {
         "Нет подключения к локальной сети",
         "Yerel ağa bağlı değil"
     ],
-    ShowingThisPc => ["Showing This PC", "正在查看本机", "正在檢視本機", "この PC を表示中", "Показывают этот ПК", "Bu PC’yi Gösterenler"],
-    NobodyShowing => [
-        "No device is showing this PC",
-        "暂无设备在查看本机",
-        "目前沒有裝置在檢視本機",
-        "この PC を表示しているデバイスはありません",
-        "Ни одно устройство не показывает этот ПК",
-        "Bu PC’yi gösteren cihaz yok"
-    ],
-    Operating => ["Operating", "正在操作", "正在操作", "操作中", "Управляет", "Kontrol ediyor"],
-    Watching => ["Watching", "仅观看", "僅檢視", "表示のみ", "Только просмотр", "İzliyor"],
     General => ["General", "通用", "一般", "一般", "Основные", "Genel"],
-    OpenAtLogin => ["Open at Sign-in", "登录时打开", "登入時打開", "サインイン時に開く", "Открывать при входе", "Oturum Açınca Aç"],
     NeedsApproval => [
         "Windows didn’t approve the change",
         "Windows 未批准此更改",
@@ -101,6 +87,38 @@ texts! {
         "Windows не разрешила изменение",
         "Windows değişikliği onaylamadı"
     ],
+    // Keeping up to date, in the Mac host's words (`Updates.xcstrings`).
+    OpenAtStartup => ["Open at Startup", "开机时打开", "開機時打開", "PC の起動時に開く", "Открывать при запуске ПК", "Başlangıçta Aç"],
+    AutomaticUpdates => ["Automatic Updates", "自动保持最新", "自動保持最新", "自動アップデート", "Автообновление", "Otomatik Güncellemeler"],
+    CheckForUpdates => ["Check for Updates", "检查更新", "檢查更新", "アップデートを確認", "Проверить обновления", "Güncellemeleri Denetle"],
+    UpdateTo => ["Update to {}", "更新 {}", "更新至 {}", "{} にアップデート", "Обновить до {}", "Güncelle ({})"],
+    UpdatingTo => ["Updating to {}…", "正在更新至 {}…", "正在更新至 {}…", "{} にアップデート中…", "Обновление до {}…", "{} sürümüne güncelleniyor…"],
+    UpToDate => ["Up to date", "已是最新", "已是最新版本", "最新です", "Обновлений нет", "Güncel"],
+    UpdateUnreachable => [
+        "Can’t reach GitHub Releases",
+        "无法连接 GitHub Releases",
+        "無法連線 GitHub Releases",
+        "GitHub Releases に接続できません",
+        "Не удаётся подключиться к GitHub Releases",
+        "GitHub Releases’a bağlanılamıyor"
+    ],
+    UpdateDownloadFailed => [
+        "Couldn’t download the update",
+        "下载更新包失败",
+        "下載更新套件失敗",
+        "アップデートをダウンロードできませんでした",
+        "Не удалось загрузить обновление",
+        "Güncelleme indirilemedi"
+    ],
+    UpdateUntrusted => [
+        "The update isn’t signed by Pinnace",
+        "更新未通过签名校验",
+        "更新未通過簽名驗證",
+        "アップデートの署名を確認できません",
+        "Подпись обновления не прошла проверку",
+        "Güncellemenin imzası doğrulanamadı"
+    ],
+    UpdateFailed => ["Couldn’t update: {}", "更新失败：{}", "更新失敗：{}", "アップデートできませんでした：{}", "Не удалось обновить: {}", "Güncellenemedi: {}"],
     Quit => ["Quit", "退出", "結束", "終了", "Завершить", "Çık"],
     AddNewDeviceButton => ["+ Add New Device", "+ 添加新设备", "+ 加入新裝置", "+ 新しいデバイスを追加", "+ Добавить новое устройство", "+ Yeni Cihaz Ekle"],
     AddNewDevice => ["Add New Device", "添加新设备", "加入新裝置", "新しいデバイスを追加", "Добавить новое устройство", "Yeni Cihaz Ekle"],
@@ -130,32 +148,9 @@ texts! {
         "Bu PC’nin oturum açma parolasını “{}” üzerinde girin."
     ],
     ClosesIn => ["Closes in {}", "{} 后关闭", "{} 後關閉", "あと {} で終了", "Закроется через {}", "{} içinde kapanır"],
-    PairedDevices => ["Paired Devices", "已配对的设备", "已配對的裝置", "ペアリング済みのデバイス", "Сопряжённые устройства", "Eşlenmiş Cihazlar"],
     NoDevices => ["No devices", "暂无设备", "尚無裝置", "デバイスはありません", "Нет устройств", "Cihaz yok"],
-    Rename => ["Rename", "重命名", "重新命名", "名前を変更", "Переименовать", "Yeniden Adlandır"],
-    SaveName => ["Save Name", "保存名称", "儲存名稱", "名前を保存", "Сохранить имя", "Adı Kaydet"],
     Cancel => ["Cancel", "取消", "取消", "キャンセル", "Отменить", "Vazgeç"],
-    Copy => ["Copy", "拷贝", "拷貝", "コピー", "Скопировать", "Kopyala"],
-    Copied => ["Copied", "已拷贝", "已拷貝", "コピーしました", "Скопировано", "Kopyalandı"],
-    Remove => ["Remove", "移除", "移除", "取り除く", "Убрать", "Kaldır"],
     VirtualDisplay => ["Virtual Display", "虚拟显示器", "虛擬顯示器", "仮想ディスプレイ", "Виртуальный дисплей", "Sanal Ekran"],
-    DisplayIdle => [
-        "Off until a device streams",
-        "串流时才开启",
-        "串流時才開啟",
-        "ストリーミング中のみオン",
-        "Включается только при трансляции",
-        "Yalnızca yayın sırasında açık"
-    ],
-    DisplayInUse => ["On for a device", "正在为设备使用", "正在供裝置使用", "デバイスで使用中", "Используется устройством", "Bir cihaz kullanıyor"],
-    DisplayMissing => [
-        "Not installed: devices show this PC’s monitor",
-        "未安装：设备将显示本机屏幕",
-        "未安裝：裝置將顯示本機螢幕",
-        "未インストール：この PC のモニターを表示します",
-        "Не установлен: показывается монитор ПК",
-        "Yüklü değil: cihazlar PC’nin ekranını gösterir"
-    ],
     DisplayNeedsAdmin => [
         "Needs the host to run as administrator",
         "需要以管理员身份运行",
@@ -164,45 +159,6 @@ texts! {
         "Нужен запуск от имени администратора",
         "Yönetici olarak çalıştırılması gerekiyor"
     ],
-    Password => ["Sign-in Password", "登录密码", "登入密碼", "サインインパスワード", "Пароль входа", "Oturum Açma Parolası"],
-    PasswordAsked => ["Asked when pairing", "配对时需要输入", "配對時需要輸入", "ペアリング時に必要", "Запрашивается при сопряжении", "Eşlerken sorulur"],
-    TailnetOff => [
-        "Off: phones reach this PC only on the same network",
-        "未开启：手机只能在同一网络下连接这台电脑",
-        "未開啟：手機只能在同一網路下連線這台電腦",
-        "オフ：同じネットワークのスマートフォンだけが接続できます",
-        "Выкл.: телефоны подключаются только из той же сети",
-        "Kapalı: telefonlar yalnızca aynı ağdan bağlanır"
-    ],
-    TailnetSigningIn => [
-        "Waiting for you to sign in in the browser",
-        "等待在浏览器中登录",
-        "等待在瀏覽器中登入",
-        "ブラウザでのサインインを待っています",
-        "Ожидание входа в браузере",
-        "Tarayıcıda oturum açmanız bekleniyor"
-    ],
-    TailnetOn => ["Connected: {}", "已连接：{}", "已連線：{}", "接続済み：{}", "Подключено: {}", "Bağlı: {}"],
-    TailnetConnecting => ["Connecting…", "正在连接…", "正在連線…", "接続中…", "Подключение…", "Bağlanıyor…"],
-    TailnetFailed => [
-        "Couldn’t connect: {}",
-        "无法连接：{}",
-        "無法連線：{}",
-        "接続できません：{}",
-        "Не удалось подключиться: {}",
-        "Bağlanılamadı: {}"
-    ],
-    TailnetSignIn => ["Sign In", "登录", "登入", "サインイン", "Войти", "Oturum Aç"],
-    TailnetSignOut => ["Sign Out", "退出登录", "登出", "サインアウト", "Выйти", "Oturumu Kapat"],
-    RemoteOff => [
-        "Off: reach this PC from afar through your own Cloudflare account",
-        "未开启：通过你自己的 Cloudflare 账号远程连接这台电脑",
-        "未開啟：透過你自己的 Cloudflare 帳號遠端連線這台電腦",
-        "オフ：自分の Cloudflare アカウント経由で、離れた場所からこの PC に接続できます",
-        "Выкл.: удалённый доступ к этому ПК через ваш аккаунт Cloudflare",
-        "Kapalı: bu PC'ye kendi Cloudflare hesabınız üzerinden uzaktan bağlanın"
-    ],
-    RemoteOn => ["On · {}", "已开启 · {}", "已開啟 · {}", "オン · {}", "Вкл. · {}", "Açık · {}"],
     RemoteWaitingForBrowser => [
         "Waiting for approval in the browser…",
         "等待浏览器授权…",
@@ -210,14 +166,6 @@ texts! {
         "ブラウザでの承認を待っています…",
         "Ожидание подтверждения в браузере…",
         "Tarayıcıda onay bekleniyor…"
-    ],
-    RemoteSettingUp => [
-        "Setting up resources…",
-        "正在初始化资源…",
-        "正在初始化資源…",
-        "リソースを準備中…",
-        "Подготовка ресурсов…",
-        "Kaynaklar hazırlanıyor…"
     ],
     RemoteContinue => ["Continue", "继续登录", "繼續登入", "サインインを続ける", "Продолжить вход", "Girişe Devam Et"],
     RemoteTurnOffMenu => ["Turn Off…", "关闭…", "關閉…", "オフにする…", "Выключить…", "Kapat…"],
@@ -378,29 +326,20 @@ texts! {
     ],
     SystemService => ["System Service", "系统服务", "系統服務", "システムサービス", "Системная служба", "Sistem Hizmeti"],
     ServiceOff => [
-        "Off: the lock screen and administrator prompts can’t be seen or used from the phone",
-        "未开启：手机看不到也操作不了锁屏和管理员确认框",
-        "未開啟：手機看不到也操作不了鎖定畫面和系統管理員確認框",
-        "オフ：ロック画面と管理者の確認画面はスマートフォンから見ることも操作することもできません",
-        "Выкл.: экран блокировки и запросы администратора не видны и недоступны с телефона",
-        "Kapalı: kilit ekranı ve yönetici onayları telefondan görülemez ve kullanılamaz"
-    ],
-    ServiceTurnOn => ["Turn On", "开启", "開啟", "オンにする", "Включить", "Aç"],
-    ServiceOn => [
-        "On: the phone sees and works the lock screen and administrator prompts",
-        "已开启：手机可以看到并操作锁屏和管理员确认框",
-        "已開啟：手機可以看到並操作鎖定畫面和系統管理員確認框",
-        "オン：スマートフォンでロック画面と管理者の確認画面を見て操作できます",
-        "Вкл.: телефон видит экран блокировки и запросы администратора и управляет ими",
-        "Açık: telefon kilit ekranını ve yönetici onaylarını görür ve kullanır"
+        "Not installed: the lock screen and administrator prompts can’t be seen or used from the phone",
+        "未安装：手机看不到也操作不了锁屏和管理员确认框",
+        "未安裝：手機看不到也操作不了鎖定畫面和系統管理員確認框",
+        "未インストール：ロック画面と管理者の確認画面はスマートフォンから見ることも操作することもできません",
+        "Не установлена: экран блокировки и запросы администратора не видны и недоступны с телефона",
+        "Yüklü değil: kilit ekranı ve yönetici onayları telefondan görülemez ve kullanılamaz"
     ],
     ServiceHowToTurnOff => [
-        "To turn it off, run pinnace-host --uninstall-service as an administrator.",
-        "如需关闭，请以管理员身份运行 pinnace-host --uninstall-service。",
-        "如需關閉，請以系統管理員身分執行 pinnace-host --uninstall-service。",
-        "オフにするには、管理者として pinnace-host --uninstall-service を実行してください。",
-        "Чтобы выключить, запустите pinnace-host --uninstall-service от имени администратора.",
-        "Kapatmak için pinnace-host --uninstall-service komutunu yönetici olarak çalıştırın."
+        "To remove Pinnace Host, uninstall it in Settings › Apps.",
+        "如需移除，请在“设置 › 应用”中卸载 Pinnace Host。",
+        "如需移除，請在「設定 › 應用程式」中解除安裝 Pinnace Host。",
+        "削除するには、「設定 › アプリ」で Pinnace Host をアンインストールしてください。",
+        "Чтобы удалить Pinnace Host, удалите его в «Параметры › Приложения».",
+        "Pinnace Host’u kaldırmak için Ayarlar › Uygulamalar’dan kaldırın."
     ],
     ServiceInstalled => [
         "The system service is installed and starts its own copy of the host",
@@ -411,7 +350,6 @@ texts! {
         "Sistem hizmeti yüklü ve Pinnace Host'u kendisi başlatır"
     ],
     Log => ["Log", "日志", "記錄", "ログ", "Журнал", "Günlük"],
-    Open => ["Open", "打开", "打開", "開く", "Открыть", "Aç"],
     OpenPanel => ["Open Pinnace Host", "打开 Pinnace Host", "打開 Pinnace Host", "Pinnace Host を開く", "Открыть Pinnace Host", "Pinnace Host’u Aç"],
     ListenFailed => [
         "Can’t listen for connections: {}",
@@ -422,8 +360,9 @@ texts! {
         "Bağlantılar dinlenemiyor: {}"
     ],
 
-    // The welcome guide (`ui::setup`), in the Mac host's words where it says the same.
+    // The welcome guide (`ui/guide.slint`), in the Mac host's words where it says the same.
     SetupGuide => ["Welcome Guide…", "欢迎向导…", "歡迎導覽…", "ようこそガイド…", "Мастер настройки…", "Karşılama Rehberi…"],
+    GuideWelcome => ["Welcome", "欢迎", "歡迎", "ようこそ", "Добро пожаловать", "Hoş Geldiniz"],
     WelcomeTitle => ["Welcome to Pinnace", "欢迎使用 Pinnace", "歡迎使用 Pinnace", "Pinnace へようこそ", "Добро пожаловать в Pinnace", "Pinnace’e Hoş Geldiniz"],
     WelcomeSubtitle => [
         "Remote desktop, reimagined for touch.",
@@ -460,25 +399,27 @@ texts! {
         "Серверная часть Pinnace полностью открыта, удалённые данные всегда зашифрованы и никому не передаются.",
         "Pinnace’in sunucu tarafı tamamen açık kaynaktır; uzak veriler baştan sona şifrelenir ve kimseyle paylaşılmaz."
     ],
-    PrepareTitle => ["Prepare This PC", "准备这台电脑", "準備這台電腦", "この PC の準備", "Подготовка ПК", "Bu PC’yi Hazırlayın"],
-    PrepareDetail => [
-        "A few things more, and your devices can use this PC fully.",
-        "再准备几样东西，客户端就能完整地使用这台电脑。",
-        "再準備幾樣東西，裝置就能完整地使用這台電腦。",
-        "あといくつか準備すると、デバイスからこの PC をフルに使えます。",
-        "Ещё немного — и устройства смогут полностью пользоваться этим ПК.",
-        "Birkaç şey daha hazırlanınca cihazlarınız bu PC’yi tam olarak kullanabilir."
+    InstallTitle => ["Ready to Install", "准备安装", "準備安裝", "インストールの準備", "Подготовка к установке", "Yüklemeye Hazır"],
+    InstallDetail => [
+        "So that Pinnace works properly, the following will be installed on this PC.",
+        "为了让 Pinnace 正常工作，将在这台电脑上安装以下内容。",
+        "為了讓 Pinnace 正常運作，將在這台電腦上安裝以下內容。",
+        "Pinnace が正しく動作するように、この PC に次のものをインストールします。",
+        "Для правильной работы Pinnace на этот компьютер будет установлено следующее.",
+        "Pinnace’in düzgün çalışması için bu PC’ye aşağıdakiler yüklenecek."
     ],
-    VirtualDisplayDetail => [
-        "Gives each device a screen of its own shape, upright or sideways. Without it, devices show this PC’s monitor.",
-        "为客户端提供一块与其形状一致的独立屏幕，横竖都合适；不安装时，客户端显示这台电脑的屏幕。",
-        "為裝置提供一塊與其形狀一致的獨立螢幕，橫豎皆宜；不安裝時，裝置顯示這台電腦的螢幕。",
-        "デバイスごとに形の合った専用の画面を用意します。縦でも横でも合います。インストールしない場合は、この PC のモニターを表示します。",
-        "Даёт каждому устройству экран его формы, вертикальный или горизонтальный. Без него показывается монитор ПК.",
-        "Her cihaza kendi biçiminde, dikey ya da yatay bir ekran verir. Yüklenmezse cihazlar bu PC’nin ekranını gösterir."
+    DisplayDriverDetail => [
+        "Installs a virtual display driver to create virtual displays.",
+        "将安装虚拟显示器驱动，以创建虚拟显示器。",
+        "將安裝虛擬顯示器驅動程式，以建立虛擬顯示器。",
+        "仮想ディスプレイを作成するため、仮想ディスプレイドライバをインストールします。",
+        "Устанавливает драйвер виртуального дисплея, чтобы создавать виртуальные дисплеи.",
+        "Sanal ekranlar oluşturmak için sanal ekran sürücüsü yüklenir."
     ],
-    DisplayInstall => ["Install", "安装", "安裝", "インストール", "Установить", "Yükle"],
-    DisplayInstalled => ["Installed", "已安装", "已安裝", "インストール済み", "Установлен", "Yüklendi"],
+    Install => ["Install", "安装", "安裝", "インストール", "Установить", "Yükle"],
+    Installed => ["Installed", "已安装", "已安裝", "インストール済み", "Установлено", "Yüklendi"],
+    InstallFolder => ["Install location", "安装位置", "安裝位置", "インストール先", "Папка установки", "Kurulum konumu"],
+    ChangeFolder => ["Change…", "更改…", "變更…", "変更…", "Изменить…", "Değiştir…"],
     DisplayInstallFailed => [
         "Not installed: Windows asks an administrator to approve it. The log says why.",
         "未能安装：需要在 Windows 弹出的提示中以管理员身份允许，原因见日志。",
@@ -487,22 +428,13 @@ texts! {
         "Не установлен: Windows просит разрешения администратора. Причина — в журнале.",
         "Yüklenemedi: Windows bir yöneticinin onayını ister. Nedeni günlükte."
     ],
-    TrayIconTitle => ["Tray Icon", "托盘图标", "系統匣圖示", "トレイアイコン", "Значок в трее", "Tepsi Simgesi"],
-    TrayIconDetail => [
-        "Pinnace runs at the right of the taskbar. If Windows tucked its icon under ^, drag it onto the taskbar to keep it in sight.",
-        "Pinnace 在任务栏右侧运行。如果图标被 Windows 收进了 ^ 里，把它拖到任务栏上即可一直显示。",
-        "Pinnace 在工作列右側執行。如果圖示被 Windows 收進了 ^ 裡，把它拖到工作列上即可一直顯示。",
-        "Pinnace はタスクバーの右側で動作します。アイコンが ^ の中にしまわれている場合は、タスクバーにドラッグすると常に表示されます。",
-        "Pinnace работает в правой части панели задач. Если Windows спрятала значок под ^, перетащите его на панель задач, чтобы он был всегда виден.",
-        "Pinnace görev çubuğunun sağında çalışır. Windows simgeyi ^ altına sakladıysa, sürekli görünmesi için görev çubuğuna sürükleyin."
-    ],
-    ServiceLater => [
-        "The lock screen and UAC prompts take the system service, which you can turn on later in the panel’s Settings.",
-        "锁屏界面和 UAC 弹窗需要系统服务，可稍后在面板的「设置」中开启。",
-        "鎖定畫面和 UAC 提示需要系統服務，可稍後在面板的「設定」中開啟。",
-        "ロック画面と UAC の確認にはシステムサービスが必要です。後でパネルの「設定」でオンにできます。",
-        "Для экрана блокировки и запросов UAC нужна системная служба; её можно включить позже в «Настройках» панели.",
-        "Kilit ekranı ve UAC istemleri için sistem hizmeti gerekir; daha sonra panelin Ayarlar bölümünden açabilirsiniz."
+    ServiceDetail => [
+        "To handle the lock screen and UAC prompts, and to start properly when the PC turns on, Pinnace needs to be installed as a system service.",
+        "为了处理锁屏、UAC 确认框，并确保开机启动正常工作，Pinnace 需要安装为系统服务。",
+        "為了處理鎖定畫面、UAC 確認框，並確保開機啟動正常運作，Pinnace 需要安裝為系統服務。",
+        "ロック画面と UAC の確認画面を扱い、起動時に正しく開始するため、Pinnace をシステムサービスとしてインストールする必要があります。",
+        "Чтобы работать с экраном блокировки и запросами UAC и правильно запускаться при включении, Pinnace нужно установить как системную службу.",
+        "Kilit ekranını ve UAC istemlerini yönetmek ve açılışta düzgün başlamak için Pinnace’in sistem hizmeti olarak yüklenmesi gerekir."
     ],
     NetworkTitle => ["Set Up Connections", "配置连接方式", "設定連線方式", "接続方法を設定", "Настройка подключений", "Bağlantıları Ayarla"],
     NetworkDetail => [
@@ -565,6 +497,127 @@ texts! {
         "Другие устройства: в Pinnace на устройстве коснитесь «Добавить устройство», затем нажмите «Добавить новое устройство» выше и введите цифры и пароль Windows этого ПК, когда появится запрос. Если устройство не находит этот ПК, выберите «Ввести данные вручную», укажите адрес {}, а порт оставьте пустым.",
         "Diğer cihazlar: Cihazdaki Pinnace’te “Cihaz Ekle”ye dokunun, ardından yukarıdaki “Yeni Cihaz Ekle”yi tıklayın ve istendiğinde rakamları ve bu PC’nin Windows parolasını girin. Cihaz bu PC’yi bulamazsa “Bilgileri Elle Gir”i seçin, adres olarak {} girin ve portu boş bırakın."
     ],
+    // The panel, in the Mac host's `HostPanel` words.
+    NotConnected => ["Not connected", "未连接", "未連線", "未接続", "Не подключено", "Bağlı değil"],
+    Connected => ["Connected", "已连接", "已連線", "接続済み", "Подключено", "Bağlı"],
+    PanelOn => ["On", "已开启", "已開啟", "オン", "Вкл.", "Açık"],
+    PanelOff => ["Off", "未开启", "未開啟", "オフ", "Выкл.", "Kapalı"],
+    PanelSettingUp => ["Setting up…", "正在配置…", "正在設定…", "設定中…", "Настройка…", "Ayarlanıyor…"],
+    SigningIn => ["Signing in…", "正在登录…", "正在登入…", "サインイン中…", "Вход…", "Giriş yapılıyor…"],
+    Reconnecting => ["Reconnecting…", "正在重连…", "正在重新連線…", "再接続中…", "Повторное подключение…", "Yeniden bağlanılıyor…"],
+    SettingUpResources => [
+        "Setting up resources…",
+        "正在初始化资源…",
+        "正在初始化資源…",
+        "リソースを準備中…",
+        "Подготовка ресурсов…",
+        "Kaynaklar hazırlanıyor…"
+    ],
+    SignIn => ["Sign In", "登录", "登入", "サインイン", "Войти", "Giriş Yap"],
+    SignOut => ["Sign Out", "退出登录", "登出", "サインアウト", "Выйти", "Çıkış Yap"],
+    Enable => ["Enable", "启用", "啟用", "有効にする", "Включить", "Etkinleştir"],
+    PermissionsAndExtensions => [
+        "Permissions & Extensions",
+        "权限与扩展",
+        "權限與延伸功能",
+        "権限と機能拡張",
+        "Разрешения и расширения",
+        "İzinler ve Uzantılar"
+    ],
+    PairedManually => [
+        "Paired Manually",
+        "手动配对的设备",
+        "手動配對的裝置",
+        "手動でペアリングしたデバイス",
+        "Сопряжённые вручную",
+        "Elle Eşlenen Cihazlar"
+    ],
+    TailscaleHint => [
+        "Devices on the same Tailscale network are found automatically.",
+        "同一个 Tailscale 网络下的设备可自动发现。",
+        "同一個 Tailscale 網路下的裝置可自動發現。",
+        "同じ Tailscale ネットワークのデバイスは自動的に見つかります。",
+        "Устройства в одной сети Tailscale находятся автоматически.",
+        "Aynı Tailscale ağındaki cihazlar otomatik olarak bulunur."
+    ],
+    CloudflareHint => [
+        "Devices on the same Cloudflare account are found automatically.",
+        "相同 Cloudflare 账号下的设备可被自动发现。",
+        "相同 Cloudflare 帳號下的裝置可被自動發現。",
+        "同じ Cloudflare アカウントのデバイスは自動的に見つかります。",
+        "Устройства с той же учётной записью Cloudflare находятся автоматически.",
+        "Aynı Cloudflare hesabındaki cihazlar otomatik olarak bulunur."
+    ],
+    NatTitle => ["Network Status", "网络状态", "網路狀態", "ネットワークの状態", "Состояние сети", "Ağ Durumu"],
+    NatProbing => ["Probing…", "正在检测…", "正在偵測…", "検出中…", "Проверка…", "Algılanıyor…"],
+    NatProbeFailed => ["Check Failed", "检查失败", "檢查失敗", "確認できませんでした", "Не удалось проверить", "Denetlenemedi"],
+    NatProbeFailedDetail => [
+        "Check your network connection.",
+        "请检查网络环境。",
+        "請檢查網路環境。",
+        "ネットワーク環境を確認してください。",
+        "Проверьте сетевое подключение.",
+        "Ağ bağlantınızı denetleyin."
+    ],
+    NatOpen => ["Excellent", "非常好", "非常好", "非常に良好", "Отлично", "Mükemmel"],
+    NatOpenDetail => [
+        "This device has a public address of its own, so other devices can most likely connect to it directly.",
+        "这台设备拥有自己的公网地址，其他设备大概率能直接建立连接。",
+        "這部裝置擁有自己的公開位址，其他裝置很可能可以直接建立連線。",
+        "このデバイスには専用のグローバルアドレスがあるため、ほかのデバイスからはおそらく直接接続できます。",
+        "У этого устройства есть собственный публичный адрес, поэтому другие устройства, скорее всего, смогут подключиться к нему напрямую.",
+        "Bu aygıtın kendine ait genel bir adresi var; diğer aygıtlar büyük olasılıkla ona doğrudan bağlanabilir."
+    ],
+    NatCone => [
+        "Usually Connects Directly",
+        "通常可以直接连接",
+        "通常可以直接連線",
+        "通常は直接接続できます",
+        "Обычно подключается напрямую",
+        "Genellikle doğrudan bağlanır"
+    ],
+    NatConeDetail => [
+        "This device’s network is permissive: devices on most networks can connect directly, and only a few networks need a relay.",
+        "这台设备的网络环境宽松，大部分网络下的设备都能直接连接，少数网络需要中转。",
+        "這部裝置的網路環境寬鬆，大部分網路上的裝置都能直接連線，少數網路需要中繼。",
+        "このデバイスのネットワーク環境は制限が緩いため、ほとんどのネットワークのデバイスから直接接続でき、中継が必要なのは一部のネットワークだけです。",
+        "Сеть этого устройства нестрогая: устройства из большинства сетей могут подключиться напрямую, и лишь в немногих сетях нужен ретранслятор.",
+        "Bu aygıtın ağı esnek: çoğu ağdaki aygıtlar doğrudan bağlanabilir, yalnızca birkaç ağ aktarma hizmeti gerektirir."
+    ],
+    NatSymmetric => [
+        "May Need a Relay",
+        "可能需要中转服务",
+        "可能需要中繼服務",
+        "中継サービスが必要な場合があります",
+        "Может понадобиться ретранслятор",
+        "Aktarma hizmeti gerekebilir"
+    ],
+    NatSymmetricDetail => [
+        "This device’s network is strict, so a direct peer-to-peer connection most likely won’t work and a relay is needed.",
+        "这台设备的网络环境严格，大概率无法直接建立点对点连接，需要借助中转服务。",
+        "這部裝置的網路環境嚴格，很可能無法直接建立點對點連線，需要借助中繼服務。",
+        "このデバイスのネットワーク環境は制限が厳しいため、直接のピアツーピア接続はおそらくできず、中継サービスが必要です。",
+        "Сеть этого устройства строгая, поэтому прямое P2P-подключение, скорее всего, не установится — понадобится ретранслятор.",
+        "Bu aygıtın ağı katı; doğrudan eşler arası bağlantı büyük olasılıkla kurulamaz, bir aktarma hizmeti gerekir."
+    ],
+    NatBlocked => [
+        "No Internet Access",
+        "无法访问互联网",
+        "無法存取網際網路",
+        "インターネットに接続できません",
+        "Нет доступа к интернету",
+        "İnternet erişimi yok"
+    ],
+    NatBlockedDetail => [
+        "This device can’t reach the internet, or the network blocks UDP.",
+        "这台设备无法连接互联网，或网络中屏蔽了 UDP。",
+        "這部裝置無法連上網際網路，或網路中封鎖了 UDP。",
+        "このデバイスはインターネットに接続できないか、ネットワークでUDPがブロックされています。",
+        "Это устройство не может подключиться к интернету, или сеть блокирует UDP.",
+        "Bu aygıt internete bağlanamıyor ya da ağ UDP’yi engelliyor."
+    ],
+    NatImprove => ["How to Improve", "如何改善", "如何改善", "改善するには", "Как улучшить", "Nasıl İyileştirilir"],
+    NatProbeAgain => ["Probe Again", "重新检测", "重新偵測", "再検出", "Проверить снова", "Yeniden Algıla"],
     SetupBack => ["Back", "上一步", "上一步", "戻る", "Назад", "Geri"],
     SetupContinue => ["Continue", "继续", "繼續", "続ける", "Продолжить", "Devam"],
     SetupDone => ["Done", "完成", "完成", "完了", "Готово", "Bitti"],

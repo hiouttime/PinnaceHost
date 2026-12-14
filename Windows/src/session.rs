@@ -530,7 +530,7 @@ impl Session {
             agent_providers: vec![],
             controller: self.host.hub.operating_name(&self.peer_key),
             locked: crate::system::screen_locked().then(|| self.user()),
-            update: None,
+            update: self.host.updater.available(),
         };
         self.send_control(ControlResponse::Hello { host: info }, false);
     }

@@ -811,8 +811,14 @@ impl Listener {
             let tcp = TcpListener::from_std(dual_stack(address, socket2::Type::STREAM)?.into())?;
             let bound = tcp.local_addr()?;
             match dual_stack(bound, socket2::Type::DGRAM) {
-                // Asked for any port, TCP got one some UDP socket already has: another may be free for both.
-                Err(error) if address.port() == 0 && error.kind() == io::ErrorKind::AddrInUse => continue,
+                // Asked for any port, TCP got one some UDP socket already has, or one Windows keeps from UDP (Hyper-V's
+                // and WinNAT's excluded ranges, which refuse with an access error): another may be free for both.
+                Err(error)
+                    if address.port() == 0
+                        && matches!(error.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) =>
+                {
+                    continue;
+                }
                 udp => return Self::over(bound, Some(udp?.into()), Some(tcp), config),
             }
         }

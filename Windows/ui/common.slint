@@ -1,0 +1,742 @@
+// What the tray panel and the welcome guide share: Windows 11's colors, the host's state and words, and what both show.
+
+import { Button, Spinner, Palette } from "std-widgets.slint";
+
+// Windows 11's own flyout colors (WinUI's theme resources), light and dark.
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <brush> window: dark ? #202020 : #f3f3f3;
+    out property <brush> surface: dark ? #2c2c2c : #f9f9f9;
+    out property <brush> footer: dark ? #202020 : #eeeeee;
+    // What a window's page sits on, over its background beside the navigation (`LayerFillColorDefault`).
+    out property <brush> layer: dark ? #3a3a3a4c : #ffffff80;
+    out property <brush> stroke: dark ? #ffffff1a : #00000024;
+    out property <brush> card: dark ? #ffffff0d : #ffffffb3;
+    out property <brush> card-stroke: dark ? #00000033 : #0000000f;
+    out property <brush> divider: dark ? #ffffff14 : #0000000f;
+    out property <brush> text: dark ? #ffffff : #000000e4;
+    out property <brush> secondary: dark ? #ffffffc5 : #0000009e;
+    out property <brush> tertiary: dark ? #ffffff87 : #00000072;
+    out property <brush> disabled: dark ? #ffffff5d : #0000005c;
+    out property <brush> hover: dark ? #ffffff0f : #00000009;
+    out property <brush> pressed: dark ? #ffffff0a : #00000006;
+    out property <brush> track: dark ? #ffffff0f : #0000000a;
+    out property <brush> thumb: dark ? #ffffff1f : #ffffff;
+    out property <brush> accent: Palette.accent-background;
+    out property <brush> success: dark ? #6ccb5f : #0f7b0f;
+    out property <brush> caution: dark ? #fce100 : #9d5d00;
+    out property <brush> critical: dark ? #ff99a4 : #c42b1c;
+    // Pinnace's own orange, the guide's, and the code's as it runs out.
+    out property <brush> brand: #ff7a3d;
+    out property <brush> urgent: #ff9f0a;
+    // Things coming in slow down to rest, things going speed up away. Coming in, half the way is gone at a fifth of
+    // the time and nine tenths at half of it: Fluent's own decelerate (0.1, 0.9, 0.2, 1) does nine tenths in a tenth,
+    // and looks like a jump.
+    out property <easing> decelerate: cubic-bezier(0.2, 0, 0, 1);
+    out property <easing> accelerate: cubic-bezier(0.7, 0, 1, 0.5);
+    // How long the panel takes to change its height, for a tab or for a row opening.
+    out property <duration> resize: 300ms;
+}
+
+// The host's words (`i18n.rs`), by their key's name. `ready` turns true once the lookup is in, so that what was laid
+// out before then reads it again.
+export global Words {
+    in property <bool> ready;
+    pure callback lookup(string) -> string;
+    public pure function t(key: string) -> string {
+        ready ? lookup(key) : ""
+    }
+}
+
+export struct Address {
+    ip: string,
+    shown: bool,
+}
+
+export struct Device {
+    key: string,
+    name: string,
+    kind: string,
+    glyph: string,
+}
+
+// A row of Connections: what it says under its name, whether its icon is lit or its words warn, what its copy button
+// copies (nothing, none), and whether it is held open while something is under way.
+export struct Channel {
+    subtitle: string,
+    lit: bool,
+    warns: bool,
+    copy: string,
+    held: bool,
+}
+
+// Off (or failed, `error` saying why), signing in, or on.
+export struct TailscaleState {
+    phase: int,
+    summary: string,
+    error: string,
+}
+
+// Off, confirming the permissions, signing in, setting up, on (to `account`), or turning off.
+export struct CloudflareState {
+    phase: int,
+    account: string,
+    failure: string,
+}
+
+// The pairing window, while open: the code, how much of its time is left, or that it was typed and a password is next.
+export struct Pairing {
+    open: bool,
+    passed: bool,
+    progress: float,
+    urgent: bool,
+    status: string,
+    closes-in: string,
+}
+
+// Something the host needs installed: whether it is, it installs, what it is for, and why it didn't install.
+export struct Setting {
+    done: bool,
+    busy: bool,
+    detail: string,
+    note: string,
+}
+
+// Keeping up to date: on by itself or not; the phase, 0 nothing to show, 1 checking, 2 up to date, 3 a newer one,
+// 4 installing it, 5 failed; and what to say for it: "Update to X", "Updating to X…", or why it failed.
+export struct Updates {
+    automatic: bool,
+    phase: int,
+    text: string,
+}
+
+// What the host shows and does, for the panel and the guide alike.
+export global Host {
+    in property <string> computer-name;
+    in property <bool> listening;
+    // Why the host isn't listening, which nothing works without.
+    in property <string> alert;
+    in property <string> version;
+    in property <string> local-name;
+    in property <bool> has-cloudflare;
+    in property <[Address]> addresses;
+    in property <Channel> lan;
+    in property <Channel> tailnet;
+    in property <Channel> remote;
+    in property <Channel> nat;
+    in property <TailscaleState> tailscale;
+    in property <CloudflareState> cloudflare;
+    in property <string> nat-detail;
+    in property <bool> nat-improve;
+    in property <bool> nat-probing;
+    in property <[Device]> devices;
+    in property <Pairing> pairing;
+    in property <[string]> code;
+    in property <Setting> display;
+    in property <Setting> service;
+    // Where the host is installed, or goes once it is.
+    in property <string> install-folder;
+    in property <Updates> updates;
+    in property <bool> opens-at-startup;
+
+    callback copy(string);
+    callback show-address(string, bool);
+    callback tailscale-sign-in;
+    callback tailscale-sign-out;
+    callback cloudflare-sign-in;
+    callback cloudflare-cancel;
+    callback cloudflare-continue;
+    callback cloudflare-turn-off(bool);
+    callback probe;
+    callback nat-help;
+    callback toggle-pairing;
+    callback rename(string, string);
+    callback remove(string);
+    callback enable-display;
+    callback enable-service;
+    callback choose-install-folder;
+    callback set-automatic-updates(bool);
+    callback set-opens-at-startup(bool);
+    callback check-for-updates;
+    callback install-update;
+}
+
+export component Glyph inherits Text {
+    font-family: "Segoe Fluent Icons";
+    font-size: 16px;
+    color: Theme.text;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+export component Hint inherits Text {
+    color: Theme.secondary;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+// What went wrong.
+export component Note inherits Hint {
+    color: Theme.caution;
+}
+
+export component Mono inherits Text {
+    font-family: "Cascadia Mono";
+    font-size: 12px;
+    vertical-alignment: center;
+    horizontal-stretch: 1;
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-color: Theme.card-stroke;
+    border-width: 1px;
+    border-radius: 6px;
+    clip: true;
+    VerticalLayout {
+        @children
+    }
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.divider;
+}
+
+// What opens under a row: it unrolls downward from the row, as tall as it is open, its height the panel's to follow.
+export component Reveal inherits Rectangle {
+    in property <bool> open;
+    clip: true;
+    height: root.open ? content.preferred-height : 0px;
+    animate height { duration: Theme.resize; easing: Theme.decelerate; }
+    content := VerticalLayout {
+        y: 0;
+        width: parent.width;
+        height: self.preferred-height;
+        opacity: root.open ? 1 : 0;
+        animate opacity { duration: 150ms; }
+        @children
+    }
+}
+
+// Something to click drawn only under the pointer, and while selected, as WinUI's subtle buttons and list items are.
+export component Clickable {
+    in property <bool> enabled: true;
+    in property <bool> selected;
+    in property <length> radius: 4px;
+    callback clicked;
+    Rectangle {
+        border-radius: root.radius;
+        background: touch.pressed ? Theme.pressed : touch.has-hover || root.selected ? Theme.hover : transparent;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+    @children
+}
+
+export component IconButton inherits Clickable {
+    in property <string> glyph;
+    in property <brush> tint: Theme.secondary;
+    width: 30px;
+    height: 30px;
+    Glyph {
+        text: root.glyph;
+        font-size: 14px;
+        color: root.tint;
+    }
+}
+
+// Copies `text`, and says so for a moment with a check.
+export component CopyButton inherits IconButton {
+    in property <string> text;
+    property <bool> copied;
+    glyph: root.copied ? "\u{E73E}" : "\u{E8C8}";
+    tint: root.copied ? Theme.success : Theme.secondary;
+    clicked => {
+        Host.copy(root.text);
+        root.copied = true;
+    }
+    Timer {
+        interval: 1.2s;
+        running: root.copied;
+        triggered => {
+            root.copied = false;
+        }
+    }
+}
+
+export component TextButton inherits Clickable {
+    in property <string> text;
+    in property <brush> tint: Theme.accent;
+    width: label.preferred-width + 16px;
+    height: 28px;
+    label := Text {
+        text: root.text;
+        color: root.tint;
+        font-size: 13px;
+    }
+}
+
+// The ways a phone reaches this PC.
+export enum Way { none, lan, tailscale, cloudflare }
+
+// The marks of the ways, the Mac host's: in their own colours while the way is up; faded, and their colours mostly
+// grey, while it isn't.
+global Marks {
+    // SwiftUI's `saturation(0.25)`: a quarter of the colour over the grey as light as it.
+    public pure function tint(colour: color, active: bool) -> color {
+        let grey = 0.2126 * colour.red + 0.7152 * colour.green + 0.0722 * colour.blue;
+        active ? colour : colour.mix(Colors.rgb(grey, grey, grey), 0.25)
+    }
+}
+
+component Mark {
+    in property <bool> active;
+    width: 20px;
+    height: 20px;
+    opacity: root.active ? 1 : 0.45;
+    @children
+}
+
+// The local network's `<•••>`.
+component LanMark inherits Mark {
+    property <color> emerald: Marks.tint(#10b981, root.active);
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M7.2 5.2 L2.2 12 L7.2 18.8 M16.8 5.2 L21.8 12 L16.8 18.8";
+        stroke: root.emerald;
+        stroke-width: 2.2 * root.width / 24;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    for centre in [8.5, 12, 15.5]: Rectangle {
+        x: (centre - 1.45) * root.width / 24;
+        y: (12 - 1.45) * root.height / 24;
+        width: 2.9 * root.width / 24;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.emerald;
+    }
+}
+
+// Tailscale's three rows of dots: the middle row and the dot under it solid.
+component TailscaleMark inherits Mark {
+    for index in 9: Rectangle {
+        property <int> dot-row: floor(index / 3);
+        property <int> dot-column: mod(index, 3);
+        x: (3.2 + 8.8 * self.dot-column - 2.85) * root.width / 24;
+        y: (3.2 + 8.8 * self.dot-row - 2.85) * root.height / 24;
+        width: 5.7 * root.width / 24;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.text;
+        opacity: self.dot-row == 1 || (self.dot-row == 2 && self.dot-column == 1) ? 1 : 0.24;
+    }
+}
+
+// Cloudflare's cloud, in its two oranges.
+component CloudflareMark inherits Mark {
+    for part in [
+        { colour: #f38020, commands: "M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268z" },
+        { colour: #faae40, commands: "M19.2656 11.2813c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727z" },
+    ]: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: Marks.tint(part.colour, root.active);
+        commands: part.commands;
+    }
+}
+
+// What a row shows at its left: the mark of the way it is about, or else a glyph.
+export component Emblem {
+    in property <Way> way;
+    // Whether the way is up.
+    in property <bool> lit;
+    in property <string> glyph;
+    in property <brush> tint: Theme.text;
+    width: 20px;
+    height: 20px;
+    if root.way == Way.none: Glyph {
+        text: root.glyph;
+        font-size: 18px;
+        color: root.tint;
+    }
+    if root.way == Way.lan: LanMark {
+        active: root.lit;
+    }
+    if root.way == Way.tailscale: TailscaleMark {
+        active: root.lit;
+    }
+    if root.way == Way.cloudflare: CloudflareMark {
+        active: root.lit;
+    }
+}
+
+// A card's row, as a Windows Settings card's: its icon, what it is and says and what went wrong, and at its right what
+// it does. What it shows under itself is indented past its icon, by 48px.
+export component Row inherits HorizontalLayout {
+    in property <Way> way;
+    in property <bool> lit;
+    in property <string> glyph;
+    in property <brush> tint: Theme.text;
+    in property <string> title;
+    in property <string> detail;
+    in property <string> note;
+    padding: 14px;
+    spacing: 14px;
+    if root.way != Way.none || root.glyph != "": VerticalLayout {
+        alignment: center;
+        Emblem {
+            way: root.way;
+            lit: root.lit;
+            glyph: root.glyph;
+            tint: root.tint;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+        if root.detail != "": Hint {
+            text: root.detail;
+        }
+        if root.note != "": Note {
+            text: root.note;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+// A check, and what is done.
+export component Done inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 6px;
+    Glyph {
+        text: "\u{E73E}";
+        font-size: 12px;
+        color: Theme.success;
+    }
+    Text {
+        text: root.text;
+        color: Theme.success;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+}
+
+// Something the host needs, at its row's right: that it is installed, or a spinner while it installs; else, where the
+// row installs it itself (the guide's footer does), the button that does.
+export component InstallState inherits HorizontalLayout {
+    in property <Setting> state;
+    in property <bool> installs;
+    callback install;
+    alignment: end;
+    if root.state.done: Done {
+        text: Words.t("Installed");
+    }
+    if !root.state.done && root.state.busy: Spinner {
+        indeterminate: true;
+    }
+    if root.installs && !root.state.done && !root.state.busy: Button {
+        text: Words.t("Enable");
+        clicked => {
+            root.install();
+        }
+    }
+}
+
+// Something under way, and what it waits for.
+component Busy inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        Spinner {
+            indeterminate: true;
+        }
+    }
+    Hint {
+        text: root.text;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    @children
+}
+
+// What it is signed in to, and the button that ends it.
+component Account inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 8px;
+    Hint {
+        text: root.text;
+        vertical-alignment: center;
+        wrap: no-wrap;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+    @children
+}
+
+component SignIn inherits HorizontalLayout {
+    callback clicked;
+    alignment: end;
+    Button {
+        text: Words.t("SignIn");
+        primary: true;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component TailscaleControls inherits VerticalLayout {
+    spacing: 8px;
+    if Host.tailscale.phase == 0: SignIn {
+        clicked => {
+            Host.tailscale-sign-in();
+        }
+    }
+    if Host.tailscale.phase == 1: Busy {
+        text: Words.t("RemoteWaitingForBrowser");
+    }
+    if Host.tailscale.phase == 2: Account {
+        text: Host.tailscale.summary;
+        Button {
+            text: Words.t("SignOut");
+            clicked => {
+                Host.tailscale-sign-out();
+            }
+        }
+    }
+    if Host.tailscale.error != "": Note {
+        text: Host.tailscale.error;
+    }
+}
+
+export component CloudflareControls inherits VerticalLayout {
+    // Turning off asks how: keeping the database or deleting it.
+    property <bool> choosing;
+    spacing: 8px;
+    if Host.cloudflare.phase == 0: SignIn {
+        clicked => {
+            Host.cloudflare-sign-in();
+        }
+    }
+    // What signing in lets the host do in the person's account, before the browser asks.
+    if Host.cloudflare.phase == 1: VerticalLayout {
+        spacing: 8px;
+        for heading[index] in [
+            { title: Words.t("CloudflarePermissionsIntro") },
+            { title: Words.t("CloudflareD1Title"), detail: Words.t("CloudflareD1Detail") },
+            { title: Words.t("CloudflareRealtimeTitle"), detail: Words.t("CloudflareRealtimeDetail") },
+            { title: Words.t("CloudflareAccountTitle"), detail: Words.t("CloudflareAccountDetail") },
+            { title: Words.t("CloudflareOfflineTitle"), detail: Words.t("CloudflareOfflineDetail") },
+        ]: VerticalLayout {
+            spacing: 1px;
+            Text {
+                text: heading.title;
+                color: Theme.text;
+                font-size: 12px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            if heading.detail != "": Hint {
+                text: heading.detail;
+            }
+        }
+        Divider { }
+        HorizontalLayout {
+            spacing: 6px;
+            Glyph {
+                text: "\u{E73E}";
+                font-size: 12px;
+                color: Theme.success;
+            }
+            Hint {
+                text: Words.t("CloudflareFreeTier");
+                horizontal-stretch: 1;
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button {
+                text: Words.t("Cancel");
+                clicked => {
+                    Host.cloudflare-cancel();
+                }
+            }
+            Button {
+                text: Words.t("RemoteContinue");
+                primary: true;
+                clicked => {
+                    Host.cloudflare-continue();
+                }
+            }
+        }
+    }
+    if Host.cloudflare.phase == 2: Busy {
+        text: Words.t("RemoteWaitingForBrowser");
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: Words.t("Cancel");
+                clicked => {
+                    Host.cloudflare-cancel();
+                }
+            }
+        }
+    }
+    if Host.cloudflare.phase == 3: Busy {
+        text: Words.t("SettingUpResources");
+    }
+    if Host.cloudflare.phase == 4: Account {
+        text: Host.cloudflare.account;
+        Button {
+            text: Words.t("RemoteTurnOffMenu");
+            clicked => {
+                root.choosing = !root.choosing;
+            }
+        }
+    }
+    if Host.cloudflare.phase == 4 && root.choosing: HorizontalLayout {
+        alignment: end;
+        spacing: 4px;
+        for choice in [
+            { text: Words.t("RemoteTurnOff"), tint: Theme.text, deleting: false },
+            { text: Words.t("RemoteTurnOffAndDelete"), tint: Theme.critical, deleting: true },
+        ]: TextButton {
+            text: choice.text;
+            tint: choice.tint;
+            clicked => {
+                root.choosing = false;
+                Host.cloudflare-turn-off(choice.deleting);
+            }
+        }
+    }
+    if Host.cloudflare.phase == 5: Busy {
+        text: Words.t("RemoteTurningOff");
+    }
+    if Host.cloudflare.failure != "": Note {
+        text: Host.cloudflare.failure;
+    }
+}
+
+// Shows the pairing code, or puts it away.
+export component PairButton inherits TextButton {
+    text: Host.pairing.open ? Words.t("Cancel") : Words.t("AddNewDeviceButton");
+    clicked => {
+        Host.toggle-pairing();
+    }
+}
+
+// The pairing code, while the window is open: its digits and the time left on them, or, once a phone typed it, that
+// the password comes next; and when the window closes.
+component PairingView inherits VerticalLayout {
+    padding: 14px;
+    spacing: 10px;
+    if Host.pairing.passed: HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        Glyph {
+            text: "\u{E72E}";
+            font-size: 14px;
+            color: Theme.secondary;
+        }
+        Hint {
+            text: Host.pairing.status;
+            vertical-alignment: center;
+        }
+    }
+    if !Host.pairing.passed: HorizontalLayout {
+        alignment: center;
+        // As wide as the digits: the bar under them, how long they last, is too.
+        VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 6px;
+                for digit[index] in Host.code: Rectangle {
+                    // A wider gap between the code's halves.
+                    width: index == 3 ? 46px : 36px;
+                    height: 44px;
+                    Rectangle {
+                        x: parent.width - 36px;
+                        width: 36px;
+                        border-radius: 6px;
+                        background: Theme.track;
+                        border-color: Theme.card-stroke;
+                        border-width: 1px;
+                        Text {
+                            text: digit;
+                            color: Theme.text;
+                            font-size: 22px;
+                            font-weight: 600;
+                            font-family: "Cascadia Mono";
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.track;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * Host.pairing.progress;
+                    border-radius: 2px;
+                    background: Host.pairing.urgent ? Theme.urgent : Theme.accent;
+                    animate width { duration: 100ms; }
+                }
+            }
+        }
+    }
+    if !Host.pairing.passed: Hint {
+        text: Host.pairing.status;
+        horizontal-alignment: center;
+    }
+    Text {
+        text: Host.pairing.closes-in;
+        color: Theme.tertiary;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+}
+
+// The devices let in, which follow it as its rows, under the pairing code while it shows, or that there are none.
+export component DeviceCard inherits Card {
+    Reveal {
+        open: Host.pairing.open;
+        PairingView { }
+        if Host.devices.length > 0: Divider { }
+    }
+    if Host.devices.length == 0: Reveal {
+        open: !Host.pairing.open;
+        HorizontalLayout {
+            padding: 14px;
+            Text {
+                text: Words.t("NoDevices");
+                color: Theme.tertiary;
+                font-size: 13px;
+            }
+        }
+    }
+    @children
+}

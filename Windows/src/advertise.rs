@@ -1,8 +1,10 @@
-//! How a phone about to pair finds this PC: `_pinnace._tcp` over DNS-SD, only while the pairing window is open
-//! (section 10). A phone that paired connects by the addresses it saved. Its TXT record carries `key`, a hint of which
-//! PC is which and never a reason to trust it, and `host`, the PC's local name.
+//! How phones find this PC. One about to pair, by `_pinnace._tcp` over DNS-SD, only while the pairing window is open
+//! (section 10): its TXT record carries `key`, a hint of which PC is which and never a reason to trust it, and `host`,
+//! the PC's local name. One that paired, by the addresses it saved: this PC's on its networks, less those the person
+//! keeps from phones.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use mdns_sd::{ServiceDaemon, ServiceInfo};
@@ -67,9 +69,91 @@ pub async fn run(trust: Arc<Trust>, key: String, computer_name: String, port: u1
     let _ = daemon.shutdown();
 }
 
+/// This PC's IPv4 addresses on its networks, as a phone types them: not a virtual machine's, a VPN's or a TUN proxy's,
+/// which no phone on the network reaches.
+pub fn addresses() -> Vec<String> {
+    let mut found: Vec<String> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|interface| !interface.is_loopback() && !interface.is_p2p())
+        .filter_map(|interface| match interface.ip() {
+            std::net::IpAddr::V4(ip) if reachable_from_the_network(&interface.name, ip) => Some(ip.to_string()),
+            _ => None,
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The addresses phones are given, as through Cloudflare: those the person didn't uncheck in the panel.
+pub fn published_addresses() -> Vec<String> {
+    let hidden = hidden();
+    addresses().into_iter().filter(|ip| !hidden.contains(ip)).collect()
+}
+
+fn hidden_file() -> PathBuf {
+    crate::system::data_dir().join("hidden-addresses.txt")
+}
+
+/// The addresses the person keeps from phones.
+pub fn hidden() -> Vec<String> {
+    std::fs::read_to_string(hidden_file())
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Keeps `ip` from phones, or gives it them again; the addresses kept from them now.
+pub fn set_hidden(ip: &str, hide: bool) -> Vec<String> {
+    let mut hidden = hidden();
+    hidden.retain(|kept| kept != ip);
+    if hide {
+        hidden.push(ip.to_owned());
+    }
+    if let Err(error) = std::fs::write(hidden_file(), hidden.join("\n")) {
+        log::warn!("Couldn't keep which addresses phones are given: {error}");
+    }
+    hidden
+}
+
+/// The kinds of adapter Core leaves out of its physical links (`interfaces.rs`), matched anywhere in the lowercased
+/// name: Hyper-V's and WSL's `vEthernet (…)`, the hypervisors' host-only networks, VPN clients' and TUN proxies'.
+const VIRTUAL_ADAPTERS: &[&str] = &[
+    "vethernet", "hyper-v", "vmware", "virtualbox", "tailscale", "wireguard", "zerotier", "openvpn", "tap-windows",
+    "wintun", "loopback", "bluetooth", "npcap", "mihomo", "clash",
+];
+
+fn reachable_from_the_network(adapter: &str, ip: std::net::Ipv4Addr) -> bool {
+    let adapter = adapter.to_lowercase();
+    // 198.18.0.0/15 is what Clash and Mihomo hand out as Fake-IPs and give their TUN adapter.
+    let fake = matches!(ip.octets(), [198, 18 | 19, ..]);
+    !ip.is_link_local() && !fake && !VIRTUAL_ADAPTERS.iter().any(|kind| adapter.contains(kind))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_addresses_a_phone_on_the_network_reaches_are_shown() {
+        let ip = |text: &str| text.parse::<std::net::Ipv4Addr>().unwrap();
+        for (adapter, address) in [("以太网 2", "192.168.31.10"), ("Ethernet", "10.0.0.8"), ("WLAN", "172.20.10.3")] {
+            assert!(reachable_from_the_network(adapter, ip(address)), "{adapter} {address}");
+        }
+        for (adapter, address) in [
+            ("vEthernet (Default Switch)", "172.22.208.1"),
+            ("VMware Network Adapter VMnet8", "192.168.110.1"),
+            ("Mihomo", "198.18.0.1"),
+            ("以太网", "169.254.255.177"),
+            ("Some TUN", "198.19.0.1"),
+        ] {
+            assert!(!reachable_from_the_network(adapter, ip(address)), "{adapter} {address}");
+        }
+    }
 
     #[test]
     fn names_become_dns_labels() {

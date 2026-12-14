@@ -30,21 +30,114 @@ pub fn data_dir() -> PathBuf {
 /// This account's roaming application data: the user's own, or `SYSTEM`'s for the service, which has no `APPDATA` in
 /// its environment.
 fn roaming_app_data() -> PathBuf {
-    use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-    // SAFETY: the path the call allocates is read, then freed.
-    let known = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None).ok().map(|path| {
-            let read = path.to_string().ok();
-            CoTaskMemFree(Some(path.0.cast()));
-            read
-        })
-    };
-    known
-        .flatten()
-        .map(PathBuf::from)
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_RoamingAppData)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// A folder Windows knows by `id`, as Program Files.
+pub fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    // SAFETY: the path the call allocates is read, then freed.
+    unsafe {
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let read = path.to_string().ok();
+        CoTaskMemFree(Some(path.0.cast()));
+        read.map(PathBuf::from)
+    }
+}
+
+/// Whether this process runs as an administrator, as the system service's host does: enabling a disabled virtual
+/// display adapter takes one.
+pub fn is_elevated() -> bool {
+    // SAFETY: a plain query.
+    unsafe { windows::Win32::UI::Shell::IsUserAnAdmin() }.as_bool()
+}
+
+/// Runs `program` with `arguments` as an administrator, which Windows asks the person to approve unless this process is
+/// one already, and waits for its exit code.
+pub fn run_as_administrator(program: &std::path::Path, arguments: &str) -> anyhow::Result<u32> {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    if is_elevated() {
+        let status = std::process::Command::new(program)
+            .raw_arg(arguments)
+            .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+            .status()?;
+        return Ok(status.code().unwrap_or(1) as u32);
+    }
+    let parameters = HSTRING::from(arguments);
+    let program = HSTRING::from(program.as_os_str());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: windows::core::w!("runas"),
+        lpFile: PCWSTR(program.as_ptr()),
+        lpParameters: PCWSTR(parameters.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    // SAFETY: `info` and the strings it points at live for the call; the process handle it returns is closed here.
+    unsafe {
+        ShellExecuteExW(&mut info).map_err(|error| anyhow::anyhow!("not approved: {}", error.message()))?;
+        let process = info.hProcess;
+        if process.is_invalid() {
+            anyhow::bail!("it didn't start");
+        }
+        let waited = WaitForSingleObject(process, INFINITE);
+        let mut code = 1u32;
+        let _ = GetExitCodeProcess(process, &mut code);
+        let _ = CloseHandle(process);
+        if waited != WAIT_OBJECT_0 {
+            anyhow::bail!("it didn't finish");
+        }
+        Ok(code)
+    }
+}
+
+/// Makes the auto-reset event `name`, which `SYSTEM` and the signed-in user's own processes may set: a host running as
+/// `SYSTEM` makes it for the program the person opens again, which only signals it, to reach.
+pub fn shared_event(name: PCWSTR) -> windows::core::Result<HANDLE> {
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows::Win32::System::Threading::CreateEventW;
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: the descriptor the conversion allocates outlives the call that reads it, then is freed.
+    unsafe {
+        // `SYSTEM` may do anything with it; interactive users may wait on it and set it (SYNCHRONIZE | EVENT_MODIFY_STATE).
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            windows::core::w!("D:(A;;GA;;;SY)(A;;0x100002;;;IU)"),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
+        };
+        let event = CreateEventW(Some(&attributes), false, false, name);
+        LocalFree(Some(HLOCAL(descriptor.0)));
+        event
+    }
+}
+
+/// Sets the event `name` another process made; false when there is none.
+pub fn set_event(name: PCWSTR) -> bool {
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    // SAFETY: the handle opened is closed again.
+    unsafe {
+        let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, name) else { return false };
+        let set = SetEvent(event).is_ok();
+        let _ = CloseHandle(event);
+        set
+    }
 }
 
 /// Whether this process is the one the system service starts (`--agent`): running as `SYSTEM` in the console's

@@ -358,7 +358,7 @@ fn is_app(name: &str, parsing: &str) -> bool {
 }
 
 /// The pixels of `bitmap`, top to bottom, BGRA, with its size.
-fn bitmap_pixels(dc: HDC, bitmap: HBITMAP) -> Option<(i32, i32, Vec<u8>)> {
+pub fn bitmap_pixels(dc: HDC, bitmap: HBITMAP) -> Option<(i32, i32, Vec<u8>)> {
     let mut description = BITMAP::default();
     // SAFETY: GetObjectW writes a BITMAP into `description`; GetDIBits writes `height` rows into the buffer it sized.
     unsafe {

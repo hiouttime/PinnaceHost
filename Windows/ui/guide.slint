@@ -1,0 +1,641 @@
+// The welcome guide, a window of its own laid out as Windows 11's Settings: the steps down the left, any of them a
+// click away, and the selected one's page on the right with Back and Continue under it. It walks someone at the PC
+// through what the host needs before a phone can use it: the welcome; installing, which on Windows an administrator
+// allows, the system service and the virtual display driver; how phones find it; and adding the first one, with
+// keeping up to date. Opened at launch until finished once, and again from the tray icon's menu.
+
+import { Button, Spinner, ScrollView, Switch } from "std-widgets.slint";
+import {
+    Theme, Words, Host, Way, Glyph, Clickable, CopyButton, PairButton, Card, DeviceCard, Divider, Reveal, Row, Done,
+    InstallState, Hint, Note, Mono, CloudflareControls,
+} from "common.slint";
+
+// One of the buttons at the title bar's right, as Windows 11 draws them: Close turns red under the pointer.
+component CaptionButton {
+    in property <string> glyph;
+    in property <bool> closes;
+    callback clicked;
+    width: 46px;
+    Rectangle {
+        background: !touch.has-hover ? transparent
+            : root.closes ? (touch.pressed ? #c42b1ce6 : #c42b1c)
+            : touch.pressed ? Theme.pressed : Theme.hover;
+    }
+    Glyph {
+        text: root.glyph;
+        font-size: 10px;
+        color: !root.closes || !touch.has-hover ? Theme.text : touch.pressed ? #ffffffb3 : white;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A step down the left, as a NavigationView's item: dimmed, and not to be clicked, while it can't be reached yet.
+component NavItem inherits Clickable {
+    in property <string> glyph;
+    in property <string> text;
+    height: 36px;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 14px;
+        Glyph {
+            width: 18px;
+            text: root.glyph;
+            color: root.enabled ? Theme.text : Theme.disabled;
+        }
+        Text {
+            text: root.text;
+            color: root.enabled ? Theme.text : Theme.disabled;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+// A line under a card's row, past its icon: something to copy.
+component Copyable inherits VerticalLayout {
+    in property <string> text;
+    Divider { }
+    HorizontalLayout {
+        height: 40px;
+        padding-left: 48px;
+        padding-right: 8px;
+        Mono {
+            text: root.text;
+            color: Theme.text;
+            font-size: 13px;
+        }
+        VerticalLayout {
+            alignment: center;
+            CopyButton {
+                text: root.text;
+            }
+        }
+    }
+}
+
+// A step's page: its title and what it is for, over what it has, which scrolls. It comes in as Settings' pages do,
+// rising a little as it fades in.
+component Page {
+    in property <string> title;
+    in property <string> detail;
+    property <float> shown;
+    animate shown { duration: 400ms; easing: Theme.decelerate; }
+    init => {
+        self.shown = 1;
+    }
+    Rectangle {
+        y: 16px * (1 - root.shown);
+        opacity: root.shown;
+        VerticalLayout {
+            if root.title != "": VerticalLayout {
+                padding-left: 36px;
+                padding-right: 36px;
+                padding-top: 28px;
+                padding-bottom: 20px;
+                spacing: 6px;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 28px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.detail;
+                    color: Theme.secondary;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+            }
+            scroll := ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: body.preferred-height;
+                body := VerticalLayout {
+                    width: scroll.visible-width;
+                    padding-left: 36px;
+                    padding-right: 36px;
+                    padding-bottom: 24px;
+                    spacing: 4px;
+                    @children
+                }
+            }
+        }
+    }
+}
+
+// The Mac welcome's fleet (WelcomeIntro.swift): small sails crossing behind Welcome, each at its own pace, rocking on
+// the swell from its stern.
+component Boats {
+    property <float> shown;
+    animate shown { duration: 800ms; easing: Theme.decelerate; }
+    init => {
+        self.shown = 1;
+    }
+    opacity: self.shown;
+    for boat[index] in [
+        { back: #ff7a2f, front: #ffd166, size: 46px, y: 0.14, duration: 38s, delay: 4s, opacity: 0.55 },
+        { back: #3aa0ff, front: #a5dcff, size: 28px, y: 0.24, duration: 52s, delay: 30s, opacity: 0.35 },
+        { back: #19c3b1, front: #b6f3e0, size: 64px, y: 0.34, duration: 30s, delay: 18s, opacity: 0.6 },
+        { back: #ff5d73, front: #ffc2cc, size: 34px, y: 0.44, duration: 44s, delay: 10s, opacity: 0.42 },
+        { back: #8b6cff, front: #d9d0ff, size: 52px, y: 0.55, duration: 34s, delay: 25s, opacity: 0.5 },
+        { back: #ffb020, front: #fff0b3, size: 24px, y: 0.63, duration: 60s, delay: 40s, opacity: 0.3 },
+        { back: #5fd4ff, front: #ff7a2f, size: 40px, y: 0.20, duration: 47s, delay: 36s, opacity: 0.4 },
+    ]: Rectangle {
+        property <float> along: mod((animation-tick() + boat.delay) / boat.duration, 1);
+        property <float> rock: sin((animation-tick() / 1s + index) * 360deg / 3.4);
+        x: (self.along * 1.16 - 0.08) * root.width - self.width / 2;
+        y: boat.y * root.height - self.height / 2 - self.rock * boat.size * 0.06;
+        width: boat.size;
+        height: boat.size * 520 / 490;
+        opacity: boat.opacity * 0.6;
+        transform-rotation: self.rock * -3deg;
+        transform-origin: { x: self.width / 2, y: self.height };
+        for sail in [
+            { fill: boat.back, commands: "M 392.98 260.43 A 25 25 0 0 1 436.9 250.51 A 726.16 726.16 0 0 1 594.81 711.16 A 26 26 0 0 1 567.76 736.83 A 3446.5 3446.5 0 0 0 298.9 736.42 A 26 26 0 0 1 273.1 702.71 A 6187.17 6187.17 0 0 0 392.98 260.43 Z" },
+            { fill: boat.front, commands: "M 491.12 433.15 A 23 23 0 0 1 526.73 415.96 A 514.68 514.68 0 0 1 740.22 713.83 A 26 26 0 0 1 714.03 746.44 A 3005.12 3005.12 0 0 0 469.9 746.52 A 24 24 0 0 1 445.56 717.04 A 1989 1989 0 0 0 491.12 433.15 Z" },
+        ]: Path {
+            width: 100%;
+            height: 100%;
+            viewbox-x: 262;
+            viewbox-y: 238;
+            viewbox-width: 490;
+            viewbox-height: 520;
+            fill: sail.fill;
+            commands: sail.commands;
+        }
+    }
+}
+
+// What Pinnace is, each of its three points coming in after the one before.
+component Welcome inherits Page {
+    HorizontalLayout {
+        alignment: start;
+        padding-top: 36px;
+        padding-bottom: 20px;
+        Image {
+            width: 88px;
+            height: 88px;
+            source: @image-url("logo.svg");
+        }
+    }
+    Text {
+        text: Words.t("WelcomeTitle");
+        color: Theme.text;
+        font-size: 28px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    Text {
+        text: Words.t("WelcomeSubtitle");
+        color: Theme.secondary;
+        font-size: 15px;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        height: 24px;
+    }
+    Card {
+        for feature[index] in [
+            { glyph: "\u{E8EA}", title: Words.t("FeatureMobileTitle"), detail: Words.t("FeatureMobileDetail") },
+            { glyph: "\u{E71B}", title: Words.t("FeatureConnectionTitle"), detail: Words.t("FeatureConnectionDetail") },
+            { glyph: "\u{E72E}", title: Words.t("FeaturePrivacyTitle"), detail: Words.t("FeaturePrivacyDetail") },
+        ]: VerticalLayout {
+            property <float> shown;
+            animate shown { duration: 500ms; delay: 150ms + index * 90ms; easing: Theme.decelerate; }
+            init => {
+                self.shown = 1;
+            }
+            opacity: self.shown;
+            if index > 0: Divider { }
+            Row {
+                glyph: feature.glyph;
+                tint: Theme.brand;
+                title: feature.title;
+                detail: feature.detail;
+            }
+        }
+    }
+}
+
+// Everything Windows asks an administrator to allow (UAC), here and nowhere later: the host, as the system service,
+// and the virtual display driver with it, both of which the guide goes no further without, installed by the footer's
+// Install in one prompt, which installs whichever failed when pressed again. Installed, the host restarts as the
+// system service's, which opens this guide again on this page.
+component Install inherits Page {
+    title: Words.t("InstallTitle");
+    detail: Words.t("InstallDetail");
+    Card {
+        Row {
+            glyph: "\u{E7EF}";
+            title: Words.t("SystemService");
+            detail: Words.t("ServiceDetail");
+            note: Host.service.note;
+            InstallState {
+                state: Host.service;
+            }
+        }
+    }
+    Card {
+        Row {
+            glyph: "\u{E7F4}";
+            title: Words.t("VirtualDisplay");
+            detail: Words.t("DisplayDriverDetail");
+            note: Host.display.note;
+            InstallState {
+                state: Host.display;
+            }
+        }
+    }
+    // Where it goes, which the person may change until it is installed.
+    Card {
+        Row {
+            glyph: "\u{E8B7}";
+            title: Words.t("InstallFolder");
+            detail: Host.install-folder;
+            if !Host.service.done && !Host.service.busy: Button {
+                text: Words.t("ChangeFolder");
+                clicked => {
+                    Host.choose-install-folder();
+                }
+            }
+        }
+    }
+}
+
+component Network inherits Page {
+    title: Words.t("NetworkTitle");
+    detail: Words.t("NetworkDetail");
+    Card {
+        Row {
+            way: Way.lan;
+            lit: Host.lan.lit;
+            title: Words.t("LocalNetwork");
+            detail: Words.t("LocalNetworkFooter");
+        }
+        Copyable {
+            text: Host.local-name;
+        }
+        for address in Host.addresses: Copyable {
+            text: address.ip;
+        }
+        if Host.addresses.length == 0: VerticalLayout {
+            Divider { }
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 48px;
+                padding-right: 14px;
+                Note {
+                    text: Words.t("NoLocalNetwork");
+                }
+            }
+        }
+    }
+    Card {
+        Row {
+            way: Way.tailscale;
+            lit: Host.tailnet.lit;
+            title: "Tailscale";
+            detail: Host.tailscale.phase == 1 ? Words.t("RemoteWaitingForBrowser") : Host.tailscale.phase == 2 ? Host.tailscale.summary : Words.t("TailscaleIntro");
+            note: Host.tailscale.error;
+            if Host.tailscale.phase == 0: Button {
+                text: Words.t("SignIn");
+                clicked => {
+                    Host.tailscale-sign-in();
+                }
+            }
+            if Host.tailscale.phase == 1: Spinner {
+                indeterminate: true;
+            }
+            if Host.tailscale.phase == 2: Button {
+                text: Words.t("SignOut");
+                clicked => {
+                    Host.tailscale-sign-out();
+                }
+            }
+        }
+    }
+    if Host.has-cloudflare: Card {
+        Row {
+            way: Way.cloudflare;
+            lit: Host.remote.lit;
+            title: "Cloudflare";
+            detail: Words.t("CloudflareIntro");
+            note: Host.cloudflare.phase == 0 ? Host.cloudflare.failure : "";
+            if Host.cloudflare.phase == 0: Button {
+                text: Words.t("SignIn");
+                clicked => {
+                    Host.cloudflare-sign-in();
+                }
+            }
+        }
+        // Signing in: what it lets the host do, the browser, setting up; then what it is on to, and turning it off.
+        Reveal {
+            open: Host.cloudflare.phase != 0;
+            Divider { }
+            if Host.cloudflare.phase != 0: CloudflareControls {
+                padding: 14px;
+                padding-left: 48px;
+            }
+        }
+    }
+}
+
+component Phones inherits Page {
+    in property <image> download-code;
+    in property <string> manual-guide;
+    title: Words.t("ClientsTitle");
+    detail: Words.t("ClientsDetail");
+    Card {
+        HorizontalLayout {
+            padding: 16px;
+            spacing: 20px;
+            Rectangle {
+                width: 104px;
+                height: 104px;
+                border-radius: 6px;
+                background: white;
+                Image {
+                    width: 92px;
+                    height: 92px;
+                    source: root.download-code;
+                    image-rendering: pixelated;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                horizontal-stretch: 1;
+                Text {
+                    text: Words.t("DownloadTitle");
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                Hint {
+                    text: Words.t("DownloadDetail");
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 20px;
+        padding-bottom: 4px;
+        padding-left: 2px;
+        Text {
+            text: Words.t("ClientsSection");
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        PairButton { }
+    }
+    DeviceCard {
+        for device[index] in Host.devices: VerticalLayout {
+            if index > 0: Divider { }
+            Row {
+                glyph: device.glyph;
+                title: device.name;
+                detail: device.kind;
+                Done {
+                    text: Words.t("Allowed");
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 2px;
+        padding-top: 8px;
+        padding-bottom: 12px;
+        Text {
+            text: root.manual-guide;
+            color: Theme.tertiary;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    Card {
+        Row {
+            glyph: "\u{E895}";
+            title: Words.t("AutomaticUpdates");
+            Switch {
+                checked: Host.updates.automatic;
+                toggled => {
+                    Host.set-automatic-updates(self.checked);
+                }
+            }
+        }
+    }
+}
+
+export component Guide inherits Window {
+    title: "Pinnace Host";
+    icon: @image-url("logo.svg");
+    width: 800px;
+    height: 592px;
+    background: Theme.window;
+    no-frame: true;
+
+    // Past Install only once the host and the display are installed.
+    in-out property <int> step;
+    in property <image> download-code;
+    in property <string> manual-guide;
+    // Windows' own UAC shield, which the button that installs carries as its buttons that ask an administrator do.
+    in property <image> shield;
+    callback finish;
+    // What the title bar asks of the window: to move with the pointer, to go down to the taskbar, to close.
+    callback drag;
+    callback minimize;
+    callback dismiss;
+    property <bool> installed: Host.service.done && Host.display.done;
+    property <bool> to-install: root.step == 1 && !root.installed;
+
+    VerticalLayout {
+        // The title bar, drawn here: Minimize and Close at the right, and the rest of it, empty as the rail under it
+        // says what this is, moves the window.
+        HorizontalLayout {
+            height: 32px;
+            TouchArea {
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                        root.drag();
+                    }
+                }
+            }
+            CaptionButton {
+                glyph: "\u{E921}";
+                clicked => {
+                    root.minimize();
+                }
+            }
+            CaptionButton {
+                glyph: "\u{E8BB}";
+                closes: true;
+                clicked => {
+                    root.dismiss();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            // What this is, then the steps, the selected one marked.
+            VerticalLayout {
+                width: 232px;
+                padding: 8px;
+                padding-bottom: 14px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-bottom: 20px;
+                    spacing: 12px;
+                    Image {
+                        width: 40px;
+                        height: 40px;
+                        source: @image-url("logo.svg");
+                    }
+                    Text {
+                        text: "Pinnace";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                }
+                Rectangle {
+                    height: 4 * 36px + 3 * 4px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        for item[index] in [
+                            { glyph: "\u{E80F}", text: Words.t("GuideWelcome") },
+                            { glyph: "\u{E896}", text: Words.t("Install") },
+                            { glyph: "\u{E774}", text: Words.t("TabConnections") },
+                            { glyph: "\u{E8EA}", text: Words.t("TabDevices") },
+                        ]: NavItem {
+                            glyph: item.glyph;
+                            text: item.text;
+                            selected: root.step == index;
+                            enabled: index <= 1 || root.installed;
+                            clicked => {
+                                root.step = index;
+                            }
+                        }
+                    }
+                    // NavigationView's selection pill, sliding to the step selected.
+                    Rectangle {
+                        x: 0;
+                        y: root.step * 40px + 10px;
+                        width: 3px;
+                        height: 16px;
+                        border-radius: 1.5px;
+                        background: Theme.accent;
+                        animate y { duration: Theme.resize; easing: Theme.decelerate; }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    Mono {
+                        text: "v" + Host.version;
+                        color: Theme.tertiary;
+                    }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                // The page's layer, its border at the top and the left only: the rest is past the window's edges.
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width + 1px;
+                    height: parent.height + 1px;
+                    background: Theme.layer;
+                    border-top-left-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.card-stroke;
+                }
+                VerticalLayout {
+                    Rectangle {
+                        vertical-stretch: 1;
+                        clip: true;
+                        if root.step == 0: Boats {
+                            width: parent.width;
+                            height: parent.height;
+                        }
+                        if root.step == 0: Welcome {
+                            width: parent.width;
+                            height: parent.height;
+                        }
+                        if root.step == 1: Install {
+                            width: parent.width;
+                            height: parent.height;
+                        }
+                        if root.step == 2: Network {
+                            width: parent.width;
+                            height: parent.height;
+                        }
+                        if root.step == 3: Phones {
+                            width: parent.width;
+                            height: parent.height;
+                            download-code: root.download-code;
+                            manual-guide: root.manual-guide;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        padding-left: 36px;
+                        padding-right: 24px;
+                        padding-top: 12px;
+                        padding-bottom: 20px;
+                        spacing: 8px;
+                        if root.step > 0: Button {
+                            text: Words.t("SetupBack");
+                            min-width: 96px;
+                            clicked => {
+                                root.step -= 1;
+                            }
+                        }
+                        // Install, on its step until both are installed.
+                        Button {
+                            text: root.to-install ? Words.t("Install") : root.step < 3 ? Words.t("SetupContinue") : Words.t("SetupDone");
+                            icon: root.to-install ? root.shield : @image-url("");
+                            icon-size: 16px;
+                            primary: true;
+                            min-width: 96px;
+                            enabled: root.step != 1 || !(Host.service.busy || Host.display.busy);
+                            clicked => {
+                                // The service's own host has only the driver left to install.
+                                if root.to-install && Host.service.done {
+                                    Host.enable-display();
+                                    return;
+                                }
+                                if root.to-install {
+                                    Host.enable-service();
+                                    return;
+                                }
+                                if root.step < 3 {
+                                    root.step += 1;
+                                    return;
+                                }
+                                root.finish();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

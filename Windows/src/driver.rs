@@ -8,7 +8,7 @@
 //! Secure Boot or not.
 //!
 //! Both take an administrator: `--install-display-driver` and `--uninstall-display-driver`, which the panel runs through
-//! a UAC prompt (`autostart::run_as_administrator`).
+//! a UAC prompt (`system::run_as_administrator`).
 
 use std::path::{Path, PathBuf};
 
