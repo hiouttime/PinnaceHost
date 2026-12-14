@@ -34,9 +34,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   }
 
   private let displayID: CGDirectDisplayID
-  /// The menu bar at the display's top, which the stream leaves out; see `VirtualDisplay.menuBarHeight`. The strip at
-  /// the bottom is left out too, see `VirtualDisplay.dockStrip`.
-  private let menuBarHeight: Int
   private let queue: DispatchQueue
   private let send: (Channel, Data) -> Void
   private let onQuality: (StreamQuality) -> Void
@@ -47,14 +44,22 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var stream: SCStream?
   /// `stop()` was called, maybe before the capture had started.
   private var isStopped = false
-  private var areaSize: DisplaySize
+  /// The part of the display the stream shows, from its top-left corner; see `VirtualDisplay.shownArea`.
+  private var area: CGRect
+  /// The phone's screen pixels per point of the display as it shows it, which the capture takes no more than (see
+  /// `DisplayRequest.scale`). A new value is used from the next `areaChanged`.
+  public var clientScale: Double
   private var maxBitrate: Int
   /// The most frames a second the phone wants, at most the capture's 60.
   private var maxFrameRate: Int
-  /// How many frame intervals a frame may take to cross the network; see `SessionOptions.frameSpread`.
+  /// How many frame intervals a frame may take to cross the network; see `StreamOptions.frameSpread`.
   private var frameSpread: Int
-  /// Send only what the picture needs; see `SessionOptions.fitsContent`.
+  /// Send only what the picture needs; see `StreamOptions.fitsContent`.
   private var fitsContent: Bool
+  /// The display is a desktop, which the capture shows with its wallpaper and pointer; see `DisplayRequest.mode`.
+  private var desktop: Bool
+  /// The display captured and the wallpaper's apps, for `setDesktop` to make the capture's filter anew.
+  private var shown: (display: SCDisplay, wallpaper: [SCRunningApplication])?
   /// The video sent since `start`, for the log.
   private var sent = (start: ContinuousClock.now, bytes: 0)
   /// The phone decodes 4:4:4.
@@ -90,7 +95,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var audio: AudioEncoder?
   /// The Mac's sound, tapped for as long as the stream runs, which also keeps the Mac's own output muted.
   private var systemAudio: SystemAudioTap?
-  /// Whether the Mac's sound is encoded and sent; see `SessionOptions.audio`. Off, the sound is still tapped, so the
+  /// Whether the Mac's sound is encoded and sent; see `StreamOptions.audio`. Off, the sound is still tapped, so the
   /// Mac stays muted, but nothing is encoded.
   private var sendsAudio: Bool
   /// The newest captured frame not yet encoded, held back while the network catches up.
@@ -158,15 +163,12 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
   public init(
     displayID: CGDirectDisplayID,
-    menuBarHeight: Int,
-    areaSize: DisplaySize,
-    maxBitrate: Int,
-    maxFrameRate: Int,
-    frameSpread: Int,
-    fitsContent: Bool,
+    area: CGRect,
+    clientScale: Double,
+    stream: StreamOptions,
+    desktop: Bool,
     fullChromaAllowed: Bool,
     hdrAllowed: Bool,
-    audio: Bool,
     queue: DispatchQueue,
     send: @escaping (Channel, Data) -> Void,
     onQuality: @escaping (StreamQuality) -> Void,
@@ -174,22 +176,26 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     backlog: @escaping () -> Int
   ) {
     self.displayID = displayID
-    self.menuBarHeight = menuBarHeight
-    self.areaSize = areaSize
-    self.maxBitrate = maxBitrate
-    self.maxFrameRate = min(max(maxFrameRate, 1), 60)
-    self.frameSpread = max(frameSpread, 1)
-    self.fitsContent = fitsContent
+    self.area = area
+    self.clientScale = clientScale
+    maxBitrate = stream.maxBitrate
+    maxFrameRate = min(max(stream.maxFps ?? 60, 1), 60)
+    frameSpread = max(stream.frameSpread, 1)
+    fitsContent = stream.fitsContent
+    sendsAudio = stream.audio
+    self.desktop = desktop
     self.fullChromaAllowed = fullChromaAllowed
     self.hdrAllowed = hdrAllowed
-    self.sendsAudio = audio
     self.queue = queue
     self.send = send
     self.onQuality = onQuality
     self.onFailure = onFailure
     self.backlog = backlog
-    let start = Self.initialBitrate(for: maxBitrate)
-    quality = StreamQuality(bitrate: start, fps: 30, fullChroma: false, scale: 1, hdr: false, size: areaSize)
+    let start = Self.initialBitrate(for: stream.maxBitrate)
+    quality = StreamQuality(
+      bitrate: start, fps: 30, fullChroma: false, scale: 1, hdr: false,
+      size: DisplaySize(width: Int(area.width), height: Int(area.height))
+    )
     super.init()
     let initial = ladder(for: start)
     ladderScale = initial.tierScale
@@ -211,9 +217,10 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       log.error("ScreenCaptureKit never listed display \(self.displayID); it listed \(listed, privacy: .public)")
       throw StreamerError.displayNotShareable
     }
-    // The wallpaper's apps are left out, so windows sit on black, which the video carries for almost nothing. Leaving out apps rather
-    // than windows covers the wallpaper windows a display change makes anew, and keeps the capture a full display's:
-    // a capture of chosen windows would put a "being viewed" badge in place of every window's buttons.
+    // Off a desktop the wallpaper's apps are left out, so windows sit on black, which the video carries for almost
+    // nothing. Leaving out apps rather than windows covers the wallpaper windows a display change makes anew, and keeps
+    // the capture a full display's: a capture of chosen windows would put a "being viewed" badge in place of every
+    // window's buttons. A desktop shows as the Mac shows it, wallpaper and all.
     let wallpaper = shared.content.applications.filter {
       ["com.apple.WindowManager", "com.apple.wallpaper.agent"].contains($0.bundleIdentifier)
     }
@@ -223,7 +230,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       self.audio?.encode(buffer).forEach { self.send(.audio, $0) }
     }
     try tap.start()
-    let filter = SCContentFilter(display: shared.display, excludingApplications: wallpaper, exceptingWindows: [])
+    let filter = SCContentFilter(
+      display: shared.display, excludingApplications: desktop ? [] : wallpaper, exceptingWindows: []
+    )
     let stream = SCStream(filter: filter, configuration: configuration(), delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
     try await stream.startCapture()
@@ -247,6 +256,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       }
       self.stream = stream
       self.watcher = watcher
+      shown = (shared.display, wallpaper)
       if needsReconfigure { reconfigure() }
       systemAudio = tap
       audio = AudioEncoder()
@@ -260,7 +270,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
     let base = captureBaseSize()
     log.info(
-      "Capturing display \(self.displayID) at \(base.width)x\(base.height) (area \(self.areaSize.width)x\(self.areaSize.height)pt), \(ContinuousClock.now - asked, privacy: .public) after asking"
+      "Capturing display \(self.displayID) at \(base.width)x\(base.height) (area \(String(describing: self.area), privacy: .public) pt), \(ContinuousClock.now - asked, privacy: .public) after asking"
     )
   }
 
@@ -279,9 +289,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     encoder = nil
   }
 
-  /// Follows the stage's usable area changing in points.
-  public func areaChanged(to areaSize: DisplaySize) {
-    self.areaSize = areaSize
+  /// Follows the part of the display the stream shows changing.
+  public func areaChanged(to area: CGRect) {
+    self.area = area
     let previous = quality
     let updated = ladder(for: quality.bitrate)
     ladderScale = updated.tierScale
@@ -298,19 +308,25 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     wake()
   }
 
-  /// Follows `bitrate`, `maxFps` and `frameSpread`, the new most the phone allows: down to it at once, or up from where
-  /// the bitrate is, or `initialBitrate`, climbing as the link shows room, as a new session does. A new spread makes
-  /// the encoder anew, starting from a keyframe, as its rate control is chosen when it is made.
-  public func setMaxBitrate(_ bitrate: Int, maxFps: Int?, frameSpread: Int) {
+  /// Follows `options`, as the phone allows now. The sound is sent again from the next buffer on, or not at all. A new
+  /// spread or `fitsContent` makes the encoder anew, starting from a keyframe, as its rate control and quality floor
+  /// are chosen when it is made. A new bitrate, frame rate or spread takes the bitrate down to it at once, or up from
+  /// where it is, or `initialBitrate`, climbing as the link shows room, as a new session does; the same ones leave it
+  /// where it is, so muting doesn't reset it.
+  public func setStream(_ options: StreamOptions) {
+    sendsAudio = options.audio
+    let fps = min(max(options.maxFps ?? 60, 1), 60)
+    let spread = max(options.frameSpread, 1)
+    if spread != frameSpread || options.fitsContent != fitsContent { encoder = nil }
+    fitsContent = options.fitsContent
+    guard (options.maxBitrate, fps, spread) != (maxBitrate, maxFrameRate, frameSpread) else { return }
     let oldFps = quality.fps
-    maxFrameRate = min(max(maxFps ?? 60, 1), 60)
-    maxBitrate = bitrate
-    let spread = max(frameSpread, 1)
-    if spread != self.frameSpread { encoder = nil }
-    self.frameSpread = spread
+    maxBitrate = options.maxBitrate
+    maxFrameRate = fps
+    frameSpread = spread
     change(
-      bitrate: min(bitrate, max(quality.bitrate, Self.initialBitrate(for: bitrate))),
-      because: "the phone allows \(bitrate / 1000) kbps, \(maxFrameRate) fps, frames over \(self.frameSpread) intervals"
+      bitrate: min(maxBitrate, max(quality.bitrate, Self.initialBitrate(for: maxBitrate))),
+      because: "the phone allows \(maxBitrate / 1000) kbps, \(fps) fps, frames over \(spread) intervals"
     )
     if quality.fps > oldFps {
       encodePending()
@@ -318,18 +334,17 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
   }
 
-  /// Changes `SessionOptions.fitsContent`. The encoder is made anew, starting from a keyframe, as its quality floor
-  /// can't be lifted once set.
-  public func setFitsContent(_ fits: Bool) {
-    guard fits != fitsContent else { return }
-    fitsContent = fits
-    encoder = nil
-    change(bitrate: quality.bitrate, because: "fitting content turned \(fits ? "on" : "off")")
-  }
-
-  /// Changes `SessionOptions.audio`: the sound is sent again from the next buffer on, or not at all.
-  public func setAudio(_ on: Bool) {
-    sendsAudio = on
+  /// Changes whether the display is a desktop (`DisplayRequest.mode`): the wallpaper and the pointer show from the next frame on, or go.
+  public func setDesktop(_ desktop: Bool) {
+    guard desktop != self.desktop else { return }
+    self.desktop = desktop
+    guard let stream, let shown else { return }
+    let filter = SCContentFilter(
+      display: shown.display, excludingApplications: desktop ? [] : shown.wallpaper, exceptingWindows: []
+    )
+    Task { try? await stream.updateContentFilter(filter) }
+    watcher?.update(filter)
+    reconfigure()
   }
 
   /// Moves the bitrate with the phone's latest report, every quarter second.
@@ -681,22 +696,15 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     return [NSNumber(value: Double(quality.bitrate) / 16 * window), NSNumber(value: window)] as CFArray
   }
 
-  /// Native pixel size and capture rectangle of `areaSize` on the virtual display.
+  /// Pixel size and capture rectangle of `area` on the virtual display, which may still be changing mode: its native
+  /// pixels, or as many as the phone shows where that is fewer.
   private func captureBaseSize() -> (width: Int, height: Int, sourceRect: CGRect) {
-    let bounds = CGDisplayBounds(displayID).size
-    let menuBar = CGFloat(menuBarHeight)
-    let availWidth = max(2, bounds.width)
-    let availHeight = max(2, bounds.height - menuBar - CGFloat(VirtualDisplay.dockStrip))
-    let sourceRect = CGRect(
-      x: 0,
-      y: menuBar,
-      width: min(availWidth, CGFloat(max(2, areaSize.width))),
-      height: min(availHeight, CGFloat(max(2, areaSize.height)))
-    )
-    let ppp = CGDisplayCopyDisplayMode(displayID).map { max(1, $0.pixelWidth / max($0.width, 1)) } ?? 2
+    let sourceRect = area.intersection(CGRect(origin: .zero, size: CGDisplayBounds(displayID).size))
+    let native = CGDisplayCopyDisplayMode(displayID).map { max(1, $0.pixelWidth / max($0.width, 1)) } ?? 2
+    let scale = min(Double(native), clientScale)
     return (
-      width: max(2, (Int(sourceRect.width.rounded()) * ppp) & ~1),
-      height: max(2, (Int(sourceRect.height.rounded()) * ppp) & ~1),
+      width: max(2, Int((sourceRect.width * scale).rounded()) & ~1),
+      height: max(2, Int((sourceRect.height * scale).rounded()) & ~1),
       sourceRect: sourceRect
     )
   }
@@ -773,8 +781,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // do on an HDR display; BT.2100 holds them.
     configuration.colorSpaceName = quality.hdr ? CGColorSpace.itur_2100_HLG : CGColorSpace.sRGB
     if quality.hdr { configuration.captureDynamicRange = .hdrCanonicalDisplay }
-    // ScreenCaptureKit draws the pointer by default; the video never has it, the phone drawing its own where needed.
-    configuration.showsCursor = false
+    // A desktop's pointer is the Mac's own, in the video like the rest of it; off one the phone draws its own.
+    configuration.showsCursor = desktop
     configuration.queueDepth = 5
     return configuration
   }

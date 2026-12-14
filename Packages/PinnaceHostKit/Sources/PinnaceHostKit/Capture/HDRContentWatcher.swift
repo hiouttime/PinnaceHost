@@ -50,6 +50,11 @@ final class HDRContentWatcher: NSObject, SCStreamOutput, @unchecked Sendable {
     try await stream.startCapture()
   }
 
+  /// Follows the stream's own filter changing, so content it leaves out never counts.
+  func update(_ filter: SCContentFilter) {
+    Task { [stream] in try? await stream.updateContentFilter(filter) }
+  }
+
   func stop() {
     stream.stopCapture { _ in }
   }

@@ -74,15 +74,15 @@ final class StageWindows {
 
   /// Opens the app at `path` and puts its window on the stage, replying `launched` or `launchFailed`.
   func open(appAt path: String, reply: (ControlResponse) -> Void) async {
-    await launch(reply: reply) { room throws(LaunchError) in
-      try await launcher.open(appAt: path, in: room)
+    await launch(reply: reply) { room, fills throws(LaunchError) in
+      try await launcher.open(appAt: path, in: room, fills: fills)
     }
   }
 
   /// Puts window `id` on the stage, replying `launched` or `launchFailed`.
   func show(window id: CGWindowID, reply: (ControlResponse) -> Void) async {
-    await launch(showing: id, reply: reply) { room throws(LaunchError) in
-      try await launcher.show(window: id, in: room)
+    await launch(showing: id, reply: reply) { room, fills throws(LaunchError) in
+      try await launcher.show(window: id, in: room, fills: fills)
     }
   }
 
@@ -126,7 +126,9 @@ final class StageWindows {
   }
 
   /// The stage took a new size at its own scale again, which the shown window and any focused auxiliary panel follow.
+  /// A desktop's windows stay as macOS keeps them, their buttons the pointer's like any other place.
   func stageResized() async {
+    guard stage()?.desktop == false else { return clearControls() }
     await fitPlacedWindow(resized: true)
     await syncButtons()
   }
@@ -153,13 +155,14 @@ final class StageWindows {
     return placed.count + others.count
   }
 
-  /// Runs `body` with the stage's usable area, made ready for the window it places, and replies `launched`, or
+  /// Runs `body` with the stage's usable area, made ready for the window it places, and whether the window fills it
+  /// (not on a desktop), and replies `launched`, or
   /// `launchFailed` when either fails. The window shown before stays on the stage, unless it is `windowID`, and goes back
   /// when the last session ends.
   private func launch(
     showing windowID: UInt32? = nil,
     reply: (ControlResponse) -> Void,
-    _ body: (@escaping AppLauncher.WindowArea) async throws(LaunchError) -> WindowPlacement
+    _ body: (@escaping AppLauncher.WindowArea, Bool) async throws(LaunchError) -> WindowPlacement
   ) async {
     cancelFollow(uncover: false)
     launching += 1
@@ -177,10 +180,10 @@ final class StageWindows {
         kept.append(previous)
       }
       extraRoom = .zero
-      let placed = try await body { [self] id in
+      let placed = try await body({ [self] id in
         await makeRoom(for: id)
-        return stage.area
-      }
+        return stage.windowArea
+      }, !stage.desktop)
       step("window \(placed.windowID) placed")
       if let frame = placed.frame { homes[placed.windowID] = frame }
       // A window shown before keeps its first placement, which knows whether it was minimized or full screen; so does
@@ -238,7 +241,7 @@ final class StageWindows {
   private func settle() {
     settling?.cancel()
     clearControls()
-    guard let windowID = placement?.windowID else { return }
+    guard let windowID = placement?.windowID, stage()?.desktop == false else { return }
     // Made before the task starts, so no change is missed meanwhile.
     let events = WindowServer.events(watching: [windowID], for: 15)
     settling = Task {
@@ -323,7 +326,8 @@ final class StageWindows {
   }
 
   private func syncButtons(focus: AppLauncher.FocusedWindow? = nil, wait: Bool = false) async {
-    guard let placed = placement, launching == 0, let area = stage()?.area else { return }
+    guard let placed = placement, launching == 0, let stage = stage(), !stage.desktop else { return }
+    let area = stage.area
     let current: AppLauncher.FocusedWindow? = if let focus { focus } else {
       await launcher.focusedWindow(of: placed.processIdentifier)
     }
@@ -387,6 +391,15 @@ final class StageWindows {
   /// as Quick Look onto the stage if they opened elsewhere), or into another app with a Dock icon, or a helper showing
   /// its windows, when the shown window is still open on the stage.
   func focusChanged() async {
+    // A full screen shows the focused window wherever it was, at its own size, as the Mac's own displays are covered. An
+    // extended display leaves every window where macOS puts it, as a second screen does: only what the launcher opens
+    // comes over.
+    if let stage = stage(), stage.desktop {
+      guard stage.mode == .fullScreen, launching == 0, let focus = await frontmostStandardWindow(),
+            WindowServer.frame(of: focus.id).map({ !CGDisplayBounds(stage.id).intersects($0) }) == true
+      else { return }
+      return await show(window: focus.id, reply: tellController)
+    }
     guard let placed = placement, launching == 0, let app = TargetApp.frontmost, TargetApp.dockApp(of: app) != nil
     else { return }
 

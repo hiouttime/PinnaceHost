@@ -50,7 +50,7 @@ final class HostModel {
   /// The one session operating the Mac. The others watch: their input, launches, presses and unlocking are ignored, as
   /// two phones operating at once would fight over the pointer, the keys held and the window shown.
   private var controller: UUID?
-  private var pendingResize: DisplaySize?
+  private var pendingResize: DisplayRequest?
   private var isResizingStage = false
   /// The display of the last session to end, kept `spareTime` for the phone to come back to, as after a dropped
   /// connection.
@@ -71,8 +71,11 @@ final class HostModel {
   /// the spare display is gone, since WindowServer puts off taking a display away while they sleep: one let go then
   /// would stay until someone woke the Mac. The privacy screen keeps them black meanwhile.
   private var displayAwake: IOPMAssertionID = 0
-  /// Keeps the Mac off its input methods while any phone is connected: the phone types with its own.
+  /// Keeps the Mac off its input methods where the phone types, as it types with its own: everywhere while any phone is
+  /// connected, or on an extended display only while the focused window is on it; see `followKeyboardFocus`.
   @ObservationIgnored private var keyboardLayout: KeyboardLayoutHold?
+  /// Reading where the focused window is, for `keyboardLayout`.
+  @ObservationIgnored private var keyboardFocus: Task<Void, Never>?
   @ObservationIgnored private var dock: DockHold?
   /// Reports the frontmost app's changes while a display session runs. Made once, so its Accessibility tree writes stay in
   /// order from one session to the next.
@@ -109,10 +112,14 @@ final class HostModel {
       tellController: { [weak self] in self?.tellController($0) },
       onDisplayChanged: { [weak self] in
         guard let self, let stage else { return }
-        relayServer?.areaChanged(to: stage.areaSize)
+        relayServer?.areaChanged(to: stage.shownArea)
         frontApp?.followFocus()
       },
-      onPlaced: { [weak self] in self?.frontApp?.followFocus() }
+      // A window the launcher opens comes onto an extended display after its app came forward.
+      onPlaced: { [weak self] in
+        self?.frontApp?.followFocus()
+        self?.followKeyboardFocus()
+      }
     )
     Task { [weak self] in
       await self?.agents.setSender { [weak self] response in
@@ -250,9 +257,9 @@ final class HostModel {
     if role == .control { takeControl(for: id) }
     applyPrivacyScreen()
     return RelayServer.SessionStart(
-      displayID: stage.id, menuBarHeight: stage.menuBarHeight, display: stage.viewport, areaSize: stage.areaSize,
-      highDynamicRange: stage.highDynamicRange, controller: controller(seenBy: id), showsWindow: windows.showsWindow,
-      closeButton: windows.closeButton
+      displayID: stage.id, display: stage.viewport, area: stage.shownArea,
+      highDynamicRange: stage.highDynamicRange, desktop: stage.desktop, controller: controller(seenBy: id),
+      showsWindow: windows.showsWindow, closeButton: windows.closeButton
     )
   }
 
@@ -287,9 +294,9 @@ final class HostModel {
     relayServer?.send(response, to: controller)
   }
 
-  func resize(session id: UUID, to geometry: DisplaySize) async {
+  func resize(session id: UUID, to display: DisplayRequest) async {
     guard id == controller, stage != nil else { return }
-    pendingResize = geometry
+    pendingResize = display
     guard !isResizingStage else { return }
     isResizingStage = true
     defer { isResizingStage = false }
@@ -298,8 +305,9 @@ final class HostModel {
       windows.stageWillResize()
       await stage.resize(to: target)
       guard pendingResize == nil else { continue }
+      applyPrivacyScreen()
       await windows.stageResized()
-      relayServer?.displayResized(to: stage.viewport, areaSize: stage.areaSize)
+      relayServer?.displayResized(to: stage.viewport, area: stage.shownArea, desktop: stage.desktop)
       frontApp?.followFocus()
     }
   }
@@ -425,9 +433,11 @@ final class HostModel {
     case .app:
       frontApp?.followFrontmostApp()
       authPrompt?.scheduleLook()
+      followKeyboardFocus()
       Task { await self.windows.focusChanged() }
     case .window:
       authPrompt?.scheduleLook()
+      followKeyboardFocus()
       Task { await self.windows.focusChanged() }
       frontApp?.scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
     case .title:
@@ -475,27 +485,55 @@ final class HostModel {
   /// How long a phone that dropped has to come back before its stage is put away, and the Mac locked if it unlocked it.
   private static let holdTime = Duration.seconds(60)
 
-  /// Covers the Mac's own displays, the pointer clear over them, while any session or hold runs.
+  /// Covers the Mac's own displays, the pointer clear over them, and holds its Dock and a plain keyboard layout, while any
+  /// session or hold runs, unless the stage is an extended display.
   private func applyPrivacyScreen() {
+    keyboardFocus?.cancel()
     guard hasSessions else {
       privacyScreen.uncover()
-      keyboardLayout?.release()
-      keyboardLayout = nil
+      holdKeyboardLayout(false)
       dock?.release()
       dock = nil
       return
     }
-    let keeping = Set([stage?.id, spareDisplay?.id].compactMap { $0 })
-    privacyScreen.cover(keeping: keeping, waiting: viewers.isEmpty)
-    if keyboardLayout == nil { keyboardLayout = KeyboardLayoutHold() }
+    // An extended display leaves the Mac's own in view, and its Dock as the user keeps it, as a second screen does.
+    guard stage?.mode != .extended else {
+      dock?.release()
+      dock = nil
+      followKeyboardFocus()
+      return privacyScreen.uncover()
+    }
+    holdKeyboardLayout(true)
     if dock == nil { dock = DockHold() }
+    privacyScreen.cover(keeping: Set([stage?.id, spareDisplay?.id].compactMap { $0 }), waiting: viewers.isEmpty)
+  }
+
+  /// Holds a plain keyboard layout, or gives the Mac back the input source it had.
+  private func holdKeyboardLayout(_ on: Bool) {
+    guard on != (keyboardLayout != nil) else { return }
+    keyboardLayout?.release()
+    keyboardLayout = on ? KeyboardLayoutHold() : nil
+  }
+
+  /// On an extended display the Mac's own keyboard types on the Mac's own displays, so the plain layout is held only
+  /// while the focused window is on the stage, where the phone types.
+  private func followKeyboardFocus() {
+    keyboardFocus?.cancel()
+    guard let stage, stage.mode == .extended else { return }
+    guard let app = TargetApp.frontmost else { return holdKeyboardLayout(false) }
+    keyboardFocus = Task {
+      let window = await launcher.focusedWindow(of: app.processIdentifier)
+      guard !Task.isCancelled else { return }
+      let frame = window.flatMap { WindowServer.frame(of: $0.id) }
+      holdKeyboardLayout(frame.map { CGDisplayBounds(stage.id).contains(CGPoint(x: $0.midX, y: $0.midY)) } == true)
+    }
   }
 
   /// Answers the phone's requests once its session is ready.
   func handleControl(_ request: ControlRequest, from id: UUID, reply: Reply) async {
     switch request {
     // A Dock menu shows on the Mac as it is read, so only the operating phone opens one.
-    case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem, .setTouchBarValue,
+    case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .touchBarItem,
       .unlock, .fetchMenu(source: .dock), .setPasteboard:
       guard id == controller else { return }
     case .thread(_, _, .watch), .thread(_, _, .unwatch), .thread(_, _, .fetchImage):
@@ -570,9 +608,9 @@ final class HostModel {
       pasteboard?.write(text)
     case .fetchTouchBar:
       await frontApp?.fetchTouchBar(reply: reply)
-    case .pressTouchBarItem(let processIdentifier, let path):
+    case .touchBarItem(let processIdentifier, let path, .press):
       await frontApp?.pressTouchBarItem(at: path, in: processIdentifier, reply: reply)
-    case .setTouchBarValue(let processIdentifier, let path, let value):
+    case .touchBarItem(let processIdentifier, let path, .setValue(let value)):
       await frontApp?.setTouchBarValue(value, at: path, in: processIdentifier, reply: reply)
     case .fetchThreads(let provider):
       let listed = await agents.threads(provider: provider)
@@ -686,7 +724,7 @@ final class HostModel {
         guard let self else { throw CancellationError() }
         return try await self.beginSession(id: id, options: options, role: role, key: key)
       },
-      onResize: { [weak self] id, geometry in await self?.resize(session: id, to: geometry) },
+      onResize: { [weak self] id, display in await self?.resize(session: id, to: display) },
       onEndSession: { [weak self] id, deliberate in await self?.endSession(id: id, deliberate: deliberate) },
       onInput: { [weak self] id, input in self?.handleInput(input, from: id) },
       onControl: { [weak self] id, request, reply in await self?.handleControl(request, from: id, reply: reply) },

@@ -29,11 +29,13 @@ enum RelayFailure: Equatable {
 final class RelayServer {
   struct SessionStart: Sendable {
     var displayID: CGDirectDisplayID
-    var menuBarHeight: Int
     var display: DisplaySize
-    var areaSize: DisplaySize
+    /// The part of the display the stream shows, from its top-left corner.
+    var area: CGRect
     /// The display shows HDR, which a phone that shows HDR is then sent.
     var highDynamicRange: Bool
+    /// The display is a desktop, shown with its wallpaper.
+    var desktop: Bool
     var controller: Controller
     var showsWindow: Bool
     var closeButton: WireRect?
@@ -45,7 +47,7 @@ final class RelayServer {
   /// Begins a session with a role, for the client with the key given.
   private let onBeginSession: @MainActor (UUID, SessionOptions, SessionRole, String) async throws -> SessionStart
   /// Resizes the display; `displayResized(to:)` tells every session.
-  private let onResize: @MainActor (UUID, DisplaySize) async -> Void
+  private let onResize: @MainActor (UUID, DisplayRequest) async -> Void
   /// Ends a session; `deliberate` when the phone left on purpose rather than dropping.
   private let onEndSession: @MainActor (UUID, Bool) async -> Void
   private let onInput: @MainActor (UUID, RelayInput) async -> Void
@@ -69,7 +71,7 @@ final class RelayServer {
     trust: DeviceTrust,
     capabilities: @escaping @MainActor @Sendable (String) async -> HostInfo,
     onBeginSession: @escaping @MainActor (UUID, SessionOptions, SessionRole, String) async throws -> SessionStart,
-    onResize: @escaping @MainActor (UUID, DisplaySize) async -> Void,
+    onResize: @escaping @MainActor (UUID, DisplayRequest) async -> Void,
     onEndSession: @escaping @MainActor (UUID, Bool) async -> Void,
     onInput: @escaping @MainActor (UUID, RelayInput) async -> Void,
     onControl: @escaping @MainActor (UUID, ControlRequest, Reply) async -> Void,
@@ -182,14 +184,14 @@ final class RelayServer {
     sessions[id]?.send(response)
   }
 
-  /// Tells every stream that the stage's usable area changed, so it crops `SCStream` anew.
-  func areaChanged(to areaSize: DisplaySize) {
-    sessions.values.forEach { $0.areaChanged(to: areaSize) }
+  /// Tells every stream that the part of the stage it shows changed, so it crops `SCStream` anew.
+  func areaChanged(to area: CGRect) {
+    sessions.values.forEach { $0.areaChanged(to: area) }
   }
 
-  /// Tells every stream and every client the stage's updated viewport and usable area.
-  func displayResized(to display: DisplaySize, areaSize: DisplaySize) {
-    sessions.values.forEach { $0.displayResized(to: display, areaSize: areaSize) }
+  /// Tells every stream and every client the stage's updated viewport, the part of it shown, and whether it is a desktop.
+  func displayResized(to display: DisplaySize, area: CGRect, desktop: Bool) {
+    sessions.values.forEach { $0.displayResized(to: display, area: area, desktop: desktop) }
   }
 
   private func handleUpdate(_ request: UpdateRequest) {
@@ -234,7 +236,7 @@ final class RelayServer {
         guard let self else { throw CancellationError() }
         return try await self.onBeginSession(id, options, role, key)
       },
-      onResize: { [weak self] geometry in await self?.onResize(id, geometry) },
+      onResize: { [weak self] display in await self?.onResize(id, display) },
       onInput: { [weak self] input in await self?.onInput(id, input) },
       onControl: { [weak self] request, reply in await self?.onControl(id, request, reply) },
       onAdmitted: { [weak self] in

@@ -7,9 +7,8 @@ import SwiftUI
 ///
 /// The windows belong to this app, so they go when it quits or crashes.
 ///
-/// The pointer is clear over them: the phone moves it and draws its own, and the stream leaves it out, so it is only
-/// ever seen here. It turns back into an arrow whenever another app comes forward, which WindowServer tells no client
-/// about, and clears again when it next moves.
+/// The pointer is clear over them: it is the phone's, which moves it and shows it. It turns back into an arrow whenever
+/// another app comes forward, which WindowServer tells no client about, and clears again when it next moves.
 @MainActor
 public final class PrivacyScreen {
   private var windows: [CGDirectDisplayID: NSWindow] = [:]
