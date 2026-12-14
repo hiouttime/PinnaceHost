@@ -19,9 +19,10 @@ public struct AppLauncher: Sendable {
   /// `CGDisplayBounds` gives them, once the display is made ready for the window with the ID passed.
   public typealias WindowArea = @MainActor @Sendable (CGWindowID) async -> CGRect
 
-  /// Opens the app at `path` and puts its front window filling the area `room` gives for it.
+  /// Opens the app at `path` and puts its front window in the area `room` gives for it, filling it when `fills` is true,
+  /// else at its own size.
   @concurrent
-  public func open(appAt path: String, in room: WindowArea) async throws(LaunchError) -> WindowPlacement {
+  public func open(appAt path: String, in room: WindowArea, fills: Bool) async throws(LaunchError) -> WindowPlacement {
     guard AXIsProcessTrusted() else { throw .notTrusted }
     let appURL = URL(filePath: path)
     guard TargetApp.allows(url: appURL) else { throw .noWindow }
@@ -71,12 +72,12 @@ public struct AppLauncher: Sendable {
       throw .noWindow
     }
     step("standard window of pid \(window.processIdentifier) found")
-    return try await place(window, in: room, step: step)
+    return try await place(window, in: room, fills: fills, step: step)
   }
 
-  /// Puts window `id` filling the area `room` gives for it, like `open(appAt:in:)`.
+  /// Puts window `id` in the area `room` gives for it, like `open(appAt:in:fills:)`.
   @concurrent
-  public func show(window id: UInt32, in room: WindowArea) async throws(LaunchError) -> WindowPlacement {
+  public func show(window id: UInt32, in room: WindowArea, fills: Bool) async throws(LaunchError) -> WindowPlacement {
     guard AXIsProcessTrusted() else { throw .notTrusted }
     guard let app = WindowServer.ownerPID(of: id).flatMap(AXUIElement.guestApplication) else { throw .windowNotFound }
     // A hung app is given up on after 1 s, as the window it would show isn't going to come any sooner.
@@ -87,7 +88,7 @@ public struct AppLauncher: Sendable {
     }
     let window = try await reach(id, of: app)
     step("window found")
-    return try await place(window, in: room, step: step)
+    return try await place(window, in: room, fills: fills, step: step)
   }
 
   /// Window `id` of `app`. Accessibility lists only the windows on each display's current Space, so when it isn't listed
@@ -252,22 +253,20 @@ public struct AppLauncher: Sendable {
       step("left full screen")
     }
     let display = CGDisplayBounds(CGMainDisplayID())
-    guard let frame = home ?? WindowServer.frame(of: id).map({ frame in
-      let size = CGSize(width: min(frame.width, display.width), height: min(frame.height, display.height))
-      return CGRect(origin: origin(of: size, centeredIn: display), size: size)
-    }) else { return step("gone") }
+    guard let frame = home ?? WindowServer.frame(of: id).map({ fitted($0.size, in: display) }) else { return step("gone") }
     let tries = await window.setFrame(frame) { self.matches(id, frame) }
     step(tries.map { "\(frame) set \($0) times" } ?? "\(frame) set 6 times, at \(String(describing: WindowServer.frame(of: id)))")
     if placement.wasMinimized { window.set(kAXMinimizedAttribute, true as CFBoolean) }
     if placement.wasFullScreen { window.set(fullScreenAttribute, true as CFBoolean) }
   }
 
-  /// Moves the window into `area`, filling it, and brings it forward. It doesn't go full screen: with the Mac's
+  /// Moves the window into `area`, filling it when `fills` is true, else at its own size no larger than `area` and
+  /// centered in it, and brings it forward. It doesn't go full screen: with the Mac's
   /// displays sharing their Spaces, full screen switches the Space of every display, the covered ones too, with an
   /// animation of about a second on the way in and again on the way out. Each step is passed to `step` to be logged
   /// with the time since the launch began.
   private func place(
-    _ window: AXUIElement, in room: WindowArea, step: (String) -> Void
+    _ window: AXUIElement, in room: WindowArea, fills: Bool, step: (String) -> Void
   ) async throws(LaunchError) -> WindowPlacement {
     // Brought forward, and later restored, through the process that owns the window, which may be a helper of the app
     // opened.
@@ -283,7 +282,7 @@ public struct AppLauncher: Sendable {
 
     // Already on the phone's display, full screen or shown earlier in the session: it only comes forward.
     if isInArea(), !wasMinimized {
-      if !wasFullScreen { await fill(window, in: area, step: step) }
+      if fills, !wasFullScreen { await fill(window, in: area, step: step) }
       AXUIElementPerformAction(window, kAXRaiseAction as CFString)
       app.set(kAXFrontmostAttribute, true as CFBoolean)
       step("window \(windowID) already here, raised")
@@ -310,7 +309,8 @@ public struct AppLauncher: Sendable {
     )
 
     // Size, position, then size again: a window larger than its old display is clamped on the way over.
-    guard await window.setFrame(area, until: isInArea) != nil else {
+    let target = fills ? area : window.frame.map { fitted($0.size, in: area) } ?? area
+    guard await window.setFrame(target, until: isInArea) != nil else {
       log.error("""
         Window \(windowID) of pid \(processIdentifier) didn't move into \(String(describing: area), privacy: .public): \
         at \(String(describing: window.frame), privacy: .public), position settable \
@@ -321,7 +321,7 @@ public struct AppLauncher: Sendable {
     }
     step("window \(windowID) moved to the phone's display")
     // Sized again once there: a size set while it was still on its old display was clamped to that display.
-    await fill(window, in: area, step: step)
+    if fills { await fill(window, in: area, step: step) }
     AXUIElementPerformAction(window, kAXRaiseAction as CFString)
     app.set(kAXFrontmostAttribute, true as CFBoolean)
     step("raised")
@@ -450,6 +450,12 @@ public struct AppLauncher: Sendable {
       x: size.width < area.width - 1 ? (area.midX - size.width / 2).rounded() : area.minX,
       y: size.height < area.height - 1 ? (area.midY - size.height / 2).rounded() : area.minY
     )
+  }
+
+  /// A frame of `size`, no larger than `area`, where `origin(of:centeredIn:)` puts it.
+  private func fitted(_ size: CGSize, in area: CGRect) -> CGRect {
+    let size = CGSize(width: min(size.width, area.width), height: min(size.height, area.height))
+    return CGRect(origin: origin(of: size, centeredIn: area), size: size)
   }
 
   /// Whether window `id` fills `area` from its top-left corner, as the window server shows it.

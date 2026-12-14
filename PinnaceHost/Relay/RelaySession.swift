@@ -63,7 +63,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
   /// Which phones may connect, and pairing with the ones that may not yet.
   private let trust: DeviceTrust
   private let onBeginSession: @MainActor @Sendable (SessionOptions, SessionRole, String) async throws -> RelayServer.SessionStart
-  private let onResize: @MainActor @Sendable (DisplaySize) async -> Void
+  private let onResize: @MainActor @Sendable (DisplayRequest) async -> Void
   /// Handles a request after the session is ready; replies may come any number of times, and are dropped once the
   /// client has gone.
   private let onControl: @MainActor @Sendable (ControlRequest, Reply) async -> Void
@@ -117,7 +117,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     trust: DeviceTrust,
     capabilities: @escaping @MainActor @Sendable (String) async -> HostInfo,
     onBeginSession: @escaping @MainActor @Sendable (SessionOptions, SessionRole, String) async throws -> RelayServer.SessionStart,
-    onResize: @escaping @MainActor @Sendable (DisplaySize) async -> Void,
+    onResize: @escaping @MainActor @Sendable (DisplayRequest) async -> Void,
     onInput: @escaping @MainActor @Sendable (RelayInput) async -> Void,
     onControl: @escaping @MainActor @Sendable (ControlRequest, Reply) async -> Void,
     onAdmitted: @escaping @Sendable () -> Void,
@@ -212,14 +212,15 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
-  func areaChanged(to areaSize: DisplaySize) {
-    queue.async { [self] in streamer?.areaChanged(to: areaSize) }
+  func areaChanged(to area: CGRect) {
+    queue.async { [self] in streamer?.areaChanged(to: area) }
   }
 
-  func displayResized(to display: DisplaySize, areaSize: DisplaySize) {
+  func displayResized(to display: DisplaySize, area: CGRect, desktop: Bool) {
     queue.async { [self] in
       guard sessionReady else { return }
-      streamer?.areaChanged(to: areaSize)
+      streamer?.setDesktop(desktop)
+      streamer?.areaChanged(to: area)
       sendControl(.display(display))
     }
   }
@@ -379,15 +380,13 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
     switch request {
     case .resizeDisplay(let display):
+      // Taken up by the `displayResized` the resize leads to.
+      streamer?.clientScale = display.scale
       Task { [onResize] in await onResize(display) }
     case .requestKeyframe:
       streamer?.requestKeyframe()
-    case .setMaxBitrate(let bitrate, let maxFps, let frameSpread):
-      streamer?.setMaxBitrate(bitrate, maxFps: maxFps, frameSpread: frameSpread)
-    case .setFitsContent(let fits):
-      streamer?.setFitsContent(fits)
-    case .setAudio(let on):
-      streamer?.setAudio(on)
+    case .setStream(let options):
+      streamer?.setStream(options)
     case .text(let text):
       input.yield(.text(text))
     case .captureFailed(let reason):
@@ -601,7 +600,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       return sendControl(.sessionFailed(failure: .unsupportedCodecs), closesAfter: true)
     }
     let options = requested.sentByThisMac
-    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.width)x\(options.display.height) max \(options.maxBitrate) bps, \(options.maxFps ?? 60) fps, spread \(options.frameSpread), 4:4:4 \(options.fullChroma), HDR \(options.hdr), fits content \(options.fitsContent), audio \(options.audio), \(String(describing: role), privacy: .public)")
+    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.size.width)x\(options.display.size.height) at \(options.display.scale) px/pt, mode \(String(describing: options.display.mode), privacy: .public), max \(options.stream.maxBitrate) bps, \(options.stream.maxFps ?? 60) fps, spread \(options.stream.frameSpread), fits content \(options.stream.fitsContent), audio \(options.stream.audio), 4:4:4 \(options.fullChroma), HDR \(options.hdr), \(String(describing: role), privacy: .public)")
     Task { [weak self, onBeginSession] in
       do {
         let start = try await onBeginSession(options, role, key)
@@ -634,15 +633,12 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
     let streamer = ScreenStreamer(
       displayID: start.displayID,
-      menuBarHeight: start.menuBarHeight,
-      areaSize: start.areaSize,
-      maxBitrate: options.maxBitrate,
-      maxFrameRate: options.maxFps ?? 60,
-      frameSpread: options.frameSpread,
-      fitsContent: options.fitsContent,
+      area: start.area,
+      clientScale: options.display.scale,
+      stream: options.stream,
+      desktop: start.desktop,
       fullChromaAllowed: options.fullChroma,
-      highDynamicRange: options.hdr && start.highDynamicRange,
-      audio: options.audio,
+      hdrAllowed: options.hdr && start.highDynamicRange,
       queue: queue,
       // Pictures go out whole: the core splits each into parts, so sound and replies go between them.
       send: { [weak self] channel, data in

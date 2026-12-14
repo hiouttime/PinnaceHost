@@ -13,7 +13,8 @@ private let log = Logger.host("VirtualDisplay")
 ///
 /// The underlying `CGVirtualDisplay` holds a square HiDPI canvas that only grows when needed, while `area` exposes the
 /// active window sub-rectangle on it: turning the phone, toggling content density, or fitting larger windows updates
-/// `area` immediately without reconfiguring `WindowServer`.
+/// `area` immediately without reconfiguring `WindowServer`. A desktop (`DisplayRequest.mode` full screen or extended)
+/// is instead the whole display, at the viewport's size exactly.
 @MainActor
 public final class VirtualDisplay {
   private static let vendorID: UInt32 = 0x5049
@@ -30,6 +31,8 @@ public final class VirtualDisplay {
   private let serial: UInt32
   /// The usable stage viewport in points requested by the operating client.
   public private(set) var viewport: DisplaySize
+  /// The client's screen pixels per point of `viewport`, as it shows it.
+  private var clientScale: Double
   /// The active usable stage area in points (`viewport` scaled up by `pointScale` when a window needs more room, or
   /// fitted uniformly within the display's actual bounds if every serial carries a smaller saved `WindowServer` mode).
   public private(set) var areaSize: DisplaySize
@@ -40,19 +43,30 @@ public final class VirtualDisplay {
   /// never reaches the bottom edge to wake the Dock.
   public nonisolated static let dockStrip = 32
   /// The menu bar's height in points when macOS puts one on the display, 0 when it doesn't.
-  public private(set) var menuBarHeight = 0
+  private var menuBarHeight = 0
+  public private(set) var mode: DisplayMode
+  /// The whole display is the stage, at `viewport`'s size: the stream shows the menu bar too, the pointer reaches the
+  /// Dock, and windows keep their own size.
+  public var desktop: Bool { mode != .windowed }
 
   public var id: CGDirectDisplayID { display.displayID }
 
-  /// Two when macOS gives the display its HiDPI mode, one on virtual machines that ignore `hiDPI = 1`.
-  private var pixelsPerPoint = 2
+  /// Whether macOS gives the display its HiDPI mode: not on virtual machines that ignore `hiDPI = 1`.
+  private var hiDPI = true
+  /// Two with HiDPI, but one where the client shows the display at under 1.25 of its pixels a point, as an iPad set to
+  /// More Space does showing more content: at 2x, `WindowServer` would draw several times the pixels the client shows,
+  /// for the capture to scale them away.
+  private var pixelsPerPoint: Int {
+    hiDPI && clientScale >= 1.25 ? 2 : 1
+  }
   /// Usable square side of the underlying `CGVirtualDisplay` canvas in points, or `.max` once `WindowServer` refuses
   /// mode changes on this display.
   private var canvasSide = 0
   /// Scale factor applied to `viewport` while making room for a window larger than `viewport`.
   public private(set) var pointScale = 1.0
 
-  public init?(_ viewport: DisplaySize, highDynamicRange: Bool) async {
+  public init?(_ request: DisplayRequest, highDynamicRange: Bool) async {
+    let viewport = request.size
     let savedPhysical = Self.physicalModes()
     let descriptor = CGVirtualDisplayDescriptor()
     descriptor.queue = .main
@@ -97,6 +111,8 @@ public final class VirtualDisplay {
     self.display = picked.display
     self.serial = picked.serial
     self.viewport = viewport
+    self.clientScale = request.scale
+    self.mode = request.mode
     self.areaSize = DisplaySize(width: max(2, viewport.width), height: max(2, viewport.height))
     self.highDynamicRange = highDynamicRange
     if !picked.settled { self.canvasSide = .max }
@@ -108,12 +124,12 @@ public final class VirtualDisplay {
     if let mode = CGDisplayCopyDisplayMode(id),
        !picked.settled || mode.width != probeWidth * 2, mode.pixelWidth == mode.width {
       log.notice("Display \(self.id) has no HiDPI mode; using 1x mode")
-      pixelsPerPoint = 1
+      hiDPI = false
     }
     await updateArea(scale: 1, restoringPhysical: savedPhysical)
     if picked.settled, pixelsPerPoint == 2, let mode = CGDisplayCopyDisplayMode(id), mode.pixelWidth == mode.width {
       log.notice("Display \(self.id) has no HiDPI mode; using 1x mode")
-      pixelsPerPoint = 1
+      hiDPI = false
       canvasSide = 0
       await updateArea(scale: 1, restoringPhysical: savedPhysical)
     }
@@ -195,20 +211,34 @@ public final class VirtualDisplay {
     return true
   }
 
-  /// The part of the display where windows go, in global coordinates, top-left origin, as `CGDisplayBounds` gives them.
-  public var area: CGRect {
-    let bounds = CGDisplayBounds(id)
-    return CGRect(
-      x: bounds.minX,
-      y: bounds.minY + CGFloat(menuBarHeight),
-      width: CGFloat(areaSize.width),
-      height: CGFloat(areaSize.height)
-    )
+  /// The part of the display the stream shows and the pointer moves in, from the display's top-left corner: below the
+  /// menu bar, or all of it on a desktop.
+  public var shownArea: CGRect {
+    CGRect(x: 0, y: desktop ? 0 : menuBarHeight, width: areaSize.width, height: areaSize.height)
   }
 
-  /// Updates the stage's usable viewport in points, growing the underlying canvas only when `viewport` exceeds it.
-  public func resize(to viewport: DisplaySize) async {
-    self.viewport = viewport
+  /// `shownArea` in global coordinates, top-left origin, as `CGDisplayBounds` gives them.
+  public var area: CGRect {
+    let bounds = CGDisplayBounds(id)
+    return shownArea.offsetBy(dx: bounds.minX, dy: bounds.minY)
+  }
+
+  /// Where windows go, in global coordinates: `area`, below the menu bar on a desktop.
+  public var windowArea: CGRect {
+    let area = area
+    let top = desktop ? CGFloat(menuBarHeight) : 0
+    return CGRect(x: area.minX, y: area.minY + top, width: area.width, height: area.height - top)
+  }
+
+  /// Updates the stage's usable viewport in points, growing the underlying canvas only when `viewport` exceeds it, or
+  /// making the display exactly `viewport` as a desktop.
+  public func resize(to request: DisplayRequest) async {
+    let scale = pixelsPerPoint
+    viewport = request.size
+    clientScale = request.scale
+    mode = request.mode
+    // A canvas at the other scale is made again, though it is large enough.
+    if pixelsPerPoint != scale, canvasSide != .max { canvasSide = 0 }
     pointScale = 1
     await updateArea(scale: 1)
   }
@@ -217,9 +247,11 @@ public final class VirtualDisplay {
   /// underlying canvas only if needed. Returns whether `area` changed.
   @discardableResult
   public func fit(_ size: CGSize) async -> Bool {
+    // A desktop's windows keep their size within it, as on the Mac's own displays.
+    guard !desktop else { return false }
     let width = Double(max(viewport.width, 2))
     let height = Double(max(viewport.height, 2))
-    let maxSide = Double(Self.maxPixels / pixelsPerPoint - menuBarHeight - Self.dockStrip)
+    let maxSide = Double(Self.maxPixels / pixelsPerPoint - chrome)
     let limit = max(1, min(maxSide / width, maxSide / height))
     let scale = min(max(size.width / width, size.height / height, 1), limit)
     let previous = areaSize
@@ -240,16 +272,19 @@ public final class VirtualDisplay {
     return DisplaySize(width: align(rawW * scale), height: align(rawH * scale))
   }
 
+  /// Points of the display's height the area leaves out: the menu bar and `dockStrip`, none on a desktop.
+  private var chrome: Int { desktop ? 0 : menuBarHeight + Self.dockStrip }
+
   private var usableBounds: DisplaySize {
     let size = CGDisplayBounds(id).size
     return DisplaySize(
       width: max(2, Int(size.width.rounded(.down))),
-      height: max(2, Int((size.height - CGFloat(menuBarHeight + Self.dockStrip)).rounded(.down)))
+      height: max(2, Int((size.height - CGFloat(chrome)).rounded(.down)))
     )
   }
 
   private func updateArea(scale: Double, restoringPhysical saved: [CGDirectDisplayID: CGDisplayMode]? = nil) async {
-    let chrome = menuBarHeight + Self.dockStrip
+    let chrome = chrome
     let next = clampedArea(
       width: Int((Double(max(viewport.width, 2)) * scale).rounded(.up)),
       height: Int((Double(max(viewport.height, 2)) * scale).rounded(.up)),
@@ -257,11 +292,13 @@ public final class VirtualDisplay {
     )
     let maxSide = max(2, Self.maxPixels / pixelsPerPoint - chrome)
     let neededSide = min(maxSide, max(Self.minHiDPISide, next.width, next.height))
-    if neededSide > canvasSide {
+    // A desktop's mode is its size exactly. It lets go of the canvas, so the next stage of windows applies one again.
+    let mode = desktop ? next : DisplaySize(width: neededSide, height: neededSide + chrome)
+    if desktop ? canvasSide != .max : neededSide > canvasSide {
       let baseline = saved ?? Self.physicalModes(excluding: id)
-      canvasSide = neededSide
+      canvasSide = desktop ? 0 : neededSide
       let settled = await Self.applyMode(
-        on: display, width: neededSide, height: neededSide + chrome,
+        on: display, width: mode.width, height: mode.height,
         pixelsPerPoint: pixelsPerPoint, highDynamicRange: highDynamicRange
       )
       if !settled {

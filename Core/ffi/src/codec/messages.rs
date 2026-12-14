@@ -74,21 +74,14 @@ pub enum ControlRequest {
     /// Makes this session the one that operates the host, the one that did watching from then on. Every session is told
     /// with `controller`.
     TakeControl {},
-    /// Resizes the display, for example when the device turns; only the operating session's is heard. Every session is
-    /// sent `display`.
-    ResizeDisplay(DisplaySize),
+    /// Changes `SessionOptions.display`, as when the device turns or the client shows the display another way; only
+    /// the operating session's is heard. Every session is sent `display`.
+    ResizeDisplay(DisplayRequest),
     /// Asks for a keyframe, after the client could not decode the stream.
     RequestKeyframe {},
-    /// Changes `SessionOptions.maxBitrate`, `maxFps` and `frameSpread` while the session runs.
-    SetMaxBitrate {
-        bitrate: Integer,
-        #[uniffi(default = None)]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        max_fps: Option<Integer>,
-        frame_spread: Integer,
-    },
-    /// Changes `SessionOptions.fitsContent` while the session runs.
-    SetFitsContent { fits: bool },
+    /// Changes `SessionOptions.stream` while the session runs, as the network changes, or the client mutes the host or
+    /// stops showing the session.
+    SetStream(StreamOptions),
     /// Types `text` with the modifiers held, as if each character were typed on the host's keyboard.
     Text(String),
     /// Takes keyboard focus out of the text input it is in, as the client puts its keyboard away. The host tells where
@@ -106,9 +99,9 @@ pub enum ControlRequest {
     /// Asks for the frontmost app's Touch Bar, answered with `touchBar`; the host pushes it again whenever another app
     /// comes forward.
     FetchTouchBar {},
-    /// Presses the Touch Bar item at `path`: an index into the top-level items, then into each one's children. Answered
-    /// with the Touch Bar as it is afterwards, or `touchBarFailed`.
-    PressTouchBarItem { pid: i32, path: Vec<Integer> },
+    /// Does `action` to the Touch Bar item at `path`: an index into the top-level items, then into each one's children.
+    /// The Touch Bar comes again as it is afterwards; a failure is answered with `touchBarFailed`.
+    TouchBarItem { pid: i32, path: Vec<Integer>, action: TouchBarAction },
     /// Asks for the launcher, answered with `launcher`, then a blob for every app icon whose path is not in
     /// `cachedIcons`, and a blob for every window.
     FetchLauncher { cached_icons: Vec<String> },
@@ -128,13 +121,8 @@ pub enum ControlRequest {
     /// the password in place of Touch ID), once the host has checked it. Answered with `screenLock` without a user for
     /// the screen, with the prompt going away (`authPrompt` without text) for the prompt, or with `unlockFailed`.
     Unlock { password: String, target: UnlockTarget },
-    /// Changes `SessionOptions.audio` while the session runs, as the client mutes the host or stops showing the
-    /// session.
-    SetAudio { on: bool },
     /// The client isn't sending what `captureWanted` asks for.
     CaptureFailed { reason: CaptureFailure },
-    /// Sets the continuous value of the Touch Bar slider at `path`.
-    SetTouchBarValue { pid: i32, path: Vec<Integer>, value: f64 },
     /// Lists the threads of `provider`, or of every provider when it is nil, answered with `threads`.
     FetchThreads {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,23 +179,20 @@ impl ControlRequest {
             Self::TakeControl {}
             | Self::ResizeDisplay(_)
             | Self::RequestKeyframe {}
-            | Self::SetMaxBitrate { .. }
-            | Self::SetFitsContent { .. }
+            | Self::SetStream(_)
             | Self::Text(_)
             | Self::LeaveTextInput {}
             | Self::FetchMenuBar {}
             | Self::FetchMenu { .. }
             | Self::PressMenuItem { .. }
             | Self::FetchTouchBar {}
-            | Self::PressTouchBarItem { .. }
+            | Self::TouchBarItem { .. }
             | Self::FetchLauncher { .. }
             | Self::OpenApp { .. }
             | Self::ShowWindow { .. }
             | Self::CloseWindow { .. }
             | Self::Unlock { .. }
-            | Self::SetAudio { .. }
             | Self::CaptureFailed { .. }
-            | Self::SetTouchBarValue { .. }
             | Self::SetPasteboard { .. } => vec![Session],
         }
     }
@@ -224,6 +209,16 @@ pub enum RelayPhase {
     Starting,
     /// After `sessionReady`.
     Session,
+}
+
+/// What `touchBarItem` does to one Touch Bar item.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum TouchBarAction {
+    /// Presses a button.
+    Press {},
+    /// Sets a slider's value, from 0 to 1.
+    SetValue { value: f64 },
 }
 
 /// What `thread` does to one thread.
@@ -656,37 +651,71 @@ pub struct HostInfo {
 }
 
 /// A client's choices for one session. The host always covers its own displays while a session runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(deny_unknown_fields)]
 pub struct SessionOptions {
-    /// The usable stage viewport in points the host sizes windows to.
-    pub display: DisplaySize,
-    /// The bitrate the host aims for, in bits per second: it climbs there as fast as the network shows room, and never
-    /// above.
-    pub max_bitrate: Integer,
+    /// The display the session shows, which `resizeDisplay` changes.
+    pub display: DisplayRequest,
+    /// How the host sends the stream, which `setStream` changes.
+    pub stream: StreamOptions,
     /// The phone decodes 4:4:4 video in hardware, so the host may send it once the bitrate allows.
     pub full_chroma: bool,
     /// The phone's screen shows HDR, so the host sends HDR video: what the Mac shows brighter than white stays so.
     pub hdr: bool,
-    /// The most frames a second the video may have; absent leaves it to the host, which sends up to 60.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_fps: Option<Integer>,
-    /// The host sends only what the picture needs rather than all the bitrate allows: text stops getting sharper once
-    /// it looks right, and a still screen gets one sharper pass rather than three.
-    pub fits_content: bool,
     /// Video codecs the phone decodes, most preferred first.
     pub video_codecs: Vec<VideoCodec>,
     /// Audio codecs the phone decodes, most preferred first.
     pub audio_codecs: Vec<AudioCodec>,
-    /// The host sends the Mac's sound. Off, it sends none, so a muted phone doesn't pay for sound it throws away.
-    pub audio: bool,
+}
+
+/// The display a client asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct DisplayRequest {
+    /// The usable stage viewport in points the host sizes windows to.
+    pub size: DisplaySize,
+    /// How the host shows the display.
+    pub mode: DisplayMode,
+    /// The client's screen pixels per point of `size`, as it shows the display. The host draws and captures no finer:
+    /// on a client that shows the display smaller than the host would draw it, finer pixels would only be scaled away.
+    pub scale: f64,
+}
+
+/// How the host sends a session's stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct StreamOptions {
+    /// The bitrate the host aims for, in bits per second: it climbs there as fast as the network shows room, and never
+    /// above.
+    pub max_bitrate: Integer,
+    /// The most frames a second the video may have; absent leaves it to the host, which sends up to 60.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fps: Option<Integer>,
     /// How many frame intervals one frame may take to cross the network. At 1 a sudden scroll stays on time and blurs
     /// until the picture settles; more keeps it sharper and lets it arrive later.
     pub frame_spread: Integer,
+    /// The host sends only what the picture needs rather than all the bitrate allows: text stops getting sharper once
+    /// it looks right, and a still screen gets one sharper pass rather than three.
+    pub fits_content: bool,
+    /// The host sends the Mac's sound. Off, it sends none, so a muted phone doesn't pay for sound it throws away.
+    pub audio: bool,
 }
 
-/// 2D integer dimensions: points for the session's stage viewport (`SessionOptions.display`, `resizeDisplay`,
-/// `sessionReady`, `display`), and pixels for encoded video (`StreamQuality.size`, `CameraWant.size`).
+/// How the host shows a session's display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum DisplayMode {
+    /// A stage below the menu bar that the window shown fills.
+    Windowed,
+    /// A Mac desktop of `display`'s size: the stream shows all of it, the menu bar too, and a window brought to it
+    /// keeps its own size rather than filling it. The host's own displays are covered.
+    FullScreen,
+    /// The same desktop, the host's own displays left in view, as an extended display's are.
+    Extended,
+}
+
+/// 2D integer dimensions: points for the session's stage viewport (`DisplayRequest.size`, `sessionReady`, `display`),
+/// and pixels for encoded video (`StreamQuality.size`, `CameraWant.size`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Record)]
 #[serde(deny_unknown_fields)]
 pub struct DisplaySize {
@@ -1265,18 +1294,28 @@ mod tests {
         WireRect { x: 1.0, y: 2.5, width: 30.0, height: 40.0 }
     }
 
+    fn display(mode: DisplayMode, scale: f64) -> DisplayRequest {
+        DisplayRequest { size: size(1180, 2556), mode, scale }
+    }
+
+    fn stream() -> StreamOptions {
+        StreamOptions {
+            max_bitrate: Integer(40_000_000),
+            max_fps: None,
+            frame_spread: Integer(1),
+            fits_content: true,
+            audio: true,
+        }
+    }
+
     fn options() -> SessionOptions {
         SessionOptions {
-            display: size(1180, 2556),
-            max_bitrate: Integer(40_000_000),
+            display: display(DisplayMode::Windowed, 2.0),
+            stream: stream(),
             full_chroma: true,
             hdr: false,
-            max_fps: None,
-            fits_content: true,
             video_codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
             audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
-            audio: true,
-            frame_spread: Integer(1),
         }
     }
 
@@ -1410,13 +1449,22 @@ mod tests {
             ControlRequest::RequestPairing {},
             ControlRequest::FetchPreview {},
             ControlRequest::BeginSession { options: options(), role: SessionRole::Control },
-            ControlRequest::BeginSession { options: SessionOptions { max_fps: Some(Integer(60)), ..options() }, role: SessionRole::Observe },
+            ControlRequest::BeginSession {
+                options: SessionOptions { stream: StreamOptions { max_fps: Some(Integer(60)), ..stream() }, ..options() },
+                role: SessionRole::Observe,
+            },
             ControlRequest::TakeControl {},
-            ControlRequest::ResizeDisplay(size(1180, 2556)),
+            ControlRequest::ResizeDisplay(display(DisplayMode::FullScreen, 1.15)),
+            ControlRequest::ResizeDisplay(display(DisplayMode::Extended, 1.0)),
             ControlRequest::RequestKeyframe {},
-            ControlRequest::SetMaxBitrate { bitrate: Integer(20_000_000), max_fps: None, frame_spread: Integer(1) },
-            ControlRequest::SetMaxBitrate { bitrate: Integer(1_500_000), max_fps: Some(Integer(1)), frame_spread: Integer(4) },
-            ControlRequest::SetFitsContent { fits: false },
+            ControlRequest::SetStream(stream()),
+            ControlRequest::SetStream(StreamOptions {
+                max_bitrate: Integer(1_500_000),
+                max_fps: Some(Integer(1)),
+                frame_spread: Integer(4),
+                fits_content: false,
+                audio: false,
+            }),
             ControlRequest::Text("héllo".into()),
             ControlRequest::LeaveTextInput {},
             ControlRequest::FetchMenuBar {},
@@ -1428,7 +1476,8 @@ mod tests {
                 item: path(&[7, 0]),
             },
             ControlRequest::FetchTouchBar {},
-            ControlRequest::PressTouchBarItem { pid: 501, path: path(&[0]) },
+            ControlRequest::TouchBarItem { pid: 501, path: path(&[0]), action: TouchBarAction::Press {} },
+            ControlRequest::TouchBarItem { pid: 501, path: path(&[0, 2]), action: TouchBarAction::SetValue { value: 0.5 } },
             ControlRequest::FetchLauncher { cached_icons: vec!["/Applications/Safari.app".into()] },
             ControlRequest::OpenApp { path: "/Applications/Safari.app".into() },
             ControlRequest::ShowWindow { id: 42 },
@@ -1436,13 +1485,11 @@ mod tests {
             ControlRequest::CloseWindow { id: None },
             ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Screen },
             ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Prompt },
-            ControlRequest::SetAudio { on: false },
             ControlRequest::CaptureFailed { reason: CaptureFailure::Denied },
             ControlRequest::CaptureFailed { reason: CaptureFailure::Background },
             ControlRequest::CaptureFailed { reason: CaptureFailure::Busy },
             ControlRequest::CaptureFailed { reason: CaptureFailure::Thermal },
             ControlRequest::CaptureFailed { reason: CaptureFailure::Off },
-            ControlRequest::SetTouchBarValue { pid: 501, path: path(&[0, 2]), value: 0.5 },
             ControlRequest::FetchThreads { provider: None },
             ControlRequest::FetchThreads { provider: Some("codex".into()) },
             ControlRequest::StartThread { provider: "codex".into(), cwd: None },
@@ -1690,17 +1737,19 @@ mod tests {
     #[test]
     fn fieldless_messages_are_an_index_and_an_empty_map() {
         assert_eq!(ControlRequest::TakeControl {}.encode(), [0xA1, 0x07, 0xA0]);
-        assert_eq!(ControlRequest::Leave {}.encode(), [0xA1, 0x18, 0x1F, 0xA0]);
+        assert_eq!(ControlRequest::Leave {}.encode(), [0xA1, 0x18, 0x1C, 0xA0]);
         assert_eq!(ControlRequest::decode(&[0xA1, 0x07, 0xA0]).unwrap(), ControlRequest::TakeControl {});
-        assert_eq!(ControlRequest::decode(&[0xA1, 0x18, 0x1F, 0xA0]).unwrap(), ControlRequest::Leave {});
+        assert_eq!(ControlRequest::decode(&[0xA1, 0x18, 0x1C, 0xA0]).unwrap(), ControlRequest::Leave {});
     }
 
     #[test]
     fn fields_are_keyed_by_declaration_order() {
-        let resize = ControlRequest::ResizeDisplay(size(1180, 2556));
         assert_eq!(
-            resize.encode(),
-            [0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC]
+            ControlRequest::ResizeDisplay(display(DisplayMode::FullScreen, 2.0)).encode(),
+            [
+                0xA1, 0x08, 0xA1, 0x00, 0xA3, 0x00, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC, 0x01, 0x01, 0x02,
+                0xFA, 0x40, 0x00, 0x00, 0x00
+            ]
         );
     }
 
@@ -1744,9 +1793,14 @@ mod tests {
     #[test]
     fn a_thread_action_and_a_menu_source_are_messages_of_their_own() {
         let watch = ControlRequest::Thread { provider: "c".into(), id: "t".into(), action: ThreadAction::Watch {} };
-        assert_eq!(watch.encode(), [0xA1, 0x18, 0x1D, 0xA3, 0x00, 0x61, b'c', 0x01, 0x61, b't', 0x02, 0xA1, 0x00, 0xA0]);
+        assert_eq!(watch.encode(), [0xA1, 0x18, 0x1A, 0xA3, 0x00, 0x61, b'c', 0x01, 0x61, b't', 0x02, 0xA1, 0x00, 0xA0]);
         let dock = ControlRequest::FetchMenu { source: MenuSource::Dock { path: "/A".into() } };
-        assert_eq!(dock.encode(), [0xA1, 0x0F, 0xA1, 0x00, 0xA1, 0x01, 0xA1, 0x00, 0x62, b'/', b'A']);
+        assert_eq!(dock.encode(), [0xA1, 0x0E, 0xA1, 0x00, 0xA1, 0x01, 0xA1, 0x00, 0x62, b'/', b'A']);
+        let slide = ControlRequest::TouchBarItem { pid: 1, path: path(&[0]), action: TouchBarAction::SetValue { value: 0.5 } };
+        assert_eq!(
+            slide.encode(),
+            [0xA1, 0x11, 0xA3, 0x00, 0x01, 0x01, 0x81, 0x00, 0x02, 0xA1, 0x01, 0xA1, 0x00, 0xFA, 0x3F, 0x00, 0x00, 0x00]
+        );
     }
 
     #[test]
@@ -1764,7 +1818,8 @@ mod tests {
         assert_eq!(phases(ControlRequest::Leave {}), [Admitted, Starting, Session]);
         assert_eq!(phases(ControlRequest::FetchPreview {}), [Admitted, Session]);
         assert_eq!(phases(thread(ThreadAction::Interrupt {})), [Admitted, Session]);
-        assert_eq!(phases(ControlRequest::ResizeDisplay(size(1, 1))), [Session]);
+        assert_eq!(phases(ControlRequest::ResizeDisplay(display(DisplayMode::Windowed, 2.0))), [Session]);
+        assert_eq!(phases(ControlRequest::SetStream(stream())), [Session]);
         let press = ControlRequest::PressMenuItem { source: MenuSource::Dock { path: "/A".into() }, item: Vec::new() };
         assert_eq!(phases(press), [Session]);
     }
@@ -1797,11 +1852,11 @@ mod tests {
 
     #[test]
     fn unnamed_fields_are_keyed_from_zero() {
-        assert_eq!(ControlRequest::Text("a".into()).encode(), [0xA1, 0x0C, 0xA1, 0x00, 0x61, b'a']);
-        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA1, 0x01, 0x61, b'a']).is_err());
-        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA2, 0x00, 0x61, b'a', 0x01, 0x61, b'b']).is_err());
-        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA0]).is_err());
-        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0x61, b'a']).is_err());
+        assert_eq!(ControlRequest::Text("a".into()).encode(), [0xA1, 0x0B, 0xA1, 0x00, 0x61, b'a']);
+        assert!(ControlRequest::decode(&[0xA1, 0x0B, 0xA1, 0x01, 0x61, b'a']).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x0B, 0xA2, 0x00, 0x61, b'a', 0x01, 0x61, b'b']).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x0B, 0xA0]).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x0B, 0x61, b'a']).is_err());
     }
 
     #[test]
