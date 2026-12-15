@@ -5,10 +5,12 @@
 //! isn't exactly what the spec allows, which is a protocol error.
 
 pub mod cbor;
+mod legacy;
 pub mod messages;
 pub mod pairing;
 pub mod payloads;
 
+pub use legacy::{decode_legacy_request, encode_legacy_response};
 pub use messages::*;
 pub use pairing::*;
 pub use payloads::*;

@@ -33,6 +33,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
     static func < (lhs: Kind, rhs: Kind) -> Bool { lhs.rawValue < rhs.rawValue }
   }
 
+  static let legacyClientKey = "legacyClientCompatibility"
+  private var codec = HostControlCodec(legacy: UserDefaults.standard.bool(forKey: RelaySession.legacyClientKey))
   private let id: UUID
   private let queue: DispatchQueue
   private let connection: Connection
@@ -261,7 +263,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     guard !stopped else { return }
     switch frame.channel {
     case .control:
-      guard let request = decodeRequest(payload: frame.payload) else {
+      guard let request = codec.decode(frame.payload) else {
         return unreadable(frame)
       }
       return handleControl(request)
@@ -682,13 +684,15 @@ nonisolated final class RelaySession: @unchecked Sendable {
   /// A refusal that closes the connection starts `closingSince`: the core may drop frames it hasn't written when it is
   /// closed, so the connection is left open for the phone to take the refusal, or until `Relay.closingTimeout`.
   private func sendControl(_ response: ControlResponse, closesAfter: Bool = false) {
+    guard let payload = codec.encode(response) else { return }
     if closesAfter, closingSince == nil { closingSince = .now }
-    enqueue(Frame(channel: .control, payload: response.encode()), kind: .control)
+    enqueue(Frame(channel: .control, payload: payload), kind: .control)
   }
 
   /// Blobs ride the control lane, so a picture never waits behind the video backlog.
   private func sendBlob(_ blob: Blob) {
-    enqueue(Frame(channel: .blob, payload: blob.encode()), kind: .control)
+    guard let payload = codec.encode(blob) else { return }
+    enqueue(Frame(channel: .blob, payload: payload), kind: .control)
   }
 
   private func enqueue(_ frame: Frame, kind: Kind, sent: (@Sendable () -> Void)? = nil) {

@@ -28,6 +28,7 @@ struct HostPanel: View {
   let updater: HostUpdater
   let state: HostPanelState
 
+  @AppStorage(RelaySession.legacyClientKey) private var legacyClient = false
   @State private var tab = Tab.connections
   @State private var didOpenOnce = false
   @State private var expanded: Channel?
@@ -587,6 +588,22 @@ struct HostPanel: View {
           }
           .padding(.horizontal, 11)
           .frame(minHeight: 36)
+
+          Divider()
+
+          Toggle(isOn: $legacyClient) {
+            VStack(alignment: .leading, spacing: 1.5) {
+              Text(.Panel.legacyClient).font(.system(size: 12.5))
+              Text(.Panel.legacyClientHint)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          .toggleStyle(.switch)
+          .controlSize(.mini)
+          .padding(.horizontal, 11)
+          .padding(.vertical, 7)
 
           Divider()
 

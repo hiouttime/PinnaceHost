@@ -571,6 +571,90 @@
         }
       }
     },
+    "legacyClient" : {
+      "comment" : "Use the Host 0.1.6 control protocol for older clients.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Older client compatibility"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "兼容旧版客户端"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相容舊版用戶端"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旧クライアントとの互換性"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Совместимость со старыми клиентами"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eski istemcilerle uyumluluk"
+          }
+        }
+      }
+    },
+    "legacyClientHint" : {
+      "comment" : "The choice is applied when accepting a new connection.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use the Host 0.1.6 protocol for new connections."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新连接使用 Host 0.1.6 协议。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新連線使用 Host 0.1.6 通訊協定。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい接続に Host 0.1.6 のプロトコルを使います。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новые подключения используют протокол Host 0.1.6."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni bağlantılarda Host 0.1.6 protokolünü kullanır."
+          }
+        }
+      }
+    },
     "listeningWithMissing" : {
       "comment" : "Tooltip of the panel's status. Placeholders: the port number, then a phrase such as “2 permissions missing”.",
       "extractionState" : "manual",
