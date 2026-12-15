@@ -39,6 +39,8 @@ final class RelayServer {
     var controller: Controller
     var showsWindow: Bool
     var closeButton: WireRect?
+    /// The pointer's shape, for the operating phone (`Blob.cursor`).
+    var cursor: Data?
   }
 
   private let trust: DeviceTrust
@@ -182,6 +184,11 @@ final class RelayServer {
   /// Sends a control message to session `id`'s client, if it is still connected.
   func send(_ response: ControlResponse, to id: UUID) {
     sessions[id]?.send(response)
+  }
+
+  /// Sends a picture to session `id`'s client, if its session is ready.
+  func send(_ blob: Blob, to id: UUID) {
+    sessions[id]?.send(blob)
   }
 
   /// Tells every stream that the part of the stage it shows changed, so it crops `SCStream` anew.

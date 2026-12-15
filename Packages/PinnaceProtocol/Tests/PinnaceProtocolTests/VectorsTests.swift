@@ -295,6 +295,7 @@ private struct Vectors: Codable, Equatable {
       .preview(jpeg: Data()),
       .touchBarPreview(title: "新标签页", jpeg: Data([0xFF])),
       .agentImage(path: "/tmp/a.png", data: Data([0x89, 0x50])),
+      .cursor(png: Data([0x89, 0x50])),
     ]
 
     let codes = [0, 1, 1_000_000].map { UInt64($0) }

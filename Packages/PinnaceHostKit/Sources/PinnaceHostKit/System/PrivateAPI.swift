@@ -24,6 +24,10 @@ let captureOptions: UInt32 = 1 << 11 | 1 << 9 | 1 << 19
 @_silgen_name("_CGSDefaultConnection")
 func CGSDefaultConnection() -> Int32
 
+/// Counts every time an app sets the pointer, read from memory WindowServer shares, so a look costs nothing.
+@_silgen_name("CGSCurrentCursorSeed")
+func CGSCurrentCursorSeed() -> Int32
+
 /// Sets a property of a WindowServer connection, such as `SetsCursorInBackground`.
 @_silgen_name("CGSSetConnectionProperty")
 func CGSSetConnectionProperty(_ connection: Int32, _ target: Int32, _ key: CFString, _ value: CFTypeRef) -> Int32

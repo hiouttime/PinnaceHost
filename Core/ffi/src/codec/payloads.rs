@@ -131,6 +131,8 @@ pub enum Blob {
     /// An image of an agent thread's item, as the file holds it (PNG or JPEG), keyed by the path
     /// `ThreadAction.fetchImage` asked for.
     AgentImage { path: String, data: Vec<u8> },
+    /// The Mac's pointer as PNG at two pixels per point, its hot spot in the middle; its key is empty.
+    Cursor { png: Vec<u8> },
 }
 
 #[uniffi::export]
@@ -147,6 +149,7 @@ impl Blob {
             Blob::Preview { jpeg } => (3, "", jpeg),
             Blob::TouchBarPreview { title, jpeg } => (4, title, jpeg),
             Blob::AgentImage { path, data } => (5, path, data),
+            Blob::Cursor { png } => (6, "", png),
         };
         let mut end = key.len().min(usize::from(u16::MAX));
         while !key.is_char_boundary(end) {
@@ -182,6 +185,7 @@ impl Blob {
             3 if key.is_empty() => Some(Blob::Preview { jpeg: data }),
             4 => Some(Blob::TouchBarPreview { title: key, jpeg: data }),
             5 => Some(Blob::AgentImage { path: key, data }),
+            6 if key.is_empty() => Some(Blob::Cursor { png: data }),
             _ => None,
         }
     }
@@ -375,6 +379,7 @@ mod tests {
             Blob::Preview { jpeg: Vec::new() },
             Blob::TouchBarPreview { title: "Tab".into(), jpeg: b"jpeg".to_vec() },
             Blob::AgentImage { path: "/tmp/a.png".into(), data: b"png".to_vec() },
+            Blob::Cursor { png: b"png".to_vec() },
         ] {
             assert_eq!(Blob::decode(&blob.encode()), Some(blob));
         }
@@ -384,12 +389,13 @@ mod tests {
     fn blob_refuses_bad_payloads() {
         assert_eq!(Blob::decode(&[0x01, 0x00]), None);
         assert_eq!(Blob::decode(&[0x01, 0x00, 0x05, b'a']), None);
-        assert_eq!(Blob::decode(&[0x06, 0x00, 0x00]), None);
+        assert_eq!(Blob::decode(&[0x07, 0x00, 0x00]), None);
         assert_eq!(Blob::decode(&[0x02, 0x00, 0x01, 0xFF]), None);
         let with_key = |kind: u8, key: &[u8]| Blob::decode(&[&[kind, 0, key.len() as u8][..], key].concat());
         assert_eq!(with_key(0x02, b"007"), None);
         assert_eq!(with_key(0x02, b"+5"), None);
         assert_eq!(with_key(0x03, b"a"), None);
+        assert_eq!(with_key(0x06, b"a"), None);
         let long = Blob::AppIcon { path: format!("{}é", "a".repeat(65534)), png: Vec::new() };
         assert_eq!(&long.encode()[..3], &[0x01, 0xFF, 0xFE]);
     }

@@ -28,6 +28,8 @@ final class HostModel {
   private let agents = AgentHub()
   private let privacyScreen = PrivacyScreen()
   private let pointer = StagePointer()
+  /// The pointer's shape, which the operating phone draws: the stream leaves the pointer out.
+  @ObservationIgnored private var pointerShape: PointerShape!
   private var keys = KeyInjector()
   /// The display every session shows, made at the size of the first one's phone; the operating session's phone resizes
   /// it.
@@ -107,6 +109,10 @@ final class HostModel {
       .map(DeviceTrust.init(identity:))
     updater.isBusy = { [weak self] key in await self?.isBusy(except: key) ?? false }
     focusWatcher = FocusWatcher { [weak self] in self?.handleFocus($0) }
+    pointerShape = PointerShape { [weak self] png in
+      guard let self, let controller else { return }
+      relayServer?.send(.cursor(png: png), to: controller)
+    }
     windows = StageWindows(
       stage: { [weak self] in self?.stage },
       tellController: { [weak self] in self?.tellController($0) },
@@ -259,7 +265,7 @@ final class HostModel {
     return RelayServer.SessionStart(
       displayID: stage.id, display: stage.viewport, area: stage.shownArea,
       highDynamicRange: stage.highDynamicRange, desktop: stage.desktop, controller: controller(seenBy: id),
-      showsWindow: windows.showsWindow, closeButton: windows.closeButton
+      showsWindow: windows.showsWindow, closeButton: windows.closeButton, cursor: pointerShape.png
     )
   }
 
@@ -272,6 +278,8 @@ final class HostModel {
     controller = id
     announceController()
     tellController(.closeButton(rect: windows.closeButton))
+    // A session just starting hears of it with `sessionReady`, from `SessionStart.cursor`.
+    pointerShape.handOver()
     // The new one's keyboard follows the input focus is in, which it has not been told of.
     frontApp?.handOverTextInput()
     authPrompt?.handOver()
@@ -700,6 +708,8 @@ final class HostModel {
     case .text(let text):
       keys.type(text)
     }
+    // Whatever the pointer is over may set another, scrolled or typed under it as much as moved onto.
+    pointerShape.check()
   }
 
   private func startRelay(trust: DeviceTrust) {

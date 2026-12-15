@@ -618,8 +618,9 @@ nonisolated final class RelaySession: @unchecked Sendable {
     sessionReady = true
     sendControl(.sessionReady(display: start.display, videoCodec: .hevc, audioCodec: .aacEld))
     sendControl(.controller(controller: start.controller, showsWindow: start.showsWindow))
-    if start.controller == .you, let closeButton = start.closeButton {
-      sendControl(.closeButton(rect: closeButton))
+    if start.controller == .you {
+      if let closeButton = start.closeButton { sendControl(.closeButton(rect: closeButton)) }
+      if let cursor = start.cursor { sendBlob(.cursor(png: cursor)) }
     }
     // `hello` said whether the screen was locked; a change since then wasn't sent (`Host/Protocol/v1.md`, 5.2).
     if ScreenLock.isLocked {

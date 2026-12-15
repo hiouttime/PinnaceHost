@@ -56,7 +56,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var frameSpread: Int
   /// Send only what the picture needs; see `StreamOptions.fitsContent`.
   private var fitsContent: Bool
-  /// The display is a desktop, which the capture shows with its wallpaper and pointer; see `DisplayRequest.mode`.
+  /// The display is a desktop, which the capture shows with its wallpaper; see `DisplayRequest.mode`.
   private var desktop: Bool
   /// The display captured and the wallpaper's apps, for `setDesktop` to make the capture's filter anew.
   private var shown: (display: SCDisplay, wallpaper: [SCRunningApplication])?
@@ -334,7 +334,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
   }
 
-  /// Changes whether the display is a desktop (`DisplayRequest.mode`): the wallpaper and the pointer show from the next frame on, or go.
+  /// Changes whether the display is a desktop (`DisplayRequest.mode`): the wallpaper shows from the next frame on, or goes.
   public func setDesktop(_ desktop: Bool) {
     guard desktop != self.desktop else { return }
     self.desktop = desktop
@@ -344,7 +344,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     )
     Task { try? await stream.updateContentFilter(filter) }
     watcher?.update(filter)
-    reconfigure()
   }
 
   /// Moves the bitrate with the phone's latest report, every quarter second.
@@ -781,8 +780,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // do on an HDR display; BT.2100 holds them.
     configuration.colorSpaceName = quality.hdr ? CGColorSpace.itur_2100_HLG : CGColorSpace.sRGB
     if quality.hdr { configuration.captureDynamicRange = .hdrCanonicalDisplay }
-    // A desktop's pointer is the Mac's own, in the video like the rest of it; off one the phone draws its own.
-    configuration.showsCursor = desktop
+    // The phone draws the pointer where its finger put it, as `Blob.cursor` shapes it: one in the video would trail by
+    // the whole round trip, and moving it alone would cost a frame.
+    configuration.showsCursor = false
     configuration.queueDepth = 5
     return configuration
   }
