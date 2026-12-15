@@ -631,6 +631,174 @@
         }
       }
     },
+    "redirectNotSignedInDetail" : {
+      "comment" : "Text under the heading of the web page shown after the Cloudflare sign-in, when it was cancelled or failed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Authorization was canceled or not finished. Close this page and try again in Pinnace."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授权已取消或未完成，请关闭此页面并回到 Pinnace 重新尝试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授權已取消或未完成，請關閉此頁面並回到 Pinnace 重新嘗試。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "認証がキャンセルされたか、完了しませんでした。このページを閉じて、Pinnace でもう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Авторизация отменена или не завершена. Закройте эту страницу и повторите попытку в Pinnace."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yetkilendirme iptal edildi veya tamamlanmadı. Bu sayfayı kapatıp Pinnace'te tekrar deneyin."
+          }
+        }
+      }
+    },
+    "redirectNotSignedInTitle" : {
+      "comment" : "Heading of the web page the browser shows after the Cloudflare sign-in, when it was cancelled or failed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Sign-In Not Finished"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未完成 Cloudflare 登录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未完成 Cloudflare 登入"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare へのサインインが完了していません"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вход в Cloudflare не завершён"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare Girişi Tamamlanmadı"
+          }
+        }
+      }
+    },
+    "redirectSignedInDetail" : {
+      "comment" : "Text under the heading of the web page shown after signing in to Cloudflare, when it worked.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace is finishing setting up remote access. You can close this tab now."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace 正在自动完成远程配置，你现在可以关闭此标签页了。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace 正在自動完成遠端設定，你現在可以關閉此分頁了。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace がリモート接続の設定を自動で完了しています。このタブを閉じてかまいません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace завершает настройку удалённого доступа. Эту вкладку можно закрыть."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace uzaktan erişim kurulumunu tamamlıyor. Bu sekmeyi şimdi kapatabilirsiniz."
+          }
+        }
+      }
+    },
+    "redirectSignedInTitle" : {
+      "comment" : "Heading of the web page the browser shows after signing in to Cloudflare, when it worked.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signed In to Cloudflare"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已登录 Cloudflare"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已登入 Cloudflare"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare にサインインしました"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вход в Cloudflare выполнен"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare'e Giriş Yapıldı"
+          }
+        }
+      }
+    },
     "usageD1Reads" : {
       "comment" : "Title of a usage meter: rows read from the Cloudflare D1 database.",
       "extractionState" : "manual",

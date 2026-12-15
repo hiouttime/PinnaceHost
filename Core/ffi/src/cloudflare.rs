@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use pinnace_core::cloudflare::{
-    self, AccountHost, Answering, Ice, IceServerEntry, Mailbox, OAuth, Outcome, PendingSignIn, Remote, RemoteAccount,
-    RemoteEvent, Responder, Session, SignalBody, SignalMapping, Tokens, Usage,
+    self, AccountHost, Answering, Ice, IceServerEntry, Mailbox, OAuth, Outcome, PendingSignIn, RedirectPage, Remote,
+    RemoteAccount, RemoteEvent, Responder, Session, SignalBody, SignalMapping, Tokens, Usage,
 };
 use pinnace_core::transport;
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,15 @@ pub enum SignalMapping {
     Independent,
     Dependent,
     Unknown,
+}
+
+#[uniffi::remote(Record)]
+pub struct RedirectPage {
+    pub language: String,
+    pub signed_in_title: String,
+    pub signed_in_detail: String,
+    pub not_signed_in_title: String,
+    pub not_signed_in_detail: String,
 }
 
 #[uniffi::remote(Record)]
@@ -247,6 +256,7 @@ pub struct CloudflareRemote {
     device_key: String,
     /// What the host's TURN key is named for, "Mac" or "PC".
     kind: String,
+    page: RedirectPage,
     responder: Arc<Responder>,
     host: Arc<dyn RemoteAccessHost>,
     relist: Arc<AtomicBool>,
@@ -255,12 +265,13 @@ pub struct CloudflareRemote {
 
 #[uniffi::export]
 impl CloudflareRemote {
-    /// Resumes the sign-in in `saved`, if it can be read.
+    /// Resumes the sign-in in `saved`, if it can be read. A sign-in ends on `page`, in the host's words.
     #[uniffi::constructor]
     pub fn new(
         client_id: String,
         device_key: String,
         kind: String,
+        page: RedirectPage,
         responder: Arc<SignalResponder>,
         host: Arc<dyn RemoteAccessHost>,
         saved: Option<Vec<u8>>,
@@ -269,6 +280,7 @@ impl CloudflareRemote {
             oauth: OAuth::new(client_id),
             device_key,
             kind,
+            page,
             responder: Arc::clone(&responder.responder),
             host,
             relist: Arc::default(),
@@ -331,7 +343,8 @@ impl CloudflareRemote {
         let remote = Arc::clone(&self);
         state.work = Some(spawn(async move {
             let turned_on = async {
-                let tokens = remote.oauth.sign_in(|url| remote.host.open_sign_in(url.to_owned())).await?;
+                let tokens =
+                    remote.oauth.sign_in(remote.page.clone(), |url| remote.host.open_sign_in(url.to_owned())).await?;
                 remote.update(|state| state.phase = RemotePhase::SettingUp);
                 let session = remote.make_session(tokens);
                 let name = RemoteAccount::turn_key_name(&remote.kind, &remote.device_key);

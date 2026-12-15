@@ -35,6 +35,18 @@ public enum CloudflareOAuth {
 
   /// What Cloudflare's free plan includes of what Pinnace uses.
   public static let freeTierSummary: LocalizedStringResource = .Cloudflare.freeTierSummary
+
+  /// The page the browser shows once Cloudflare sends it back to the host, in the language Pinnace speaks to the
+  /// person in.
+  public static var redirectPage: RedirectPage {
+    RedirectPage(
+      language: Bundle.module.preferredLocalizations.first ?? "en",
+      signedInTitle: String(localized: .Cloudflare.redirectSignedInTitle),
+      signedInDetail: String(localized: .Cloudflare.redirectSignedInDetail),
+      notSignedInTitle: String(localized: .Cloudflare.redirectNotSignedInTitle),
+      notSignedInDetail: String(localized: .Cloudflare.redirectNotSignedInDetail)
+    )
+  }
 }
 
 extension CloudflareError {

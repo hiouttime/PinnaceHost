@@ -31,8 +31,9 @@ final class RemoteAccess {
     let keychain = KeychainItem<Data>(service: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".cloudflare")
     let (changes, changed) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
     remote = CloudflareRemote(
-      clientId: clientID, deviceKey: deviceKey, kind: "Mac", responder: responder.core,
-      host: Mac(changes: changed, hasSessions: hasSessions, keychain: keychain), saved: keychain.load()
+      clientId: clientID, deviceKey: deviceKey, kind: "Mac", page: CloudflareOAuth.redirectPage,
+      responder: responder.core, host: Mac(changes: changed, hasSessions: hasSessions, keychain: keychain),
+      saved: keychain.load()
     )
     phase = remote.phase()
     Task { [weak self] in

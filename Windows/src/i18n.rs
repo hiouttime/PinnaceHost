@@ -32,6 +32,11 @@ impl Language {
     fn column(self) -> usize {
         self as usize
     }
+
+    /// Its BCP 47 tag, as the catalogs name its column.
+    pub fn tag(self) -> &'static str {
+        ["en", "zh-Hans", "zh-Hant", "ja", "ru", "tr"][self.column()]
+    }
 }
 
 pub fn language() -> Language {

@@ -7,13 +7,14 @@
 
 use std::sync::Arc;
 
+use pinnace_core::cloudflare::RedirectPage;
 use pinnace_ffi::Listener;
 use pinnace_ffi::cloudflare::{
     CloudflareError, CloudflareRemote, RemoteAccessHost, RemoteFailure, RemoteListing, SignalResponder,
 };
 
 use crate::hub::Hub;
-use crate::i18n::{T, t, tf};
+use crate::i18n::{T, language, t, tf};
 use crate::system;
 
 const SAVED_FILE: &str = "cloudflare.bin";
@@ -35,6 +36,13 @@ pub fn start(
         client_id,
         device_key,
         "PC".into(),
+        RedirectPage {
+            language: language().tag().into(),
+            signed_in_title: t(T::RedirectSignedInTitle).into(),
+            signed_in_detail: t(T::RedirectSignedInDetail).into(),
+            not_signed_in_title: t(T::RedirectNotSignedInTitle).into(),
+            not_signed_in_detail: t(T::RedirectNotSignedInDetail).into(),
+        },
         SignalResponder::with_listener(listener?),
         Arc::new(Pc { computer_name, hub }),
         system::read_sealed(SAVED_FILE),

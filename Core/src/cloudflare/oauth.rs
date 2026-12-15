@@ -5,6 +5,7 @@
 //! every sign-in lasts only as long as its first access token.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -54,6 +55,39 @@ impl Tokens {
     }
 }
 
+/// The page the browser shows once Cloudflare sends it back to 127.0.0.1, in the language the host speaks to the person
+/// in: its BCP 47 tag, and a title and a line for a sign-in that worked and for one that didn't.
+#[derive(Debug, Clone)]
+pub struct RedirectPage {
+    pub language: String,
+    pub signed_in_title: String,
+    pub signed_in_detail: String,
+    pub not_signed_in_title: String,
+    pub not_signed_in_detail: String,
+}
+
+impl RedirectPage {
+    /// The page for a request with `query`; Cloudflare's reason shows under a sign-in that didn't work.
+    fn html(&self, query: Option<&HashMap<String, String>>) -> String {
+        let signed_in = query.is_some_and(|query| query.contains_key("code"));
+        let (title, detail, status) = if signed_in {
+            (&self.signed_in_title, &self.signed_in_detail, "ok")
+        } else {
+            (&self.not_signed_in_title, &self.not_signed_in_detail, "warn")
+        };
+        let reason = query
+            .filter(|_| !signed_in)
+            .and_then(|query| query.get("error_description").or_else(|| query.get("error")))
+            .map_or_else(String::new, |reason| format!("<p class=\"reason\">{}</p>", escape_html(reason)));
+        include_str!("redirect.html")
+            .replace("{language}", &self.language)
+            .replace("{title}", &escape_html(title))
+            .replace("{detail}", &escape_html(detail))
+            .replace("{status}", status)
+            .replace("{reason}", &reason)
+    }
+}
+
 /// The OAuth client of a build: its id, which an open-source build without one of its own doesn't have.
 #[derive(Debug, Clone)]
 pub struct OAuth {
@@ -76,13 +110,14 @@ impl OAuth {
     }
 
     /// Signs in with the redirect to 127.0.0.1: `open` shows the person Cloudflare's consent page in their browser,
-    /// and the tokens come once they allow it. Waits until then; dropping the future gives up.
-    pub async fn sign_in(&self, open: impl FnOnce(&str)) -> Result<Tokens, Error> {
+    /// and the tokens come once they allow it, the browser then showing `page`. Waits until then; dropping the future
+    /// gives up.
+    pub async fn sign_in(&self, page: RedirectPage, open: impl FnOnce(&str)) -> Result<Tokens, Error> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|error| Error::Network(error.to_string()))?;
         let port = listener.local_addr().map_err(|error| Error::Network(error.to_string()))?.port();
         let pending = self.sign_in_at(&format!("http://127.0.0.1:{port}"));
         open(&pending.url);
-        let query = wait_for_redirect(listener, &pending.state).await?;
+        let query = wait_for_redirect(listener, &pending.state, page).await?;
         pending.finish(&query).await
     }
 
@@ -208,15 +243,21 @@ fn random_string() -> String {
 }
 
 /// Waits for the browser to come back to the listener with the redirect that carries `state`, answering every request
-/// with a page that tells the person they can go back to Pinnace.
-async fn wait_for_redirect(listener: TcpListener, state: &str) -> Result<HashMap<String, String>, Error> {
+/// with `page`.
+async fn wait_for_redirect(
+    listener: TcpListener,
+    state: &str,
+    page: RedirectPage,
+) -> Result<HashMap<String, String>, Error> {
     let (queries, mut received) = mpsc::unbounded_channel();
+    let page = Arc::new(page);
     let accepting = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let queries = queries.clone();
+            let page = Arc::clone(&page);
             // Each on its own: a browser opens connections it sends nothing on.
             tokio::spawn(async move {
-                if let Some(query) = answer(stream).await {
+                if let Some(query) = answer(stream, &page).await {
                     let _ = queries.send(query);
                 }
             });
@@ -234,7 +275,7 @@ async fn wait_for_redirect(listener: TcpListener, state: &str) -> Result<HashMap
 }
 
 /// Reads one request and answers it: the query of its target, if it has one.
-async fn answer(mut stream: TcpStream) -> Option<HashMap<String, String>> {
+async fn answer(mut stream: TcpStream, page: &RedirectPage) -> Option<HashMap<String, String>> {
     let mut request = Vec::new();
     let read = tokio::time::timeout(REQUEST_TIMEOUT, async {
         let mut chunk = [0u8; 2048];
@@ -257,7 +298,7 @@ async fn answer(mut stream: TcpStream) -> Option<HashMap<String, String>> {
         return None;
     }
     let query = query_of(&request);
-    let page = page(query.as_ref());
+    let page = page.html(query.as_ref());
     let reply = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
         page.len()
@@ -280,21 +321,6 @@ fn query_of(request: &str) -> Option<HashMap<String, String>> {
         items.entry(name.into_owned()).or_insert_with(|| value.into_owned());
     }
     (!items.is_empty()).then_some(items)
-}
-
-fn page(query: Option<&HashMap<String, String>>) -> String {
-    let message = match query {
-        Some(query) if query.contains_key("code") => "Signed in to Cloudflare. You can close this tab and go back to Pinnace.".to_owned(),
-        Some(query) => {
-            let reason = query.get("error_description").or_else(|| query.get("error")).map_or("", String::as_str);
-            format!("Cloudflare didn't sign you in: {}", escape_html(reason))
-        }
-        None => "This page is for Pinnace's sign-in to Cloudflare.".to_owned(),
-    };
-    format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Pinnace</title></head>\
-         <body style=\"font-family:system-ui,sans-serif;margin:4em auto;max-width:32em;padding:0 1em\"><h1>Pinnace</h1><p>{message}</p></body></html>"
-    )
 }
 
 fn escape_html(text: &str) -> String {
@@ -345,16 +371,33 @@ mod tests {
         assert_eq!(query["state"], "xyz");
         assert!(query_of("GET / HTTP/1.1\r\n\r\n").is_none());
         assert!(query_of("POST /?code=a HTTP/1.1\r\n\r\n").is_none());
-        assert!(page(Some(&query)).contains("Signed in"));
-        let refused = query_of("GET /?error=access_denied&error_description=%3Cb%3E HTTP/1.1\r\n\r\n").unwrap();
-        assert!(page(Some(&refused)).contains("&lt;b&gt;"));
+    }
+
+    #[test]
+    fn the_page_says_how_the_sign_in_went_with_cloudflares_reason() {
+        let signed_in = page().html(query_of("GET /?code=c&state=s HTTP/1.1\r\n\r\n").as_ref());
+        assert!(signed_in.contains("<h1>In</h1>") && signed_in.contains("status-dot ok"));
+        assert!(!signed_in.contains("<p class=\"reason\">"));
+        let refused = page().html(query_of("GET /?error=x&error_description=%3Cb%3E HTTP/1.1\r\n\r\n").as_ref());
+        assert!(refused.contains("<h1>Not in</h1>") && refused.contains("<p class=\"reason\">&lt;b&gt;</p>"));
+        assert!(page().html(None).contains("<html lang=\"en\">"));
+    }
+
+    fn page() -> RedirectPage {
+        RedirectPage {
+            language: "en".into(),
+            signed_in_title: "In".into(),
+            signed_in_detail: "Close it".into(),
+            not_signed_in_title: "Not in".into(),
+            not_signed_in_detail: "Try again".into(),
+        }
     }
 
     #[tokio::test]
     async fn the_listener_hands_on_the_redirect_with_this_sign_ins_state() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let waiting = tokio::spawn(async move { wait_for_redirect(listener, "mine").await });
+        let waiting = tokio::spawn(async move { wait_for_redirect(listener, "mine", page()).await });
         // A connection that sends nothing, one for another sign-in, then this one's.
         let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         for state in ["other", "mine"] {
