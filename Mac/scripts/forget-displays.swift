@@ -2,7 +2,7 @@
 // profile each left in /Library/ColorSync/Profiles/Displays. ColorSync registers a display for good for every new serial
 // number, and a few dozen make apps hang for seconds coming forward after any display change. Only root may change the
 // registry, so without sudo this only lists what it would forget.
-// Run from the repository: sudo swift scripts/forget-displays.swift [more names…]
+// Run from the repository: sudo swift Mac/scripts/forget-displays.swift [more names…]
 import ColorSync
 import CoreGraphics
 import Foundation

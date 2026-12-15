@@ -16,7 +16,7 @@ let package = Package(
     .library(name: "PinnaceHostKit", targets: ["PinnaceHostKit"]),
   ],
   dependencies: [
-    .package(path: "../PinnaceProtocol"),
+    .package(path: "../../Apple/PinnaceProtocol"),
   ],
   targets: [
     // CoreGraphics' private virtual display interfaces.

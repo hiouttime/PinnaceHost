@@ -2,14 +2,14 @@
 # Builds the host, replaces /Applications/PinnaceHost.app with it and opens it. Its Screen Recording and Accessibility
 # grants follow the app's signature, which a new build keeps, so they carry over; one opened from DerivedData instead
 # may be a build of another checkout of the code.
-# Run from anywhere: scripts/install.sh
+# Run from anywhere: Mac/scripts/install.sh
 set -eu
 cd "$(dirname "$0")/.."
 
 # xcode-select may point at the Command Line Tools, which can't build an app.
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 # The Rust core the app links, built into the PinnaceCore package it depends on.
-Core/ffi/build-apple.sh
+../Core/ffi/build-apple.sh
 # macOS replaces an activated camera extension only with one of another version, so each install gets its own.
 # Provisioning updates let Xcode add the system extension capability to the app's profile.
 set -- -project PinnaceHost.xcodeproj -scheme PinnaceHost -configuration Debug -destination 'platform=macOS' \

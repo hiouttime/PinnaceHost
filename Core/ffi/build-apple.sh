@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds pinnace-ffi for the Apple apps into Host/Packages/PinnaceCore: a static library per platform (Mac, iPhone,
+# Builds pinnace-ffi for the Apple apps into Host/Apple/PinnaceCore: a static library per platform (Mac, iPhone,
 # iPhone simulator) in pinnace_ffiFFI.xcframework, and the Swift that calls it. Both are build output, not in git: run
 # this after changing Host/Core, and before the first Xcode build of a fresh checkout.
 # Run from anywhere: Core/ffi/build-apple.sh [debug]
@@ -11,7 +11,7 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 export MACOSX_DEPLOYMENT_TARGET=15.0 IPHONEOS_DEPLOYMENT_TARGET=26.0
 
 core=${0:A:h:h}
-package=${core:h}/Packages/PinnaceCore
+package=${core:h}/Apple/PinnaceCore
 profile=${1:-release}
 flags=()
 if [[ $profile == release ]]; then flags=(--release); fi

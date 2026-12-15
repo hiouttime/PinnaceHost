@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the apps' localization: every string catalog and every Swift source under the given folders.
 
-  scripts/check-localization.py [folder ...]     (default: the folders of this repository's targets)
+  Mac/scripts/check-localization.py [folder ...]     (default, run from Host/: the Mac host's folders and Apple/)
 
 Catalogs (*.xcstrings):
   - English is the source language, and every string is in every shipped language (LANGUAGES), none left "new".
@@ -34,7 +34,7 @@ PLURAL_FORMS = {
     "ru": {"one", "few", "many", "other"},
     "tr": {"one", "other"},
 }
-DEFAULT_ROOTS = ["PinnaceHost", "PinnaceCamera", "Packages"]
+DEFAULT_ROOTS = ["Mac/PinnaceHost", "Mac/PinnaceCamera", "Mac/PinnaceHostKit", "Apple"]
 EXEMPT = "// l10n: not interface text"
 
 KEY = re.compile(r"^[a-z][A-Za-z0-9]*$")

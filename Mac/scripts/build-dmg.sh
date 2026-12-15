@@ -4,8 +4,8 @@
 # built-in `hdiutil` + `SetFile` + Finder AppleScript pipeline with identical layout and icons.
 #
 # Usage:
-#   scripts/build-dmg.sh <path/to/PinnaceHost.app> <output.dmg>
-#   scripts/build-dmg.sh <existing.dmg> [output.dmg]
+#   Mac/scripts/build-dmg.sh <path/to/PinnaceHost.app> <output.dmg>
+#   Mac/scripts/build-dmg.sh <existing.dmg> [output.dmg]
 set -eu
 
 if [ $# -lt 1 ] || [ $# -gt 2 ]; then

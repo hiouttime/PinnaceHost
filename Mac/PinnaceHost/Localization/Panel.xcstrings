@@ -473,13 +473,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Found %1$(count)lld leftover display configuration. To clear it, run sudo swift scripts/forget-displays.swift in the repository folder."
+                  "value" : "Found %1$(count)lld leftover display configuration. To clear it, run sudo swift Mac/scripts/forget-displays.swift in the repository folder."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Found %1$(count)lld leftover display configurations. To clear them, run sudo swift scripts/forget-displays.swift in the repository folder."
+                  "value" : "Found %1$(count)lld leftover display configurations. To clear them, run sudo swift Mac/scripts/forget-displays.swift in the repository folder."
                 }
               }
             }
@@ -491,7 +491,7 @@
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "检测到 %1$(count)lld 个残留显示器配置，可在仓库目录运行 sudo swift scripts/forget-displays.swift 清理。"
+                  "value" : "检测到 %1$(count)lld 个残留显示器配置，可在仓库目录运行 sudo swift Mac/scripts/forget-displays.swift 清理。"
                 }
               }
             }
@@ -503,7 +503,7 @@
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "偵測到 %1$(count)lld 個殘留的顯示器設定，可在儲存庫目錄執行 sudo swift scripts/forget-displays.swift 清除。"
+                  "value" : "偵測到 %1$(count)lld 個殘留的顯示器設定，可在儲存庫目錄執行 sudo swift Mac/scripts/forget-displays.swift 清除。"
                 }
               }
             }
@@ -515,7 +515,7 @@
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "残っているディスプレイ構成が %1$(count)lld 件見つかりました。リポジトリのフォルダで sudo swift scripts/forget-displays.swift を実行すると消去できます。"
+                  "value" : "残っているディスプレイ構成が %1$(count)lld 件見つかりました。リポジトリのフォルダで sudo swift Mac/scripts/forget-displays.swift を実行すると消去できます。"
                 }
               }
             }
@@ -527,25 +527,25 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Оставшихся конфигураций дисплеев: %1$(count)lld. Чтобы удалить их, выполните sudo swift scripts/forget-displays.swift в папке репозитория."
+                  "value" : "Оставшихся конфигураций дисплеев: %1$(count)lld. Чтобы удалить их, выполните sudo swift Mac/scripts/forget-displays.swift в папке репозитория."
                 }
               },
               "few" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Оставшихся конфигураций дисплеев: %1$(count)lld. Чтобы удалить их, выполните sudo swift scripts/forget-displays.swift в папке репозитория."
+                  "value" : "Оставшихся конфигураций дисплеев: %1$(count)lld. Чтобы удалить их, выполните sudo swift Mac/scripts/forget-displays.swift в папке репозитория."
                 }
               },
               "many" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Оставшихся конфигураций дисплеев: %1$(count)lld. Чтобы удалить их, выполните sudo swift scripts/forget-displays.swift в папке репозитория."
+                  "value" : "Оставшихся конфигураций дисплеев: %1$(count)lld. Чтобы удалить их, выполните sudo swift Mac/scripts/forget-displays.swift в папке репозитория."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Оставшихся конфигураций дисплеев: %1$(count)lld. Чтобы удалить их, выполните sudo swift scripts/forget-displays.swift в папке репозитория."
+                  "value" : "Оставшихся конфигураций дисплеев: %1$(count)lld. Чтобы удалить их, выполните sudo swift Mac/scripts/forget-displays.swift в папке репозитория."
                 }
               }
             }
@@ -557,13 +557,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%1$(count)lld artık ekran yapılandırması bulundu. Temizlemek için depo klasöründe sudo swift scripts/forget-displays.swift komutunu çalıştırın."
+                  "value" : "%1$(count)lld artık ekran yapılandırması bulundu. Temizlemek için depo klasöründe sudo swift Mac/scripts/forget-displays.swift komutunu çalıştırın."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%1$(count)lld artık ekran yapılandırması bulundu. Temizlemek için depo klasöründe sudo swift scripts/forget-displays.swift komutunu çalıştırın."
+                  "value" : "%1$(count)lld artık ekran yapılandırması bulundu. Temizlemek için depo klasöründe sudo swift Mac/scripts/forget-displays.swift komutunu çalıştırın."
                 }
               }
             }

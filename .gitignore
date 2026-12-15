@@ -19,12 +19,12 @@ Windows/target/
 Windows/probe/target/
 
 # Built by Core/ffi/build-apple.sh
-Packages/PinnaceCore/pinnace_ffiFFI.xcframework/
-Packages/PinnaceCore/Sources/PinnaceCore/PinnaceFFI.swift
+Apple/PinnaceCore/pinnace_ffiFFI.xcframework/
+Apple/PinnaceCore/Sources/PinnaceCore/PinnaceFFI.swift
 
-# Per-developer signing settings and entitlements; see Config/PinnaceHost.xcconfig
-Config/Local.xcconfig
-Config/Local.entitlements
+# Per-developer signing settings and entitlements; see Mac/Config/PinnaceHost.xcconfig
+Mac/Config/Local.xcconfig
+Mac/Config/Local.entitlements
 
 # Secrets and signing material
 .env
@@ -39,6 +39,6 @@ AuthKey_*.p8
 .vscode/
 .idea/
 
-# Made by scripts/dmg/generate-assets.swift when scripts/build-dmg.sh finds them missing
-scripts/dmg/background.tiff
-scripts/dmg/VolumeIcon.icns
+# Made by Mac/scripts/dmg/generate-assets.swift when Mac/scripts/build-dmg.sh finds them missing
+Mac/scripts/dmg/background.tiff
+Mac/scripts/dmg/VolumeIcon.icns

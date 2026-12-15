@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- The app icon (PinnaceHost/Resources/AppIcon.icon) drawn flat, so Slint rasterizes it at the size it shows. -->
+  <!-- The app icon (Mac/PinnaceHost/Resources/AppIcon.icon) drawn flat, so Slint rasterizes it at the size it shows. -->
   <defs>
     <linearGradient id="ground" gradientUnits="userSpaceOnUse" x1="307" y1="0" x2="717" y2="1024">
       <stop offset="0" stop-color="#171a1f"/>

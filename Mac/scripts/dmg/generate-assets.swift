@@ -4,7 +4,7 @@
 // `AppIcon.icon` / `WelcomeIntro.swift`.
 //
 // Usage:
-//   swift scripts/dmg/generate-assets.swift [--preview /path/out.png]
+//   swift Mac/scripts/dmg/generate-assets.swift [--preview /path/out.png]
 
 import AppKit
 import CoreGraphics
@@ -15,7 +15,7 @@ import UniformTypeIdentifiers
 
 let scriptURL = URL(fileURLWithPath: #filePath).standardizedFileURL
 let dmgDir = scriptURL.deletingLastPathComponent()
-let hostRoot = dmgDir.deletingLastPathComponent().deletingLastPathComponent()
+let hostRoot = dmgDir.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
 let productName = "Pinnace"
 let canvasSize = CGSize(width: 660, height: 400)

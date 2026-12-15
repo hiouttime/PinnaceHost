@@ -200,7 +200,7 @@ final class HostUpdater {
     }
   }
 
-  /// Reads the newest published tag from GitHub's Atom feed and builds the DMG URL `scripts/package.sh` publishes.
+  /// Reads the newest published tag from GitHub's Atom feed and builds the DMG URL `Mac/scripts/package.sh` publishes.
   @concurrent private static func fetchLatest() async throws -> Release? {
     let feedURL = URL(string: releasesURL.absoluteString + ".atom")!
     let request = URLRequest(url: feedURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)

@@ -85,16 +85,16 @@ Pinnace 是一款为触控重塑的远程桌面软件，从手机、平板到折
 rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
 git clone https://github.com/hiouttime/PinnaceHost.git
 cd PinnaceHost
-scripts/install.sh
+Mac/scripts/install.sh
 ```
 
-`install.sh` 会编译 Rust 核心与菜单栏应用，安装到 `/Applications/PinnaceHost.app` 并启动。再次运行会原地替换并保持签名一致，已授予的系统权限无需重给。`scripts/package.sh` 则在 `.build/` 下打包经 Developer ID 签名并公证的通用 DMG。
+`install.sh` 会编译 Rust 核心与菜单栏应用，安装到 `/Applications/PinnaceHost.app` 并启动。再次运行会原地替换并保持签名一致，已授予的系统权限无需重给。`Mac/scripts/package.sh` 则在 `Mac/.build/` 下打包经 Developer ID 签名并公证的通用 DMG。
 
-若要在 Xcode 中直接开发，请先运行一次 `Core/ffi/build-apple.sh`（每次修改 `Core/` 后也需重新运行），以生成 `PinnaceCore` 的二进制框架与 Swift 绑定代码，然后再打开 `PinnaceHost.xcodeproj`。若 `xcode-select` 指向 Command Line Tools，请在 Xcode 与 SwiftPM 命令前加上 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`（脚本内已自动处理）。
+若要在 Xcode 中直接开发，请先运行一次 `Core/ffi/build-apple.sh`（每次修改 `Core/` 后也需重新运行），以生成 `PinnaceCore` 的二进制框架与 Swift 绑定代码，然后再打开 `Mac/PinnaceHost.xcodeproj`。若 `xcode-select` 指向 Command Line Tools，请在 Xcode 与 SwiftPM 命令前加上 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`（脚本内已自动处理）。
 
 ### 签名
 
-将你自己的 Apple 开发者团队信息写入 `Config/Local.xcconfig`（已 gitignore）：
+将你自己的 Apple 开发者团队信息写入 `Mac/Config/Local.xcconfig`（已 gitignore）：
 
 ```
 DEVELOPMENT_TEAM = ABCDE12345
@@ -107,13 +107,13 @@ PINNACE_CLOUDFLARE_CLIENT_ID = …
 
 - entitlements 中加入 `com.apple.developer.system-extension.install` 以支持安装摄像头系统扩展（需付费 Apple Developer 团队并在描述文件中启用 System Extension，`install.sh` 已传入 `-allowProvisioningUpdates` 由 Xcode 自动配置）。
 - 配置带 CloudKit 的 iCloud 容器（`com.apple.developer.icloud-container-identifiers` 与 `com.apple.developer.icloud-services`），即可免配对码信任同一 iCloud 账号下的设备并启用 CloudKit P2P 信令。
-- `PINNACE_CLOUDFLARE_CLIENT_ID` 开启 Cloudflare OAuth 登录（填写你自己 Cloudflare 账号下的 OAuth 客户端 ID，详见 `Config/PinnaceHost.xcconfig`；内置的 Tailscale / Headscale 登录无需额外编译参数即可使用）。
+- `PINNACE_CLOUDFLARE_CLIENT_ID` 开启 Cloudflare OAuth 登录（填写你自己 Cloudflare 账号下的 OAuth 客户端 ID，详见 `Mac/Config/PinnaceHost.xcconfig`；内置的 Tailscale / Headscale 登录无需额外编译参数即可使用）。
 
 ### 测试
 
 ```sh
-(cd Packages/PinnaceProtocol && swift test)      # Swift 协议封装与 Cloudflare 客户端
-(cd Packages/PinnaceHostKit && swift test)       # Mac 端显示、输入、窗口与编程助手能力
+(cd Apple/PinnaceProtocol && swift test)         # Swift 协议封装与 Cloudflare 客户端
+(cd Mac/PinnaceHostKit && swift test)            # Mac 端显示、输入、窗口与编程助手能力
 (cd Core && cargo test)                          # Rust 传输层、Tailnet 与编解码器（共享同一套测试向量）
 ```
 
@@ -125,7 +125,7 @@ PINNACE_CLOUDFLARE_CLIENT_ID = …
 
 ### 摄像头扩展
 
-`PinnaceCamera/` 是打包在主程序内的 Core Media I/O 摄像头系统扩展。主机通过其 sink 流送入解码后的手机画面，无推流时展示占位图。它仅在用户从设置窗口主动点击安装时启用，且需注意：
+`Mac/PinnaceCamera/` 是打包在主程序内的 Core Media I/O 摄像头系统扩展。主机通过其 sink 流送入解码后的手机画面，无推流时展示占位图。它仅在用户从设置窗口主动点击安装时启用，且需注意：
 
 - 主程序必须位于 `/Applications` 下运行（`install.sh` 会自动安装到该位置，DerivedData 中的构建无法注册系统扩展）；
 - macOS 仅在 `CURRENT_PROJECT_VERSION` 递增时替换已安装的系统扩展，`install.sh` 会为每次构建自动递增内部版本号；旧扩展在替换或移除后可能需重启 Mac 才会彻底卸载。
@@ -135,35 +135,38 @@ PINNACE_CLOUDFLARE_CLIENT_ID = …
 ### 目录结构
 
 ```
-PinnaceHost.xcodeproj         菜单栏 app 的 Xcode 工程
-PinnaceHost/                  macOS 应用源码
-  App/                        应用生命周期、菜单栏场景、设置窗口与 HostUpdater 自动/远程更新
-  Session/                    HostModel、StageWindows、StagePointer、FrontAppFeed 与 AuthPromptFeed
-  Relay/                      5988 端口监听器，以及每个客户端连接独立的 RelaySession
-  Remote/                     跨 iCloud CloudKit、Tailscale / Headscale 与 Cloudflare 的远程接入
-  Camera/                     摄像头系统扩展安装与视频帧喂入
-  Trust/                      设备准入、动态配对码、登录密码校验、本机名称与地址
-  Permissions/                辅助功能、屏幕录制与录制音频权限状态追踪
-  Views/                      菜单栏面板、配对页、Tailscale / Cloudflare 配置区与首次设置向导
-PinnaceCamera/                Core Media I/O 摄像头系统扩展
-Packages/PinnaceProtocol/     线上协议的 Swift 封装与 Cloudflare 信令/中继客户端
-  PinnaceProtocol/            重导出的编解码模型、配对调度、设备身份与信箱协议
-  PinnaceCloudflare/          Cloudflare OAuth、D1 信令信箱与 Realtime TURN 凭据
-Packages/PinnaceCore/         由 Core/ffi/build-apple.sh 构建生成的 Rust 核心 Swift 包
-Packages/PinnaceHostKit/      与界面解耦的 Mac 系统集成能力
-  Display/                    虚拟显示器、全黑隐私屏、锁屏控制
-  Capture/                    ScreenCaptureKit 采集、自适应 HEVC 与 AAC-ELD 编码、系统音频捕获、屏幕预览
-  Input/                      指针、按键注入与键盘布局映射
-  Windows/                    应用与窗口枚举、跨虚拟屏窗口调度、SkyLight 窗口事件
-  Accessibility/              焦点与文本光标追踪、菜单栏、程序坞右键菜单、系统认证弹窗自动填充
-  TouchBar/                   模拟 Touch Bar 读取、点按与连续滑块控制
-  Agents/                     Codex 与 Claude Code 会话发现、实时时间线、消息发送与工具审批
-  System/                     统一日志与集中声明的 macOS 私有接口
 Core/                         pinnace-core（纯安全 Rust）：帧协议、P-256 身份密钥、TLS 1.3 / QUIC、ICE、PathGroup 多路径调度
                               以及内置用户态 Tailscale / Headscale；ffi/ 提供 UniFFI 绑定与 CBOR 编解码器
 Protocol/                     线上协议 v1 规范文档与跨语言共享测试向量
-Config/                       构建配置、Info.plist 与 entitlements
-scripts/                      install.sh、package.sh、forget-displays.swift、check-localization.py
+Apple/                        Mac 主机与 iPhone 客户端共用的 Swift 包
+  PinnaceCore/                由 Core/ffi/build-apple.sh 构建生成的 Rust 核心 Swift 包
+  PinnaceProtocol/            线上协议的 Swift 封装与 Cloudflare 信令/中继客户端
+    PinnaceProtocol/          重导出的编解码模型、配对调度、设备身份与信箱协议
+    PinnaceCloudflare/        Cloudflare OAuth、D1 信令信箱与 Realtime TURN 凭据
+Mac/                          macOS 主机
+  PinnaceHost.xcodeproj       菜单栏 app 的 Xcode 工程
+  PinnaceHost/                macOS 应用源码
+    App/                      应用生命周期、菜单栏场景、设置窗口与 HostUpdater 自动/远程更新
+    Session/                  HostModel、StageWindows、StagePointer、FrontAppFeed 与 AuthPromptFeed
+    Relay/                    5988 端口监听器，以及每个客户端连接独立的 RelaySession
+    Remote/                   跨 iCloud CloudKit、Tailscale / Headscale 与 Cloudflare 的远程接入
+    Camera/                   摄像头系统扩展安装与视频帧喂入
+    Trust/                    设备准入、动态配对码、登录密码校验、本机名称与地址
+    Permissions/              辅助功能、屏幕录制与录制音频权限状态追踪
+    Views/                    菜单栏面板、配对页、Tailscale / Cloudflare 配置区与首次设置向导
+  PinnaceCamera/              Core Media I/O 摄像头系统扩展
+  PinnaceHostKit/             与界面解耦的 Mac 系统集成能力
+    Display/                  虚拟显示器、全黑隐私屏、锁屏控制
+    Capture/                  ScreenCaptureKit 采集、自适应 HEVC 与 AAC-ELD 编码、系统音频捕获、屏幕预览
+    Input/                    指针、按键注入与键盘布局映射
+    Windows/                  应用与窗口枚举、跨虚拟屏窗口调度、SkyLight 窗口事件
+    Accessibility/            焦点与文本光标追踪、菜单栏、程序坞右键菜单、系统认证弹窗自动填充
+    TouchBar/                 模拟 Touch Bar 读取、点按与连续滑块控制
+    Agents/                   Codex 与 Claude Code 会话发现、实时时间线、消息发送与工具审批
+    System/                   统一日志与集中声明的 macOS 私有接口
+  Config/                     构建配置、Info.plist 与 entitlements
+  scripts/                    install.sh、package.sh、forget-displays.swift、check-localization.py
+Windows/                      Windows 主机（Rust，基于 Core/）
 ```
 
 依赖严格单向流动：主程序使用各本地包，`PinnaceHostKit` 依赖 `PinnaceProtocol`，而 `PinnaceProtocol` 仅依赖 `PinnaceCore` 与 Apple 系统框架。
@@ -171,8 +174,8 @@ scripts/                      install.sh、package.sh、forget-displays.swift、
 ### 私有系统接口
 
 Mac 端依赖若干 macOS 未公开的系统接口，因此无法沙盒化，也不能上架 Mac App Store。它们集中声明在
-`Packages/PinnaceHostKit/Sources/CGVirtualDisplay` 和
-`Packages/PinnaceHostKit/Sources/PinnaceHostKit/System/PrivateAPI.swift` 中，或在使用处按符号名动态加载：
+`Mac/PinnaceHostKit/Sources/CGVirtualDisplay` 和
+`Mac/PinnaceHostKit/Sources/PinnaceHostKit/System/PrivateAPI.swift` 中，或在使用处按符号名动态加载：
 
 - `CGVirtualDisplay`（CoreGraphics）：创建按会话定制尺寸的虚拟视网膜显示器。
 - SkyLight 窗口通知、窗口属性查询与屏幕外窗口缩略图截取。
@@ -181,7 +184,7 @@ Mac 端依赖若干 macOS 未公开的系统接口，因此无法沙盒化，也
 - `DFRTouchBarSimulatorCreate`（DFRFoundation）：让无实体 Touch Bar 的 Mac 上的应用照常构建 Touch Bar 内容。
 - `SACLockScreenImmediate`（login）：会话结束时重新锁定 Mac 屏幕。
 
-每块虚拟显示器复用四个固定序列号之一，避免 ColorSync 无限累积显示器色彩配置导致应用切前台卡顿；`sudo swift scripts/forget-displays.swift` 可清理其他虚拟显示器工具遗留的记录。
+每块虚拟显示器复用四个固定序列号之一，避免 ColorSync 无限累积显示器色彩配置导致应用切前台卡顿；`sudo swift Mac/scripts/forget-displays.swift` 可清理其他虚拟显示器工具遗留的记录。
 
 ## 参与贡献
 

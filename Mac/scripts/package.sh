@@ -1,10 +1,10 @@
 #!/bin/sh
-# Builds a Developer ID signed, notarized PinnaceHost DMG into .build/, for Macs that aren't in a development profile.
+# Builds a Developer ID signed, notarized PinnaceHost DMG into Mac/.build/, for Macs that aren't in a development profile.
 # The app in it is universal, for Apple silicon and Intel Macs.
 # The Developer ID profile isn't bound to devices, so iCloud works on any Mac, in CloudKit's Production environment:
 # deploy the container's schema to Production first, and pair it with phone builds from TestFlight or the App Store.
 # Signing and notarizing go through the team account signed in to Xcode, as Organizer's Direct Distribution does.
-# Run from anywhere: scripts/package.sh
+# Run from anywhere: Mac/scripts/package.sh
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -14,7 +14,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 archive="$work/PinnaceHost.xcarchive"
 
-Core/ffi/build-apple.sh
+../Core/ffi/build-apple.sh
 xcodebuild -project PinnaceHost.xcodeproj -scheme PinnaceHost -configuration Release \
   -destination 'generic/platform=macOS' -archivePath "$archive" -allowProvisioningUpdates -quiet archive
 # One DMG serves Apple silicon and Intel Macs, and the updater fetches it on both, so a build missing either slice

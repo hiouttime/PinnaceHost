@@ -56,6 +56,6 @@ foreign executor (such as Swift Concurrency) can await them directly. `ffi/tests
 from plain OS threads without an ambient tokio runtime.
 
 For the Apple apps, `ffi/build-apple.sh` builds a universal macOS (`arm64` + `x86_64`), iOS (`arm64`) and iOS Simulator
-(`arm64`) static library into `../Packages/PinnaceCore/pinnace_ffiFFI.xcframework` alongside the generated Swift
+(`arm64`) static library into `../Apple/PinnaceCore/pinnace_ffiFFI.xcframework` alongside the generated Swift
 bindings. Both are gitignored build outputs: run `ffi/build-apple.sh` after modifying `Core/` and before the first
 Xcode build of a fresh checkout.

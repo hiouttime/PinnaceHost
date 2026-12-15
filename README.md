@@ -125,21 +125,21 @@ for the universal host binary, and the iOS targets for the shared `PinnaceCore` 
 rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
 git clone https://github.com/hiouttime/PinnaceHost.git
 cd PinnaceHost
-scripts/install.sh
+Mac/scripts/install.sh
 ```
 
 `install.sh` builds the Rust core and the app, installs it to `/Applications/PinnaceHost.app`, and launches it. Running
-it again replaces the app in place with the same signature so macOS permissions carry over. `scripts/package.sh` builds
-a Developer ID signed, notarized universal DMG in `.build/`.
+it again replaces the app in place with the same signature so macOS permissions carry over. `Mac/scripts/package.sh`
+builds a Developer ID signed, notarized universal DMG in `Mac/.build/`.
 
 To work in Xcode, run `Core/ffi/build-apple.sh` once first (and again after changing `Core/`), since `PinnaceCore`'s
-`xcframework` and generated Swift bindings are build outputs. Then open `PinnaceHost.xcodeproj`. If `xcode-select`
+`xcframework` and generated Swift bindings are build outputs. Then open `Mac/PinnaceHost.xcodeproj`. If `xcode-select`
 points at the Command Line Tools, prefix Xcode and SwiftPM commands with
 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`; the scripts already do this.
 
 ### Signing
 
-Put your own Apple team in `Config/Local.xcconfig` (gitignored):
+Put your own Apple team in `Mac/Config/Local.xcconfig` (gitignored):
 
 ```
 DEVELOPMENT_TEAM = ABCDE12345
@@ -157,14 +157,14 @@ The last two are optional, enabling capabilities tied to your own developer and 
   `com.apple.developer.icloud-services`) enables zero-code trust and P2P signaling across devices on your iCloud
   account.
 - `PINNACE_CLOUDFLARE_CLIENT_ID` enables Cloudflare OAuth sign-in with an OAuth client of your own; see
-  `Config/PinnaceHost.xcconfig`. (Embedded Tailscale / Headscale sign-in works without extra build flags.) The Windows
-  host takes it from the environment instead, as it is built or run.
+  `Mac/Config/PinnaceHost.xcconfig`. (Embedded Tailscale / Headscale sign-in works without extra build flags.) The
+  Windows host takes it from the environment instead, as it is built or run.
 
 ### Tests
 
 ```sh
-(cd Packages/PinnaceProtocol && swift test)      # Swift protocol wrappers and Cloudflare client
-(cd Packages/PinnaceHostKit && swift test)       # Mac-side display, input, windowing and agent pieces
+(cd Apple/PinnaceProtocol && swift test)         # Swift protocol wrappers and Cloudflare client
+(cd Mac/PinnaceHostKit && swift test)            # Mac-side display, input, windowing and agent pieces
 (cd Core && cargo test)                          # Rust transport, Tailnet and codec against shared vectors
 ```
 
@@ -182,8 +182,9 @@ verified by both Swift and Rust test suites. [`Core/README.md`](Core/README.md) 
 
 ### Camera extension
 
-`PinnaceCamera/` is a Core Media I/O camera system extension bundled inside the app. The host feeds it decoded frames
-through its sink stream; when idle, it renders a placeholder frame. It installs only on request from the setup window:
+`Mac/PinnaceCamera/` is a Core Media I/O camera system extension bundled inside the app. The host feeds it decoded
+frames through its sink stream; when idle, it renders a placeholder frame. It installs only on request from the setup
+window:
 
 - the app must run from `/Applications` (`install.sh` places it there; DerivedData builds cannot install system
   extensions);
@@ -195,35 +196,38 @@ Run `systemextensionsctl list` to inspect installed extensions; view extension l
 ### Layout
 
 ```
-PinnaceHost.xcodeproj         the menu bar app's Xcode project
-PinnaceHost/                  the macOS app
-  App/                        app lifecycle, menu bar scene, setup window and HostUpdater
-  Session/                    HostModel, StageWindows, StagePointer, FrontAppFeed and AuthPromptFeed
-  Relay/                      the listener on port 5988 and one isolated RelaySession per connected client
-  Remote/                     remote connectivity across iCloud CloudKit, Tailscale / Headscale and Cloudflare
-  Camera/                     installing the camera extension and feeding it incoming video frames
-  Trust/                      device trust, rotating pairing codes, login password verification and local identity
-  Permissions/                Accessibility, Screen Recording and audio capture permission tracking
-  Views/                      menu bar panel, pairing view, Tailscale / Cloudflare sections and setup wizard
-PinnaceCamera/                Core Media I/O camera system extension
-Packages/PinnaceProtocol/     Swift wrappers around the wire protocol and Cloudflare signaling/TURN
-  PinnaceProtocol/            re-exported codec types, pairing schedule, device identity and mailbox models
-  PinnaceCloudflare/          Cloudflare OAuth, D1 signaling mailbox and Realtime TURN credentials
-Packages/PinnaceCore/         the Rust core packaged for Swift by Core/ffi/build-apple.sh
-Packages/PinnaceHostKit/      Mac capabilities independent of the app's UI
-  Display/                    virtual displays, privacy screen and screen lock control
-  Capture/                    ScreenCaptureKit capture, adaptive HEVC & AAC-ELD encoding, system audio tap, previews
-  Input/                      pointer, keyboard events and layout mapping
-  Windows/                    app & window enumeration, virtual-display window placement, SkyLight notifications
-  Accessibility/              focus tracking, text input tracking, menu bars, Dock menus and auth prompt autofill
-  TouchBar/                   simulated Touch Bar reading, presses and continuous sliders
-  Agents/                     Codex and Claude Code thread discovery, live transcripts, prompts and approvals
-  System/                     logging and centralized private macOS declarations
 Core/                         pinnace-core in safe Rust: frames, P-256 keys, TLS 1.3 / QUIC, ICE, PathGroup and
                               embedded userspace Tailscale / Headscale; ffi/ exposes UniFFI bindings and the CBOR codec
 Protocol/                     wire protocol v1 specification and shared test vectors
-Config/                       xcconfig files, Info.plists and entitlements
-scripts/                      install.sh, package.sh, forget-displays.swift, check-localization.py
+Apple/                        Swift packages shared by the Mac host and the iPhone app
+  PinnaceCore/                the Rust core packaged for Swift by Core/ffi/build-apple.sh
+  PinnaceProtocol/            Swift wrappers around the wire protocol and Cloudflare signaling/TURN
+    PinnaceProtocol/          re-exported codec types, pairing schedule, device identity and mailbox models
+    PinnaceCloudflare/        Cloudflare OAuth, D1 signaling mailbox and Realtime TURN credentials
+Mac/                          the macOS host
+  PinnaceHost.xcodeproj       the menu bar app's Xcode project
+  PinnaceHost/                the macOS app
+    App/                      app lifecycle, menu bar scene, setup window and HostUpdater
+    Session/                  HostModel, StageWindows, StagePointer, FrontAppFeed and AuthPromptFeed
+    Relay/                    the listener on port 5988 and one isolated RelaySession per connected client
+    Remote/                   remote connectivity across iCloud CloudKit, Tailscale / Headscale and Cloudflare
+    Camera/                   installing the camera extension and feeding it incoming video frames
+    Trust/                    device trust, rotating pairing codes, login password verification and local identity
+    Permissions/              Accessibility, Screen Recording and audio capture permission tracking
+    Views/                    menu bar panel, pairing view, Tailscale / Cloudflare sections and setup wizard
+  PinnaceCamera/              Core Media I/O camera system extension
+  PinnaceHostKit/             Mac capabilities independent of the app's UI
+    Display/                  virtual displays, privacy screen and screen lock control
+    Capture/                  ScreenCaptureKit capture, adaptive HEVC & AAC-ELD encoding, system audio tap, previews
+    Input/                    pointer, keyboard events and layout mapping
+    Windows/                  app & window enumeration, virtual-display window placement, SkyLight notifications
+    Accessibility/            focus tracking, text input tracking, menu bars, Dock menus and auth prompt autofill
+    TouchBar/                 simulated Touch Bar reading, presses and continuous sliders
+    Agents/                   Codex and Claude Code thread discovery, live transcripts, prompts and approvals
+    System/                   logging and centralized private macOS declarations
+  Config/                     xcconfig files, Info.plists and entitlements
+  scripts/                    install.sh, package.sh, forget-displays.swift, check-localization.py
+Windows/                      the Windows host, in Rust on Core/
 ```
 
 Dependencies run strictly one way: the app uses the packages, `PinnaceHostKit` uses `PinnaceProtocol`, and
@@ -232,8 +236,8 @@ Dependencies run strictly one way: the app uses the packages, `PinnaceHostKit` u
 ### Private system interfaces
 
 The host relies on several unpublished macOS interfaces, so it cannot be sandboxed or distributed on the Mac App Store.
-They are declared in `Packages/PinnaceHostKit/Sources/CGVirtualDisplay` and
-`Packages/PinnaceHostKit/Sources/PinnaceHostKit/System/PrivateAPI.swift`, or resolved dynamically where used:
+They are declared in `Mac/PinnaceHostKit/Sources/CGVirtualDisplay` and
+`Mac/PinnaceHostKit/Sources/PinnaceHostKit/System/PrivateAPI.swift`, or resolved dynamically where used:
 
 - `CGVirtualDisplay` (CoreGraphics) for per-session virtual Retina displays.
 - SkyLight window notifications, window queries and off-screen window thumbnails.
@@ -243,7 +247,7 @@ They are declared in `Packages/PinnaceHostKit/Sources/CGVirtualDisplay` and
 - `SACLockScreenImmediate` (login) to relock the Mac cleanly when a session ends.
 
 Every virtual display reuses one of four fixed serial numbers so ColorSync never accumulates stale display profiles;
-`sudo swift scripts/forget-displays.swift` cleans up leftover profiles created by other virtual-display tools.
+`sudo swift Mac/scripts/forget-displays.swift` cleans up leftover profiles created by other virtual-display tools.
 
 ## Contributing
 

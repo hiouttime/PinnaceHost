@@ -189,9 +189,9 @@
 			mainGroup = 0A0000000000000000000002;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				0A0000000000000000000007 /* XCLocalSwiftPackageReference "Packages/PinnaceProtocol" */,
-				0A0000000000000000000008 /* XCLocalSwiftPackageReference "Packages/PinnaceHostKit" */,
-				0A0000000000000000000012 /* XCLocalSwiftPackageReference "Packages/PinnaceCore" */,
+				0A0000000000000000000007 /* XCLocalSwiftPackageReference "../Apple/PinnaceProtocol" */,
+				0A0000000000000000000008 /* XCLocalSwiftPackageReference "PinnaceHostKit" */,
+				0A0000000000000000000012 /* XCLocalSwiftPackageReference "../Apple/PinnaceCore" */,
 				0A0000000000000000000009 /* XCRemoteSwiftPackageReference "PermissionFlow" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -434,17 +434,17 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		0A0000000000000000000007 /* XCLocalSwiftPackageReference "Packages/PinnaceProtocol" */ = {
+		0A0000000000000000000007 /* XCLocalSwiftPackageReference "../Apple/PinnaceProtocol" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = Packages/PinnaceProtocol;
+			relativePath = ../Apple/PinnaceProtocol;
 		};
-		0A0000000000000000000008 /* XCLocalSwiftPackageReference "Packages/PinnaceHostKit" */ = {
+		0A0000000000000000000008 /* XCLocalSwiftPackageReference "PinnaceHostKit" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = Packages/PinnaceHostKit;
+			relativePath = PinnaceHostKit;
 		};
-		0A0000000000000000000012 /* XCLocalSwiftPackageReference "Packages/PinnaceCore" */ = {
+		0A0000000000000000000012 /* XCLocalSwiftPackageReference "../Apple/PinnaceCore" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = Packages/PinnaceCore;
+			relativePath = ../Apple/PinnaceCore;
 		};
 /* End XCLocalSwiftPackageReference section */
 
@@ -462,12 +462,12 @@
 /* Begin XCSwiftPackageProductDependency section */
 		0C000000000000000000000A /* PinnaceHostKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 0A0000000000000000000008 /* XCLocalSwiftPackageReference "Packages/PinnaceHostKit" */;
+			package = 0A0000000000000000000008 /* XCLocalSwiftPackageReference "PinnaceHostKit" */;
 			productName = PinnaceHostKit;
 		};
 		0C000000000000000000000C /* PinnaceProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 0A0000000000000000000007 /* XCLocalSwiftPackageReference "Packages/PinnaceProtocol" */;
+			package = 0A0000000000000000000007 /* XCLocalSwiftPackageReference "../Apple/PinnaceProtocol" */;
 			productName = PinnaceProtocol;
 		};
 		0C000000000000000000000E /* PermissionFlow */ = {
@@ -477,12 +477,12 @@
 		};
 		0C0000000000000000000010 /* PinnaceCloudflare */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 0A0000000000000000000007 /* XCLocalSwiftPackageReference "Packages/PinnaceProtocol" */;
+			package = 0A0000000000000000000007 /* XCLocalSwiftPackageReference "../Apple/PinnaceProtocol" */;
 			productName = PinnaceCloudflare;
 		};
 		0C0000000000000000000013 /* PinnaceCore */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 0A0000000000000000000012 /* XCLocalSwiftPackageReference "Packages/PinnaceCore" */;
+			package = 0A0000000000000000000012 /* XCLocalSwiftPackageReference "../Apple/PinnaceCore" */;
 			productName = PinnaceCore;
 		};
 /* End XCSwiftPackageProductDependency section */
