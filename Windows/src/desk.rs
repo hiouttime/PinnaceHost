@@ -4,15 +4,16 @@
 //! brought forward and closed from the launcher.
 //!
 //! The stage is the phone's own display (`vdisplay`) when it has one, else the PC's monitor. A window shown on the
-//! phone is moved onto the stage and maximized there; one brought over from another monitor goes back where it was
-//! when the session ends, as the Mac host's `WindowPlacement` does.
+//! phone is moved onto the stage: maximized there when the phone shows that one window, at its own size in the middle
+//! on a desktop of the phone's own. One brought over from another monitor goes back where it was when the session
+//! ends, as the Mac host's `WindowPlacement` does.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use pinnace_ffi::codec::{CgRect, ControlResponse, Failure, Integer, MacUser, MenuBar, MenuSource, TextInputState, WireRect};
+use pinnace_ffi::codec::{CgRect, ControlResponse, DisplayMode, Failure, Integer, MacUser, MenuBar, MenuSource, TextInputState, WireRect};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -30,7 +31,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GA_ROOTOWNER, GUITHREADINFO, GWL_STYLE, GetAncestor, GetForegroundWindow, GetGUIThreadInfo,
-    GetWindowLongW, GetWindowPlacement, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
     PostMessageW, SC_CLOSE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA,
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow,
     WINDOWPLACEMENT, WM_SYSCOMMAND, WS_MAXIMIZEBOX,
@@ -65,8 +66,9 @@ pub enum Request {
     Acted,
     /// This session operates the PC now, or no longer.
     Controlling(bool),
-    /// The stage is another display now, as when the phone turned: the windows moved onto the old one move over.
-    Restage(Stage),
+    /// The stage is another display now, as when the phone turned, or is shown another way: the windows moved onto the
+    /// old one move over.
+    Restage(Stage, DisplayMode),
 }
 
 /// One session's desktop thread, which ends when this is dropped.
@@ -77,7 +79,13 @@ pub struct Desk {
 
 impl Desk {
     /// `send` takes what the desktop tells the phone; `user` is whose password unlocks the PC.
-    pub fn start(stage: Stage, controlling: bool, user: MacUser, send: Box<dyn Fn(ControlResponse) + Send>) -> Desk {
+    pub fn start(
+        stage: Stage,
+        mode: DisplayMode,
+        controlling: bool,
+        user: MacUser,
+        send: Box<dyn Fn(ControlResponse) + Send>,
+    ) -> Desk {
         let (requests, received) = mpsc::channel();
         let shows_window = Arc::new(AtomicBool::new(false));
         let shown = Arc::clone(&shows_window);
@@ -86,7 +94,7 @@ impl Desk {
             .spawn(move || {
                 // SAFETY: COM for this thread, undone when it ends, after every object of it is gone.
                 let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-                let mut worker = Worker::new(stage, controlling, user, send);
+                let mut worker = Worker::new(stage, mode, controlling, user, send);
                 worker.shows_window = shown;
                 worker.run(&received);
                 // Its COM objects go before COM does.
@@ -112,6 +120,7 @@ impl Desk {
 
 struct Worker {
     stage: Stage,
+    mode: DisplayMode,
     controlling: bool,
     user: MacUser,
     send: Box<dyn Fn(ControlResponse) + Send>,
@@ -140,13 +149,20 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(stage: Stage, controlling: bool, user: MacUser, send: Box<dyn Fn(ControlResponse) + Send>) -> Self {
+    fn new(
+        stage: Stage,
+        mode: DisplayMode,
+        controlling: bool,
+        user: MacUser,
+        send: Box<dyn Fn(ControlResponse) + Send>,
+    ) -> Self {
         // SAFETY: a COM call on this thread's apartment.
         let automation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
             .map_err(|error| log::error!("UI Automation won't start, so no menus or text focus: {error}"))
             .ok();
         Worker {
             stage,
+            mode,
             controlling,
             user,
             send,
@@ -251,7 +267,7 @@ impl Worker {
                 self.buttons = None;
             }
             Request::OpenApp(path) => self.open(&path),
-            Request::Restage(stage) => self.restage(stage),
+            Request::Restage(stage, mode) => self.restage(stage, mode),
             Request::ShowWindow(id) => {
                 let response = match self.show(HWND(id as usize as *mut _)) {
                     Ok(()) => ControlResponse::Launched {},
@@ -409,14 +425,23 @@ impl Worker {
     }
 
     /// Brings onto the stage a window the phone's touch brought forward, as a link opening the browser does, or an app
-    /// opening a window of its own: within the same app at once, another app's after `awaitingWindow`.
+    /// opening a window of its own: within the same app at once, another app's after `awaitingWindow`. In full screen,
+    /// the phone's the only screen in use, any app's window that comes forward elsewhere is brought; extended, windows
+    /// stay where they are.
     fn follow_front_window(&mut self) {
-        let Some(placed) = self.placed else { return };
-        if !self.acted.is_some_and(|acted| acted.elapsed() < FOLLOWS_INPUT) {
+        let windowed = match self.mode {
+            DisplayMode::Windowed => true,
+            DisplayMode::FullScreen => false,
+            DisplayMode::Extended => return,
+        };
+        if windowed && (self.placed.is_none() || !self.acted.is_some_and(|acted| acted.elapsed() < FOLLOWS_INPUT)) {
             return;
         }
         let Some(front) = front_window() else { return };
-        if front.0 as isize == placed || !launcher::is_app_window(front) {
+        if Some(front.0 as isize) == self.placed || !launcher::is_app_window(front) {
+            return;
+        }
+        if !windowed && self.is_on_stage(front) {
             return;
         }
         let (pid, path) = launcher::window_app(front);
@@ -425,7 +450,7 @@ impl Worker {
         if pid == 0 || pid == unsafe { GetCurrentProcessId() } || path.as_deref().is_some_and(launcher::is_app_frame) {
             return;
         }
-        if pid != launcher::window_app(HWND(placed as *mut _)).0 {
+        if self.placed.is_some_and(|placed| pid != launcher::window_app(HWND(placed as *mut _)).0) {
             let name = path.as_deref().map(launcher::program_name).unwrap_or_default();
             log::info!("{name} came forward at the phone's touch; showing it there");
             (self.send)(ControlResponse::AwaitingWindow { app_name: name });
@@ -463,9 +488,13 @@ impl Worker {
         (self.send)(ControlResponse::WindowClosed {});
     }
 
-    /// Tells the phone where the shown window's caption buttons are, for its close control, when that changes.
+    /// Tells the phone where the shown window's caption buttons are, for its close control, when that changes. None on
+    /// a desktop of the phone's own, which shows the window's own buttons.
     fn tell_buttons(&mut self) {
-        let buttons = self.placed.and_then(|placed| self.caption_buttons(HWND(placed as *mut _)));
+        let buttons = self
+            .placed
+            .filter(|_| self.mode == DisplayMode::Windowed)
+            .and_then(|placed| self.caption_buttons(HWND(placed as *mut _)));
         if self.buttons == Some(buttons) {
             return;
         }
@@ -484,7 +513,7 @@ impl Worker {
                 .ok()?;
             DwmGetWindowAttribute(window, DWMWA_CAPTION_BUTTON_BOUNDS, (&raw mut buttons).cast(), size_of::<RECT>() as u32)
                 .ok()?;
-            windows::Win32::UI::WindowsAndMessaging::GetWindowRect(window, &mut outer).ok()?;
+            GetWindowRect(window, &mut outer).ok()?;
         }
         if buttons.right <= buttons.left || buttons.bottom <= buttons.top {
             return None;
@@ -602,25 +631,27 @@ impl Worker {
         }
     }
 
-    /// Moves `window` onto the stage, if it is on another monitor, and maximizes it when it can be.
+    /// Moves `window` onto the stage, if it is on another monitor. Maximized when the phone shows that one window and
+    /// it can be; on a desktop of the phone's own, at its own size in the middle.
     fn put_on_stage(&self, window: HWND, activate: bool) {
+        let windowed = self.mode == DisplayMode::Windowed;
         // SAFETY: plain calls on a window that may be gone, which then do nothing.
         unsafe {
             if !self.is_on_stage(window) {
                 if IsZoomed(window).as_bool() {
                     let _ = ShowWindow(window, SW_RESTORE);
                 }
-                let _ = SetWindowPos(
-                    window,
-                    None,
-                    self.stage.left + 40,
-                    self.stage.top + 40,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+                let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                let _ = SetWindowPos(window, None, self.stage.left + 40, self.stage.top + 40, 0, 0, flags);
+                // Measured once there, at the size the stage's scale gave it.
+                let mut rect = RECT::default();
+                if !windowed && GetWindowRect(window, &mut rect).is_ok() {
+                    let x = (self.stage.width as i32 - (rect.right - rect.left)) / 2;
+                    let y = (self.stage.height as i32 - (rect.bottom - rect.top)) / 2;
+                    let _ = SetWindowPos(window, None, self.stage.left + x.max(0), self.stage.top + y.max(0), 0, 0, flags);
+                }
             }
-            let resizable = GetWindowLongW(window, GWL_STYLE) as u32 & WS_MAXIMIZEBOX.0 != 0;
+            let resizable = windowed && GetWindowLongW(window, GWL_STYLE) as u32 & WS_MAXIMIZEBOX.0 != 0;
             let show = match (resizable, activate) {
                 (true, true) => SW_MAXIMIZE,
                 (true, false) => SW_SHOWMAXIMIZED,
@@ -632,9 +663,13 @@ impl Worker {
     }
 
     /// The stage moved to another display: the windows brought onto the old one follow, the phone's in front.
-    fn restage(&mut self, stage: Stage) {
+    fn restage(&mut self, stage: Stage, mode: DisplayMode) {
+        if (stage, mode) == (self.stage, self.mode) {
+            return;
+        }
         let old = self.stage;
         self.stage = stage;
+        self.mode = mode;
         self.moved.retain(|(window, _)| unsafe { IsWindow(Some(HWND(*window as *mut _))).as_bool() });
         for (window, _) in &self.moved {
             let window = HWND(*window as *mut _);
@@ -822,6 +857,7 @@ mod tests {
         let user = MacUser { name: "me".into(), picture: None, computer_name: "PC".into() };
         Worker {
             stage,
+            mode: DisplayMode::Windowed,
             controlling: true,
             user,
             send: Box::new(|_| {}),

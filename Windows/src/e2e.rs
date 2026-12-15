@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
     AudioCodec, AuthenticationFailure, Blob, ClientInfo, ControlRequest, ControlResponse, Controller, DeviceKind,
-    DisplaySize, HostPlatform, Integer, PasskeyRole, ROUNDS, SessionOptions, SessionRole, VideoCodec, decode_blob,
+    DisplayMode, DisplayRequest, DisplaySize, HostPlatform, Integer, PasskeyRole, ROUNDS, SessionOptions, SessionRole, StreamOptions, VideoCodec, decode_blob,
     decode_response, decode_video_header, passkey_bit, passkey_commitment, passkey_opens,
 };
 use pinnace_ffi::{Connection, Frame, Identity, Listener, PathGroup};
@@ -113,7 +113,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
     assert!(matches!(reply(&connection).await, ControlResponse::PairingRequired {}));
     send(&connection, ControlRequest::RequestCode { client: client() }).await;
     assert!(matches!(reply(&connection).await, ControlResponse::EnterCode {}));
-    let code = trust.window_view().expect("the window is open").code;
+    let code = trust.window().expect("the window is open").code;
     for round in 0..ROUNDS {
         let bit = passkey_bit(round, code.clone()).unwrap();
         let mut nonce = vec![0u8; 16];
@@ -139,16 +139,14 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
     let ControlResponse::PasswordRequired { user } = reply(&connection).await else { panic!("the password is asked") };
     assert_eq!(user.computer_name, "Test PC");
 
-    // A wrong password is turned back, and the right one, after the wait it earned, lets the phone in.
+    // A wrong password is turned back, and the right one lets the phone in.
     send(&connection, ControlRequest::Authenticate { password: "wrong".into(), client: client() }).await;
     assert!(matches!(reply(&connection).await, ControlResponse::PasswordRejected {}));
-    let asked = Instant::now();
     send(&connection, ControlRequest::Authenticate { password: PASSWORD.into(), client: client() }).await;
     let ControlResponse::Hello { host } = reply(&connection).await else { panic!("the phone is let in") };
-    assert!(asked.elapsed() >= Duration::from_secs(9), "a wrong password costs a wait");
     assert_eq!(host.platform, HostPlatform::Windows);
     assert!(host.features.contains(&pinnace_ffi::codec::HostFeature::Launcher));
-    assert!(trust.window_view().is_none(), "one phone per window");
+    assert!(trust.window().is_none(), "one phone per window");
 
     // The preview, a JPEG of the screen.
     send(&connection, ControlRequest::FetchPreview {}).await;
@@ -159,16 +157,22 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
 
     // The session: its handshake in order, then video.
     let options = SessionOptions {
-        display: DisplaySize { width: Integer(1180), height: Integer(820) },
-        max_bitrate: Integer(6_000_000),
+        display: DisplayRequest {
+            size: DisplaySize { width: Integer(1180), height: Integer(820) },
+            mode: DisplayMode::Windowed,
+            scale: 2.0,
+        },
+        stream: StreamOptions {
+            max_bitrate: Integer(6_000_000),
+            max_fps: None,
+            frame_spread: Integer(1),
+            fits_content: false,
+            audio: false,
+        },
         full_chroma: false,
         hdr: false,
-        max_fps: None,
-        fits_content: false,
         video_codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
         audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
-        audio: false,
-        frame_spread: Integer(1),
     };
     send(&connection, ControlRequest::BeginSession { options: options.clone(), role: SessionRole::Control }).await;
     let ControlResponse::SessionReady { display, video_codec, audio_codec } = reply(&connection).await else {

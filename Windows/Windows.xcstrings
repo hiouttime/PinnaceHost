@@ -1,0 +1,1308 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "changeFolder" : {
+      "comment" : "Install step: button that picks another install folder.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更改…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "變更…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изменить…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Değiştir…"
+          }
+        }
+      }
+    },
+    "clientsDetail" : {
+      "comment" : "Under the title of the welcome guide’s step for adding a device.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install Pinnace on your phone to connect to this PC anytime."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在手机上安装 Pinnace 客户端，即可随时连接这台电脑。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在手機上安裝 Pinnace，即可隨時連線這台電腦。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スマートフォンに Pinnace をインストールすると、いつでもこの PC に接続できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Установите Pinnace на телефон, чтобы подключаться к этому ПК в любое время."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu PC’ye istediğiniz zaman bağlanmak için telefonunuza Pinnace’i yükleyin."
+          }
+        }
+      }
+    },
+    "closesIn" : {
+      "comment" : "Under the pairing code: how long until it closes. The placeholder is the time left, like 4:59.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Closes in %1$(time)@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$(time)@ 后关闭"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$(time)@ 後關閉"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "あと %1$(time)@ で終了"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закроется через %1$(time)@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$(time)@ içinde kapanır"
+          }
+        }
+      }
+    },
+    "cloudflareIntro" : {
+      "comment" : "Cloudflare section of the welcome guide.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use Cloudflare’s services to connect your devices to this PC over the internet more easily."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "借助 Cloudflare 提供的服务，让这台电脑更便捷地在互联网上与客户端建立远程连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "透過 Cloudflare 提供的服務，讓你的裝置更輕鬆地經由網路遠端連線這台電腦。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare のサービスを利用して、インターネット経由でデバイスからこの PC に簡単に接続できるようにします。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервисы Cloudflare помогают устройствам проще подключаться к этому ПК через интернет."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare hizmetleriyle cihazlarınız bu PC’ye internet üzerinden daha kolay bağlanır."
+          }
+        }
+      }
+    },
+    "displayDriverDetail" : {
+      "comment" : "Install step: what the virtual display driver is for.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installs a virtual display driver to create virtual displays."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将安装虚拟显示器驱动，以创建虚拟显示器。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將安裝虛擬顯示器驅動程式，以建立虛擬顯示器。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想ディスプレイを作成するため、仮想ディスプレイドライバをインストールします。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Устанавливает драйвер виртуального дисплея, чтобы создавать виртуальные дисплеи."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal ekranlar oluşturmak için sanal ekran sürücüsü yüklenir."
+          }
+        }
+      }
+    },
+    "displayInstallFailed" : {
+      "comment" : "Install step: the virtual display driver didn’t install.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not installed: Windows asks an administrator to approve it. The log says why."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能安装：需要在 Windows 弹出的提示中以管理员身份允许，原因见日志。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能安裝：需要在 Windows 跳出的提示中以系統管理員身分允許，原因請見記錄。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インストールできませんでした：Windows の確認で管理者として許可する必要があります。理由はログにあります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не установлен: Windows просит разрешения администратора. Причина — в журнале."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yüklenemedi: Windows bir yöneticinin onayını ister. Nedeni günlükte."
+          }
+        }
+      }
+    },
+    "displayNeedsAdmin" : {
+      "comment" : "Under the virtual display when the host can’t make displays without an administrator.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs the host to run as administrator"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要以管理员身份运行"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要以系統管理員身分執行"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理者として実行する必要があります"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нужен запуск от имени администратора"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yönetici olarak çalıştırılması gerekiyor"
+          }
+        }
+      }
+    },
+    "enterPassword" : {
+      "comment" : "Pairing step: the device passed the code and now asks for the PC’s sign-in password.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter this PC’s sign-in password on your device."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在客户端输入本机登录密码"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在裝置上輸入本機登入密碼"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスでこの PC のサインインパスワードを入力してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите пароль входа этого ПК на устройстве."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu PC’nin oturum açma parolasını cihazınızda girin."
+          }
+        }
+      }
+    },
+    "enterPasswordOn" : {
+      "comment" : "Pairing step: the device passed the code and now asks for the PC’s sign-in password. The placeholder is the device’s name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter this PC’s sign-in password on “%1$(name)@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「%1$(name)@」上输入本机登录密码"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「%1$(name)@」上輸入本機登入密碼"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%1$(name)@」でこの PC のサインインパスワードを入力してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите пароль входа этого ПК на «%1$(name)@»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu PC’nin oturum açma parolasını “%1$(name)@” üzerinde girin."
+          }
+        }
+      }
+    },
+    "errorUnreachable" : {
+      "comment" : "Remote access couldn’t reach Cloudflare. The placeholder is the network error.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t reach Cloudflare: %1$(detail)@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接 Cloudflare：%1$(detail)@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法連線 Cloudflare：%1$(detail)@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare に接続できません：%1$(detail)@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось связаться с Cloudflare: %1$(detail)@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare'e ulaşılamadı: %1$(detail)@"
+          }
+        }
+      }
+    },
+    "installDetail" : {
+      "comment" : "Under the install step’s title.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "So that Pinnace works properly, the following will be installed on this PC."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为了让 Pinnace 正常工作，将在这台电脑上安装以下内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "為了讓 Pinnace 正常運作，將在這台電腦上安裝以下內容。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace が正しく動作するように、この PC に次のものをインストールします。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для правильной работы Pinnace на этот компьютер будет установлено следующее."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace’in düzgün çalışması için bu PC’ye aşağıdakiler yüklenecek."
+          }
+        }
+      }
+    },
+    "installFolder" : {
+      "comment" : "Install step: label of the folder the host is installed in.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install location"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装位置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安裝位置"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インストール先"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Папка установки"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kurulum konumu"
+          }
+        }
+      }
+    },
+    "installTitle" : {
+      "comment" : "Title of the welcome guide’s install step.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ready to Install"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "准备安装"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "準備安裝"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インストールの準備"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подготовка к установке"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yüklemeye Hazır"
+          }
+        }
+      }
+    },
+    "localNetworkFooter" : {
+      "comment" : "Under the local network addresses in the welcome guide.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices on the same network connect to this PC by its local network name or these IP addresses."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "客户端在同一网络中时，会通过本地网络名称或这些 IP 地址连接这台电脑。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一網路中的裝置會透過本地網路名稱或這些 IP 位址連線這台電腦。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じネットワーク上のデバイスは、ローカルネットワーク名またはこれらの IP アドレスでこの PC に接続します。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Устройства в той же сети подключаются к этому ПК по его локальному сетевому имени или по этим IP-адресам."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aynı ağdaki cihazlar bu PC’ye yerel ağ adı veya bu IP adresleriyle bağlanır."
+          }
+        }
+      }
+    },
+    "log" : {
+      "comment" : "Menu item in the panel that opens the host’s log.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Log"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日志"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "記錄"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ログ"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Журнал"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Günlük"
+          }
+        }
+      }
+    },
+    "manualGuide" : {
+      "comment" : "How to add a device by hand, under the devices in the welcome guide. “Add Device” and “Enter Details Manually” are buttons in the phone app; “Add New Device” is the button above. The placeholder is the address to type.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other devices: in Pinnace on the device, tap “Add Device”, then click “Add New Device” above and enter the digits and this PC’s Windows password when asked. If the device doesn’t find this PC, choose “Enter Details Manually”, enter %1$(address)@ as the address, and leave the port empty."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他客户端：在客户端上轻点「添加设备」，再点击上方的「添加新设备」，按提示输入数字和这台电脑的 Windows 登录密码。若客户端没有找到这台电脑，请选择「手动输入详细信息」，地址填写 %1$(address)@，端口留空。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他裝置：在裝置的 Pinnace 中點一下「加入裝置」，再按一下上方的「加入新裝置」，依照提示輸入數字和這台電腦的 Windows 登入密碼。若裝置沒有找到這台電腦，請選擇「手動輸入詳細資訊」，位址填寫 %1$(address)@，通訊埠留空。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その他のデバイス：デバイスの Pinnace で「デバイスを追加」をタップし、上の「新しいデバイスを追加」をクリックして、表示に従って数字とこの PC の Windows パスワードを入力します。デバイスがこの PC を見つけられない場合は、「詳細を手動で入力」を選び、アドレスに %1$(address)@ を入力し、ポートは空欄のままにします。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Другие устройства: в Pinnace на устройстве коснитесь «Добавить устройство», затем нажмите «Добавить новое устройство» выше и введите цифры и пароль Windows этого ПК, когда появится запрос. Если устройство не находит этот ПК, выберите «Ввести данные вручную», укажите адрес %1$(address)@, а порт оставьте пустым."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diğer cihazlar: Cihazdaki Pinnace’te “Cihaz Ekle”ye dokunun, ardından yukarıdaki “Yeni Cihaz Ekle”yi tıklayın ve istendiğinde rakamları ve bu PC’nin Windows parolasını girin. Cihaz bu PC’yi bulamazsa “Bilgileri Elle Gir”i seçin, adres olarak %1$(address)@ girin ve portu boş bırakın."
+          }
+        }
+      }
+    },
+    "needsApproval" : {
+      "comment" : "Under a setting Windows asked an administrator to approve, and they didn’t.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Windows didn’t approve the change"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Windows 未批准此更改"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Windows 未核准此變更"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Windows がこの変更を承認しませんでした"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Windows не разрешила изменение"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Windows değişikliği onaylamadı"
+          }
+        }
+      }
+    },
+    "networkDetail" : {
+      "comment" : "Under the title of the welcome guide’s connections step.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tell Pinnace how your devices can find this PC."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "告诉 Pinnace 如何帮助客户端找到这台电脑。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定你的裝置要如何找到這台電腦。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスがこの PC を見つける方法を設定します。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Укажите, как устройства смогут найти этот ПК."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cihazlarınızın bu PC’yi nasıl bulacağını Pinnace’e söyleyin."
+          }
+        }
+      }
+    },
+    "openAtLogin" : {
+      "comment" : "Switch in the panel: the host opens as Windows starts.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open at Startup"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开机时打开"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開機時打開"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PC の起動時に開く"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открывать при запуске ПК"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Başlangıçta Aç"
+          }
+        }
+      }
+    },
+    "openPanel" : {
+      "comment" : "Notification-area menu item that opens the panel.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Pinnace Host"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 Pinnace Host"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打開 Pinnace Host"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace Host を開く"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открыть Pinnace Host"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace Host’u Aç"
+          }
+        }
+      }
+    },
+    "privacyCoverTitle" : {
+      "comment" : "Large text on the black cover over the PC’s own screens while a phone uses the PC.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This PC is being used from another device"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台电脑正在由其他设备远程使用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這台電腦正在由其他裝置遠端使用"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この PC はほかのデバイスからリモートで使用されています"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этим ПК сейчас удалённо пользуются с другого устройства"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu PC şu anda başka bir cihazdan uzaktan kullanılıyor"
+          }
+        }
+      }
+    },
+    "privacyCoverWaitingDetail" : {
+      "comment" : "Under the cover’s title while it waits for a phone that dropped to come back.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Press any key to keep using this PC."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按下任意键以继续使用这台电脑"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按下任意鍵以繼續使用這台電腦"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この PC を引き続き使用するには、いずれかのキーを押してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нажмите любую клавишу, чтобы продолжить работу с этим ПК."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu PC’yi kullanmaya devam etmek için herhangi bir tuşa basın."
+          }
+        }
+      }
+    },
+    "running" : {
+      "comment" : "Top-left of the panel while the host runs without trouble.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Running"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行正常"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "運作正常"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正常に動作中"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Работает"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çalışıyor"
+          }
+        }
+      }
+    },
+    "serviceDetail" : {
+      "comment" : "Install step: what the system service is for.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To handle the lock screen and UAC prompts, and to start properly when the PC turns on, Pinnace needs to be installed as a system service."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为了处理锁屏、UAC 确认框，并确保开机启动正常工作，Pinnace 需要安装为系统服务。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "為了處理鎖定畫面、UAC 確認框，並確保開機啟動正常運作，Pinnace 需要安裝為系統服務。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ロック画面と UAC の確認画面を扱い、起動時に正しく開始するため、Pinnace をシステムサービスとしてインストールする必要があります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтобы работать с экраном блокировки и запросами UAC и правильно запускаться при включении, Pinnace нужно установить как системную службу."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kilit ekranını ve UAC istemlerini yönetmek ve açılışta düzgün başlamak için Pinnace’in sistem hizmeti olarak yüklenmesi gerekir."
+          }
+        }
+      }
+    },
+    "serviceHowToTurnOff" : {
+      "comment" : "Under the system service once it is installed: how to remove it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To remove Pinnace Host, uninstall it in Settings › Apps."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如需移除，请在“设置 › 应用”中卸载 Pinnace Host。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如需移除，請在「設定 › 應用程式」中解除安裝 Pinnace Host。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "削除するには、「設定 › アプリ」で Pinnace Host をアンインストールしてください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтобы удалить Pinnace Host, удалите его в «Параметры › Приложения»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace Host’u kaldırmak için Ayarlar › Uygulamalar’dan kaldırın."
+          }
+        }
+      }
+    },
+    "serviceInstalled" : {
+      "comment" : "Under the system service once it is installed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The system service is installed and starts its own copy of the host"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统服务已安装，它会自行启动 Pinnace Host"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系統服務已安裝，它會自行啟動 Pinnace Host"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システムサービスはインストール済みで、自身で Pinnace Host を起動します"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системная служба установлена и сама запускает Pinnace Host"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sistem hizmeti yüklü ve Pinnace Host'u kendisi başlatır"
+          }
+        }
+      }
+    },
+    "serviceOff" : {
+      "comment" : "Under the system service while it isn’t installed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not installed: the lock screen and administrator prompts can’t be seen or used from the phone"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未安装：手机看不到也操作不了锁屏和管理员确认框"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未安裝：手機看不到也操作不了鎖定畫面和系統管理員確認框"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未インストール：ロック画面と管理者の確認画面はスマートフォンから見ることも操作することもできません"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не установлена: экран блокировки и запросы администратора не видны и недоступны с телефона"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yüklü değil: kilit ekranı ve yönetici onayları telefondan görülemez ve kullanılamaz"
+          }
+        }
+      }
+    },
+    "systemService" : {
+      "comment" : "Row in the panel and the setup guide for the Windows service that runs the host.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System Service"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统服务"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系統服務"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システムサービス"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системная служба"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sistem Hizmeti"
+          }
+        }
+      }
+    },
+    "virtualDisplay" : {
+      "comment" : "Row in the panel and the setup guide for the virtual display driver.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Virtual Display"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟显示器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虛擬顯示器"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想ディスプレイ"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальный дисплей"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal Ekran"
+          }
+        }
+      }
+    },
+    "welcome" : {
+      "comment" : "The welcome guide’s first step, in its sidebar.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Welcome"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "欢迎"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "歡迎"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ようこそ"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Добро пожаловать"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hoş Geldiniz"
+          }
+        }
+      }
+    },
+    "welcomeGuide" : {
+      "comment" : "Menu item in the panel that opens the welcome guide again.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Welcome Guide…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "欢迎向导…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "歡迎導覽…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ようこそガイド…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Мастер настройки…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Karşılama Rehberi…"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

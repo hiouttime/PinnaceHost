@@ -4,7 +4,11 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod cloudflare;
 pub mod codec;
+pub mod nat;
+pub mod rate;
+pub mod trust;
 
 use std::future::poll_fn;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -80,6 +84,13 @@ impl From<transport::Error> for PinnaceError {
             _ if error.is_protocol_error() => PinnaceError::Protocol { detail: error.to_string() },
             _ => PinnaceError::Network { detail: error.to_string() },
         }
+    }
+}
+
+/// A host's callback failing on its side, as when Swift threw something other than a `PinnaceError`.
+impl From<uniffi::UnexpectedUniFFICallbackError> for PinnaceError {
+    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        PinnaceError::Network { detail: error.reason }
     }
 }
 

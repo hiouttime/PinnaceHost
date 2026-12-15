@@ -1151,6 +1151,7 @@ dependencies = [
 name = "pinnace-ffi"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "hex",
  "log",
  "pinnace-core",

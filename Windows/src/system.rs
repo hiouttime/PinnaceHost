@@ -352,7 +352,7 @@ fn open_as_console_user(target: &str) -> windows::core::Result<()> {
 }
 
 /// Whether `password` is the signed-in user's login password, checked the way the sign-in screen checks it. Every
-/// wrong one counts toward the account's lockout policy, which is why `trust::Limiter` lets so few through.
+/// wrong one counts toward the account's lockout policy, which is why the core's `PairingGate` lets so few through.
 ///
 /// An empty one is never checked, and so never passes: Windows signs no program in to an account without a password,
 /// and on an account with one it would only count toward the lockout. A device pairs with such a PC once its account
@@ -411,6 +411,16 @@ pub fn screen_locked() -> bool {
         WTSFreeMemory(buffer.0.cast());
         locked
     }
+}
+
+/// When this session last had keyboard or mouse input, as Windows' millisecond tick count. Input a phone sends counts
+/// too.
+pub fn last_input() -> u32 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: `info` is a LASTINPUTINFO, its size given.
+    let _ = unsafe { GetLastInputInfo(&mut info) };
+    info.dwTime
 }
 
 #[cfg(test)]

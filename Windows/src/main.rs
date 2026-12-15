@@ -13,6 +13,7 @@ mod advertise;
 mod audio;
 mod capture;
 mod clipboard;
+mod cover;
 mod desk;
 mod driver;
 #[cfg(test)]
@@ -28,7 +29,6 @@ mod install;
 mod launcher;
 mod menus;
 mod preview;
-mod rate;
 mod server;
 mod service;
 mod session;
@@ -43,7 +43,7 @@ mod updater;
 mod vdisplay;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use pinnace_ffi::Listener;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -168,7 +168,7 @@ struct Started {
     key: String,
     tailnet: Arc<tailnet::Access>,
     /// Cloudflare, when this build has an OAuth client for it and the host listens.
-    remote: Option<Arc<remote::Access>>,
+    remote: Option<Arc<pinnace_ffi::cloudflare::CloudflareRemote>>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -323,9 +323,9 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
         Some(password) => {
             let _ = TEST_PASSWORD.set(password);
             log::warn!("Test run: devices pair with the test password, not this PC's");
-            Trust::load_checking(is_test_password)
+            Trust::load(is_test_password)
         }
-        None => Trust::load(),
+        None => Trust::load(system::is_login_password),
     };
     let computer_name = system::computer_name();
     let host = Host::new(key.clone(), Arc::clone(&trust), computer_name.clone(), system::user_name());
@@ -359,7 +359,7 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
     if options.pair {
         trust.open_pairing_window();
     }
-    let remote = remote::Access::start(bound.as_ref(), key.clone(), computer_name.clone(), Arc::clone(&host.hub));
+    let remote = remote::start(bound.as_ref(), key.clone(), computer_name.clone(), Arc::clone(&host.hub));
     let tailnet = tailnet::Access::start(bound, computer_name.clone());
     Ok(Started { host, trust, listening, computer_name, key, tailnet, remote })
 }
@@ -458,22 +458,25 @@ async fn show_pairing(trust: Arc<Trust>) {
     loop {
         ticks.tick().await;
         trust.tick();
-        let view = trust.window_view();
-        let now = Instant::now();
-        let current = view.as_ref().map(|view| (view.code.clone(), view.typing_client.clone(), view.code_passed));
+        let view = trust.window();
+        let now = SystemTime::now();
+        let current = view
+            .as_ref()
+            .map(|view| (view.code.clone(), view.typing_client.as_ref().map(|client| client.name.clone()), view.code_passed));
         if current == shown {
             continue;
         }
         match &view {
             Some(view) if view.code_passed => println!("Code accepted. Waiting for the device to give this PC's password…"),
             Some(view) => {
-                let left = view.window_end.saturating_duration_since(now).as_secs();
-                let typing = view.typing_client.as_ref().map_or(String::new(), |name| format!(" — {name} is typing it"));
+                let left = view.end.duration_since(now).unwrap_or_default().as_secs();
+                let typing =
+                    view.typing_client.as_ref().map_or(String::new(), |client| format!(" — {} is typing it", client.name));
                 println!(
                     "Pairing code: {} {}  (changes in {} s, window closes in {}:{:02}){typing}",
                     &view.code[..3],
                     &view.code[3..],
-                    view.code_until.saturating_duration_since(now).as_secs(),
+                    view.code_until.duration_since(now).unwrap_or_default().as_secs(),
                     left / 60,
                     left % 60
                 );

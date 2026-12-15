@@ -202,9 +202,9 @@ struct SetupView: View {
     guard model.cloudKitChannel != nil, !relays else { return withAnimation { step = next } }
     checkingNetwork = true
     Task {
-      let nat = try? await NatReport.probe()
+      let nat = try? await probeNat()
       checkingNetwork = false
-      guard let nat, nat.kind.warns, !nat.hasIPv6 else { return withAnimation { step = next } }
+      guard let nat, nat.kind.warns, !nat.hasIpv6 else { return withAnimation { step = next } }
       warnsNetwork = true
     }
   }

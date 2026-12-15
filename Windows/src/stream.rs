@@ -11,12 +11,12 @@ use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
     DisplaySize, Integer, ReceiverReport, StreamQuality, VideoCodec, VideoHeader,
 };
+use pinnace_ffi::rate::{RateControl, frame_rate};
 use pinnace_ffi::{Connection, Frame};
 use tokio::sync::mpsc;
 
 use crate::capture::{Duplicator, Next, Picture, Stage};
 use crate::encode::{VideoEncoder, Wanted};
-use crate::rate::{self, RateControl};
 
 /// The clock a video packet's `sentAt` is on (section 7): microseconds since the host started.
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -126,10 +126,8 @@ fn run(config: Config, shared: &Shared) {
     let (width, height) = encoder.size();
     let max_fps = encoder.fps();
     // The GPU's encoder changes its bitrate on the go, so it follows the link; OpenH264 would start over each time.
-    let mut rate = encoder
-        .is_hardware()
-        .then(|| RateControl::new(i64::from(encoder.bitrate()), max_bitrate, Instant::now()));
-    let mut fps = rate.as_ref().map_or(max_fps, |rate| rate::fps_for(rate.bitrate(), max_fps));
+    let rate = encoder.is_hardware().then(|| RateControl::new(max_bitrate));
+    let mut fps = rate.as_ref().map_or(max_fps, |rate| frame_rate(30, rate.bitrate(), max_fps));
     let mut interval = Duration::from_secs_f64(1.0 / f64::from(fps));
     let quality = |bitrate: u32, fps: u32| StreamQuality {
         bitrate: Integer(i64::from(bitrate)),
@@ -172,8 +170,8 @@ fn run(config: Config, shared: &Shared) {
             match Duplicator::new(stage) {
                 Ok(new) => {
                     duplicator = Some(new);
-                    if let Some(rate) = rate.as_mut() {
-                        rate.restarted(Instant::now());
+                    if let Some(rate) = &rate {
+                        rate.restarted();
                     }
                     unavailable_since = None;
                     // A duplication gives nothing until the screen changes, so the opening picture is a screenshot,
@@ -222,22 +220,24 @@ fn run(config: Config, shared: &Shared) {
 
         let latest_max = shared.max_bitrate.load(Ordering::Relaxed);
         let reports = std::mem::take(&mut *shared.reports.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        if let Some(rate) = rate.as_mut() {
-            let now = Instant::now();
-            let mut changed = None;
-            if latest_max != max_bitrate {
-                max_bitrate = latest_max;
-                changed = rate.set_max(max_bitrate).or(changed);
-            }
-            for report in &reports {
-                changed = rate.report(report, now).or(changed);
-            }
-            if let Some(bitrate) = changed {
+        if let Some(rate) = &rate {
+            let before = rate.bitrate();
+            let ceiling = (latest_max != max_bitrate).then(|| rate.set_max(latest_max));
+            max_bitrate = latest_max;
+            let bitrate = ceiling.into_iter().chain(reports.into_iter().map(|report| rate.report(report))).fold(
+                before,
+                |last, step| {
+                    if step.bitrate != last {
+                        log::info!("Bitrate {} kbps: {}", step.bitrate / 1000, step.because);
+                    }
+                    step.bitrate
+                },
+            );
+            if bitrate != before {
                 match encoder.set_bitrate(bitrate as u32) {
                     Ok(()) => {
-                        fps = rate::fps_for(bitrate, max_fps);
+                        fps = frame_rate(fps, bitrate, max_fps);
                         interval = Duration::from_secs_f64(1.0 / f64::from(fps));
-                        log::debug!("Bitrate {} kbps at {fps} fps", bitrate / 1000);
                         (config.on_quality)(quality(encoder.bitrate(), fps));
                     }
                     Err(error) => log::error!("The encoder won't take {bitrate} bps: {error}"),
@@ -310,6 +310,9 @@ fn run(config: Config, shared: &Shared) {
         if config.video.blocking_send(Frame { channel: Channel::Video, payload, took_us: 0 }).is_err() {
             // The session is gone.
             return;
+        }
+        if let Some(rate) = &rate {
+            rate.sent(length as i64);
         }
         sent.1 += length;
         sent.2 += 1;

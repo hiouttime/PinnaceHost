@@ -7,12 +7,12 @@ import Security
 /// while the person at the Mac has opened the pairing window, and either way it needs someone who can see the Mac's
 /// screen, so being on the same network, or knowing the Mac's address, is never enough.
 ///
-/// The Mac shows a six-digit code that changes every 30 seconds (`CodeSchedule`), which the person types on the phone
-/// after it sends `ControlRequest.requestCode(deviceName:)`. The code itself never crosses the network: the two ends
-/// prove to each other that they hold the same one, a bit at a time, as Bluetooth's passkey entry does
-/// (`Passkey`), so a device in between has to guess every bit, one chance in a million, and is found out at the
-/// first wrong guess. Each code is checked once: after any attempt the Mac shows a new one. Once the code passed, the
-/// Mac asks for the password with `ControlResponse.passwordRequired`, and the phone gives it with
+/// The Mac shows a six-digit code that changes every 30 seconds (the core's `PairingGate`), which the person types on
+/// the phone after it sends `ControlRequest.requestCode(deviceName:)`. The code itself never crosses the network: the
+/// two ends prove to each other that they hold the same one, a bit at a time, as Bluetooth's passkey entry does
+/// (`Passkey`), so a device in between has to guess every bit, one chance in a million, and is found out at the first
+/// wrong guess. Each code is checked once: after any attempt the Mac shows a new one. Once the code passed, the Mac
+/// asks for the password with `ControlResponse.passwordRequired`, and the phone gives it with
 /// `ControlRequest.authenticate`.
 public enum Pairing {
   /// A fresh random value, 32 bytes unless said otherwise.
@@ -23,7 +23,7 @@ public enum Pairing {
     return Data(bytes)
   }
 
-  /// The code a window shows `index`-th, as six digits such as `042917`; see `CodeSchedule`.
+  /// The code a window shows `index`-th, as six digits such as `042917`.
   public static func code(secret: Data, index: UInt64) -> String {
     pairingCode(secret: secret, index: index)
   }
@@ -41,96 +41,4 @@ public enum Pairing {
     return "\(code.prefix(3)) \(code.suffix(3))"
   }
 
-  /// Which code the Mac shows when, and which attempts may check one, for one pairing window. A code shows for
-  /// `interval`, like an authenticator app's, and an attempt is checked against the code showing when it starts.
-  /// Attempts start at most once every `minimumGap`, one at a time, and after `maxFailures` failed ones no code may be
-  /// tried in this window. Every attempt uses its code up, passed, wrong or abandoned: the Mac moves to a new one at
-  /// once, so no code is ever checked twice.
-  public struct CodeSchedule: Sendable {
-    public static let interval: TimeInterval = 30
-    public static let minimumGap: TimeInterval = 1
-    public static let maxFailures = 5
-    /// How long an attempt may take; one still running by then counts as failed when the next one asks.
-    public static let attemptTimeout: TimeInterval = 15
-
-    public enum Start: Equatable, Sendable {
-      /// Check the phone against `code`.
-      case check(code: String)
-      /// Another attempt is running, or the last one began less than `minimumGap` ago. Nothing was used up.
-      case tooSoon
-      /// `maxFailures` attempts failed: no more codes in this window.
-      case exhausted
-    }
-
-    private let secret: Data
-    /// Which code shows now.
-    public private(set) var index: UInt64 = 0
-    /// When it began to show.
-    public private(set) var shownAt: Date
-    private var lastStart: Date?
-    private var running: (owner: String, startedAt: Date)?
-    public private(set) var failures = 0
-
-    public init(secret: Data, now: Date = .now) {
-      self.secret = secret
-      shownAt = now
-    }
-
-    /// The code showing at `now`, and until when.
-    public func current(at now: Date = .now) -> (code: String, until: Date) {
-      let state = advanced(to: now)
-      return (Pairing.code(secret: secret, index: state.index), state.shownAt.addingTimeInterval(Self.interval))
-    }
-
-    /// Starts `owner`'s attempt, one connection's, and says which code to check it against.
-    public mutating func begin(owner: String, at now: Date = .now) -> Start {
-      advance(to: now)
-      if let running, now.timeIntervalSince(running.startedAt) >= Self.attemptTimeout {
-        fail(owner: running.owner, at: now)
-      }
-      guard failures < Self.maxFailures else { return .exhausted }
-      if running != nil { return .tooSoon }
-      if let lastStart, now.timeIntervalSince(lastStart) < Self.minimumGap { return .tooSoon }
-      lastStart = now
-      running = (owner, now)
-      return .check(code: Pairing.code(secret: secret, index: index))
-    }
-
-    /// Ends `owner`'s attempt as failed, wrong or abandoned, and moves to a new code. Returns whether no more attempts
-    /// are allowed.
-    @discardableResult
-    public mutating func fail(owner: String, at now: Date = .now) -> Bool {
-      guard running?.owner == owner else { return failures >= Self.maxFailures }
-      running = nil
-      failures += 1
-      useUp(at: now)
-      return failures >= Self.maxFailures
-    }
-
-    /// Ends `owner`'s attempt as passed. Its code is used up too.
-    public mutating func succeed(owner: String, at now: Date = .now) {
-      guard running?.owner == owner else { return }
-      running = nil
-      useUp(at: now)
-    }
-
-    public func isRunning(owner: String) -> Bool { running?.owner == owner }
-
-    private mutating func useUp(at now: Date) {
-      advance(to: now)
-      index += 1
-      shownAt = now
-    }
-
-    private mutating func advance(to now: Date) {
-      (index, shownAt) = advanced(to: now)
-    }
-
-    private func advanced(to now: Date) -> (index: UInt64, shownAt: Date) {
-      let elapsed = now.timeIntervalSince(shownAt)
-      guard elapsed >= Self.interval else { return (index, shownAt) }
-      let steps = UInt64((elapsed / Self.interval).rounded(.down))
-      return (index + steps, shownAt.addingTimeInterval(Double(steps) * Self.interval))
-    }
-  }
 }

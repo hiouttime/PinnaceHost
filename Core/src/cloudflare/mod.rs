@@ -11,14 +11,16 @@ mod oauth;
 mod remote;
 mod responder;
 mod session;
+mod usage;
 
 pub use account::{RemoteAccount, TurnKeySecret};
 pub use api::{Account, Api, Database, IceServerEntry, STUN_SERVERS, TurnKey, generate_ice_servers, merged, stun_entry};
 pub use mailbox::{AccountHost, Ice, Mailbox, SIGNAL_LIFETIME, SignalBody, SignalEnvelope, SignalMapping};
-pub use oauth::{DEFAULT_SCOPES, OAuth, Tokens};
+pub use oauth::{DEFAULT_SCOPES, OAuth, PendingSignIn, Tokens};
 pub use remote::{Listing, Remote, RemoteEvent};
-pub use responder::Responder;
+pub use responder::{Answering, Outcome, Responder};
 pub use session::Session;
+pub use usage::Usage;
 
 /// What went wrong with Cloudflare, in English for the log; a host puts it in its own words for the person.
 #[derive(Debug, Clone, thiserror::Error)]

@@ -4,9 +4,9 @@ import Testing
 
 struct SignalingTests {
   @Test func stunServersIncludeThreeDistinctProviders() {
-    #expect(StunServers.defaults.count == 3)
-    #expect(StunServers.entry.username == nil)
-    #expect(StunServers.entry.credential == nil)
+    #expect(stunEntry().urls.count == 3)
+    #expect(stunEntry().username == nil)
+    #expect(stunEntry().credential == nil)
   }
 
   @Test func cloudKitMailboxPushWakesWaiter() async {
@@ -29,16 +29,24 @@ struct SignalingTests {
     #expect(ContinuousClock.now - started < .seconds(5))
   }
 
-  @Test func offerWithRelayCandidates() {
-    let relayed = SignalBody.Ice(
-      attempt: "a", ufrag: "u", pwd: "p",
-      candidates: ["candidate:1 1 udp 16777215 203.0.113.9 50000 typ relay raddr 0.0.0.0 rport 0"], nat: .unknown
-    )
-    let direct = SignalBody.Ice(
-      attempt: "a", ufrag: "u", pwd: "p",
-      candidates: ["candidate:1 1 udp 2130706431 192.168.1.20 61234 typ host"], nat: .independent
-    )
-    #expect(relayed.hasRelayCandidates)
-    #expect(!direct.hasRelayCandidates)
+  @Test func offerRoundTrips() throws {
+    let offer = SignalBody.offer(.init(
+      attempt: "00112233445566778899aabbccddeeff", ufrag: "abcd", pwd: "p",
+      candidates: ["candidate:1 1 udp 2130706431 192.168.1.20 61234 typ host"], nat: .dependent
+    ))
+    let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(offer)) as? [String: Any]
+    #expect(json?["type"] as? String == "offer")
+    #expect(Set(json?.keys.map { $0 } ?? []) == ["type", "attempt", "ufrag", "pwd", "candidates", "nat"])
+    #expect(json?["nat"] as? String == "dependent")
+    #expect(try JSONDecoder().decode(SignalBody.self, from: JSONEncoder().encode(offer)) == offer)
+    guard case .offer(let ice) = offer else { return }
+    #expect(SignalBody.Ice(Ice(ice)) == ice)
+  }
+
+  @Test func attemptIsSixteenBytesOfHex() {
+    let attempt = SignalBody.newAttempt()
+    #expect(attempt.count == 32)
+    #expect(attempt.allSatisfy { "0123456789abcdef".contains($0) })
+    #expect(attempt != SignalBody.newAttempt())
   }
 }

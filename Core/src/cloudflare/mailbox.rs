@@ -157,6 +157,23 @@ CREATE TABLE IF NOT EXISTS host (
         Ok(rows.iter().filter_map(SignalRow::envelope).collect())
     }
 
+    /// Takes the answer to `attempt` out of the mailbox for `recipient`, if one is there. Only that answer goes:
+    /// attempts that wait together share the recipient, and taking every signal would drop the answers to the others.
+    /// Signals older than `SIGNAL_LIFETIME` go too, as in `take_signals`.
+    pub async fn take_answer(&self, attempt: &str, recipient: &str, api: &Api) -> Result<Option<Ice>, Error> {
+        let sql = format!(
+            "DELETE FROM signal WHERE (recipient = ?1 AND json_extract(body, '$.attempt') = ?2) OR created < unixepoch() - {SIGNAL_LIFETIME} RETURNING id, sender, recipient, body"
+        );
+        let rows: Vec<SignalRow> =
+            api.query(&sql, &[recipient.to_owned(), attempt.to_owned()], &self.database, &self.account).await?;
+        Ok(rows.iter().filter(|row| row.recipient == recipient).filter_map(SignalRow::envelope).find_map(|envelope| {
+            match envelope.body {
+                SignalBody::Answer(answer) if answer.attempt == attempt => Some(answer),
+                _ => None,
+            }
+        }))
+    }
+
     /// Leaves `body` in the mailbox for `recipient`.
     pub async fn send(&self, body: &SignalBody, sender: &str, recipient: &str, api: &Api) -> Result<(), Error> {
         let body = serde_json::to_string(body).map_err(|error| Error::Malformed(error.to_string()))?;

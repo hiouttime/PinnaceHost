@@ -11,7 +11,7 @@ import PinnaceCore
 /// and is found out the first time it guesses wrong.
 ///
 /// One code must never be checked twice, or a device in between could learn a few more of its bits each time: the Mac
-/// uses each code up after one attempt (see `Pairing.CodeSchedule`), and a phone that caught the other end out
+/// uses each code up after one attempt (see the core's `PairingGate`), and a phone that caught the other end out
 /// won't use that code again.
 public enum Passkey {
   public static let rounds = 20

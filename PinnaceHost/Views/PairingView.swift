@@ -1,4 +1,5 @@
 import Foundation
+import PinnaceCore
 import PinnaceProtocol
 import SwiftUI
 
@@ -43,7 +44,7 @@ struct PairingView: View {
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, minHeight: 52)
       } else {
-        CodeView(codes: window.codes)
+        CodeView(window: window)
         Text(device.map { LocalizedStringResource.Devices.typing(name: $0) } ?? .Devices.enterCode)
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -54,15 +55,14 @@ struct PairingView: View {
 
 /// Six digits in two groups of three over a 30-second countdown bar.
 private struct CodeView: View {
-  let codes: Pairing.CodeSchedule
+  let window: DeviceTrust.PairingWindow
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 0.1)) { context in
-      let current = codes.current(at: context.date)
-      let left = max(0, current.until.timeIntervalSince(context.date))
+      let left = max(0, window.codeUntil.timeIntervalSince(context.date))
       VStack(spacing: 7) {
         HStack(spacing: 5) {
-          ForEach(Array(current.code.enumerated()), id: \.offset) { index, digit in
+          ForEach(Array(window.code.enumerated()), id: \.offset) { index, digit in
             Text(String(digit))
               .font(.system(size: 21, weight: .semibold, design: .monospaced))
               .monospacedDigit()
@@ -72,9 +72,9 @@ private struct CodeView: View {
               .padding(.leading, index == 3 ? 8 : 0)
           }
         }
-        .animation(.snappy, value: current.code)
+        .animation(.snappy, value: window.code)
         .frame(maxWidth: .infinity)
-        ProgressView(value: left / Pairing.CodeSchedule.interval)
+        ProgressView(value: left / pairingCodeInterval())
           .controlSize(.mini)
           .tint(left < 5 ? .orange : .accentColor)
           .animation(.linear(duration: 0.1), value: left)

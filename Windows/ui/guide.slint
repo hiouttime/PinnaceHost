@@ -187,14 +187,14 @@ component Welcome inherits Page {
         }
     }
     Text {
-        text: Words.t("WelcomeTitle");
+        text: Words.t("welcomeTitle");
         color: Theme.text;
         font-size: 28px;
         font-weight: 600;
         wrap: word-wrap;
     }
     Text {
-        text: Words.t("WelcomeSubtitle");
+        text: Words.t("welcomeSubtitle");
         color: Theme.secondary;
         font-size: 15px;
         wrap: word-wrap;
@@ -204,9 +204,9 @@ component Welcome inherits Page {
     }
     Card {
         for feature[index] in [
-            { glyph: "\u{E8EA}", title: Words.t("FeatureMobileTitle"), detail: Words.t("FeatureMobileDetail") },
-            { glyph: "\u{E71B}", title: Words.t("FeatureConnectionTitle"), detail: Words.t("FeatureConnectionDetail") },
-            { glyph: "\u{E72E}", title: Words.t("FeaturePrivacyTitle"), detail: Words.t("FeaturePrivacyDetail") },
+            { glyph: "\u{E8EA}", title: Words.t("featureMobileTitle"), detail: Words.t("featureMobileDetail") },
+            { glyph: "\u{E71B}", title: Words.t("featureConnectionTitle"), detail: Words.t("featureConnectionDetail") },
+            { glyph: "\u{E72E}", title: Words.t("featurePrivacyTitle"), detail: Words.t("featurePrivacyDetail") },
         ]: VerticalLayout {
             property <float> shown;
             animate shown { duration: 500ms; delay: 150ms + index * 90ms; easing: Theme.decelerate; }
@@ -230,13 +230,13 @@ component Welcome inherits Page {
 // Install in one prompt, which installs whichever failed when pressed again. Installed, the host restarts as the
 // system service's, which opens this guide again on this page.
 component Install inherits Page {
-    title: Words.t("InstallTitle");
-    detail: Words.t("InstallDetail");
+    title: Words.t("installTitle");
+    detail: Words.t("installDetail");
     Card {
         Row {
             glyph: "\u{E7EF}";
-            title: Words.t("SystemService");
-            detail: Words.t("ServiceDetail");
+            title: Words.t("systemService");
+            detail: Words.t("serviceDetail");
             note: Host.service.note;
             InstallState {
                 state: Host.service;
@@ -246,8 +246,8 @@ component Install inherits Page {
     Card {
         Row {
             glyph: "\u{E7F4}";
-            title: Words.t("VirtualDisplay");
-            detail: Words.t("DisplayDriverDetail");
+            title: Words.t("virtualDisplay");
+            detail: Words.t("displayDriverDetail");
             note: Host.display.note;
             InstallState {
                 state: Host.display;
@@ -258,10 +258,10 @@ component Install inherits Page {
     Card {
         Row {
             glyph: "\u{E8B7}";
-            title: Words.t("InstallFolder");
+            title: Words.t("installFolder");
             detail: Host.install-folder;
             if !Host.service.done && !Host.service.busy: Button {
-                text: Words.t("ChangeFolder");
+                text: Words.t("changeFolder");
                 clicked => {
                     Host.choose-install-folder();
                 }
@@ -271,14 +271,14 @@ component Install inherits Page {
 }
 
 component Network inherits Page {
-    title: Words.t("NetworkTitle");
-    detail: Words.t("NetworkDetail");
+    title: Words.t("networkTitle");
+    detail: Words.t("networkDetail");
     Card {
         Row {
             way: Way.lan;
             lit: Host.lan.lit;
-            title: Words.t("LocalNetwork");
-            detail: Words.t("LocalNetworkFooter");
+            title: Words.t("localNetwork");
+            detail: Words.t("localNetworkFooter");
         }
         Copyable {
             text: Host.local-name;
@@ -293,7 +293,7 @@ component Network inherits Page {
                 padding-left: 48px;
                 padding-right: 14px;
                 Note {
-                    text: Words.t("NoLocalNetwork");
+                    text: Words.t("noLocalNetwork");
                 }
             }
         }
@@ -303,10 +303,10 @@ component Network inherits Page {
             way: Way.tailscale;
             lit: Host.tailnet.lit;
             title: "Tailscale";
-            detail: Host.tailscale.phase == 1 ? Words.t("RemoteWaitingForBrowser") : Host.tailscale.phase == 2 ? Host.tailscale.summary : Words.t("TailscaleIntro");
+            detail: Host.tailscale.phase == 1 ? Words.t("waitingForBrowser") : Host.tailscale.phase == 2 ? Host.tailscale.summary : Words.t("tailscaleIntro");
             note: Host.tailscale.error;
             if Host.tailscale.phase == 0: Button {
-                text: Words.t("SignIn");
+                text: Words.t("signIn");
                 clicked => {
                     Host.tailscale-sign-in();
                 }
@@ -315,7 +315,7 @@ component Network inherits Page {
                 indeterminate: true;
             }
             if Host.tailscale.phase == 2: Button {
-                text: Words.t("SignOut");
+                text: Words.t("signOut");
                 clicked => {
                     Host.tailscale-sign-out();
                 }
@@ -327,10 +327,10 @@ component Network inherits Page {
             way: Way.cloudflare;
             lit: Host.remote.lit;
             title: "Cloudflare";
-            detail: Words.t("CloudflareIntro");
+            detail: Words.t("cloudflareIntro");
             note: Host.cloudflare.phase == 0 ? Host.cloudflare.failure : "";
             if Host.cloudflare.phase == 0: Button {
-                text: Words.t("SignIn");
+                text: Words.t("signIn");
                 clicked => {
                     Host.cloudflare-sign-in();
                 }
@@ -351,8 +351,8 @@ component Network inherits Page {
 component Phones inherits Page {
     in property <image> download-code;
     in property <string> manual-guide;
-    title: Words.t("ClientsTitle");
-    detail: Words.t("ClientsDetail");
+    title: Words.t("clientsTitle");
+    detail: Words.t("clientsDetail");
     Card {
         HorizontalLayout {
             padding: 16px;
@@ -374,14 +374,14 @@ component Phones inherits Page {
                 spacing: 4px;
                 horizontal-stretch: 1;
                 Text {
-                    text: Words.t("DownloadTitle");
+                    text: Words.t("downloadTitle");
                     color: Theme.text;
                     font-size: 16px;
                     font-weight: 600;
                     wrap: word-wrap;
                 }
                 Hint {
-                    text: Words.t("DownloadDetail");
+                    text: Words.t("downloadDetail");
                 }
             }
         }
@@ -391,7 +391,7 @@ component Phones inherits Page {
         padding-bottom: 4px;
         padding-left: 2px;
         Text {
-            text: Words.t("ClientsSection");
+            text: Words.t("clientsSection");
             color: Theme.text;
             font-size: 14px;
             font-weight: 600;
@@ -408,7 +408,7 @@ component Phones inherits Page {
                 title: device.name;
                 detail: device.kind;
                 Done {
-                    text: Words.t("Allowed");
+                    text: Words.t("allowed");
                 }
             }
         }
@@ -427,7 +427,7 @@ component Phones inherits Page {
     Card {
         Row {
             glyph: "\u{E895}";
-            title: Words.t("AutomaticUpdates");
+            title: Words.t("automaticUpdates");
             Switch {
                 checked: Host.updates.automatic;
                 toggled => {
@@ -517,10 +517,10 @@ export component Guide inherits Window {
                     VerticalLayout {
                         spacing: 4px;
                         for item[index] in [
-                            { glyph: "\u{E80F}", text: Words.t("GuideWelcome") },
-                            { glyph: "\u{E896}", text: Words.t("Install") },
-                            { glyph: "\u{E774}", text: Words.t("TabConnections") },
-                            { glyph: "\u{E8EA}", text: Words.t("TabDevices") },
+                            { glyph: "\u{E80F}", text: Words.t("welcome") },
+                            { glyph: "\u{E896}", text: Words.t("install") },
+                            { glyph: "\u{E774}", text: Words.t("tabConnections") },
+                            { glyph: "\u{E8EA}", text: Words.t("tabDevices") },
                         ]: NavItem {
                             glyph: item.glyph;
                             text: item.text;
@@ -602,7 +602,7 @@ export component Guide inherits Window {
                         padding-bottom: 20px;
                         spacing: 8px;
                         if root.step > 0: Button {
-                            text: Words.t("SetupBack");
+                            text: Words.t("previous");
                             min-width: 96px;
                             clicked => {
                                 root.step -= 1;
@@ -610,7 +610,7 @@ export component Guide inherits Window {
                         }
                         // Install, on its step until both are installed.
                         Button {
-                            text: root.to-install ? Words.t("Install") : root.step < 3 ? Words.t("SetupContinue") : Words.t("SetupDone");
+                            text: root.to-install ? Words.t("install") : root.step < 3 ? Words.t("continueAction") : Words.t("done");
                             icon: root.to-install ? root.shield : @image-url("");
                             icon-size: 16px;
                             primary: true;

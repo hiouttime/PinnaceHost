@@ -8,6 +8,7 @@ use openh264::encoder::{
 };
 use openh264::formats::YUVSource;
 use pinnace_ffi::codec::VideoCodec;
+use pinnace_ffi::rate::{MINIMUM_BITRATE, initial_bitrate};
 
 use crate::capture::Picture;
 use crate::hardware;
@@ -279,21 +280,15 @@ pub struct Wanted {
     pub max_bitrate: i64,
 }
 
-const MINIMUM_BITRATE: i64 = 400_000;
 /// OpenH264's bitrate: it can't change on the go, nor follow the link.
 const SOFTWARE_BITRATE: i64 = 8_000_000;
-/// The GPU's, as the Mac's streamer starts: 20 Mbps, or 40 for a phone that allows 60 or more.
-const HARDWARE_BITRATE: i64 = 20_000_000;
-const HARDWARE_FAST_BITRATE: i64 = 40_000_000;
 
-/// The bitrate to send at while the phone allows `max_bitrate`.
+/// The bitrate to send at while the phone allows `max_bitrate`: the GPU's starts where every host's stream does.
 fn bitrate_for(max_bitrate: i64, hardware: bool) -> u32 {
-    let ceiling = match hardware {
-        false => SOFTWARE_BITRATE,
-        true if max_bitrate >= 60_000_000 => HARDWARE_FAST_BITRATE,
-        true => HARDWARE_BITRATE,
-    };
-    max_bitrate.min(ceiling).max(MINIMUM_BITRATE) as u32
+    if hardware {
+        return initial_bitrate(max_bitrate) as u32;
+    }
+    max_bitrate.min(SOFTWARE_BITRATE).max(MINIMUM_BITRATE) as u32
 }
 
 /// The most pixels OpenH264 takes on: about 1920 × 1250. Larger monitors are scaled down to it.

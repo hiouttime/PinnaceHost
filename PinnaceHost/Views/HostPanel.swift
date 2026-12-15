@@ -251,7 +251,7 @@ struct HostPanel: View {
     guard !natProbing else { return }
     natProbing = true
     Task {
-      nat = try? await NatReport.probe()
+      nat = try? await PinnaceCore.probeNat()
       natProbing = false
     }
   }
@@ -880,7 +880,7 @@ private struct DisclosureChannelRow<Header: View, Detail: View>: View {
   }
 }
 
-extension NatReport.Kind {
+extension NatKind {
   /// The NAT in the network status row's plain words: what it means for devices on other networks.
   fileprivate var rating: LocalizedStringResource {
     switch self {

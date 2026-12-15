@@ -5,6 +5,7 @@ import Foundation
 import Network
 import Observation
 import os
+import PinnaceCore
 import PinnaceHostKit
 import PinnaceProtocol
 import Security
@@ -14,7 +15,8 @@ private let log = Logger.host("DeviceTrust")
 /// Which phones may connect: each phone that gave this Mac's login password once. A phone on this Mac's iCloud account
 /// is asked for it the first time it connects. Any other phone is turned away before anything is asked, unless the
 /// person at the Mac opened the pairing window with Add New Device, and even then it has to show it can see the Mac's
-/// screen, by typing the code the Mac shows, before it is asked: see `Pairing` and `openPairingWindow()`.
+/// screen, by typing the code the Mac shows, before it is asked: see `Pairing` and `openPairingWindow()`. The window
+/// and the password checks keep the core's rules, `PairingGate`, which the PC host keeps too.
 @Observable
 final class DeviceTrust {
   struct Approved: Codable, Identifiable {
@@ -33,16 +35,8 @@ final class DeviceTrust {
     }
   }
 
-  /// One opening of the pairing window, as `PairingView` shows it.
-  struct PairingWindow {
-    var end: Date
-    /// The codes to type, which change every 30 seconds.
-    var codes: Pairing.CodeSchedule
-    /// The client that last asked for a code.
-    var typingClient: ClientInfo?
-    /// A code passed, and its client is being asked for the password.
-    var codePassed = false
-  }
+  typealias PairingWindow = PinnaceCore.PairingWindow
+  typealias CodeAttempt = PinnaceCore.CodeAttempt
 
   nonisolated enum Standing: Sendable {
     /// Gave the password before: it connects at once.
@@ -71,13 +65,14 @@ final class DeviceTrust {
   let containerIdentifier: String?
   /// Nil in a build without the iCloud entitlement, as anyone's own build of the host is.
   private let directory: DeviceDirectory?
-  /// Nil while the window is closed, as it is unless the person at the Mac opens it.
+  /// The gate's window as the panel shows it, read again whenever the gate may have changed it; nil while it is closed,
+  /// as it is unless the person at the Mac opens it.
   private(set) var pairingWindow: PairingWindow?
   /// Told whether the pairing window is open whenever it opens or closes, so the Mac's advertisement says so, and
   /// pairings still going end when it closes.
   @ObservationIgnored var onPairingWindowChanged: ((_ isOpen: Bool) -> Void)?
   @ObservationIgnored private var windowTimer: Task<Void, Never>?
-  @ObservationIgnored private var limiter = PairingLimiter()
+  @ObservationIgnored private let gate = PairingGate(login: LoginWindow())
   /// The look at iCloud for an unknown key that is waiting or running, which other unknown keys share meanwhile.
   @ObservationIgnored private var accountLook: Task<Void, Never>?
   /// When the last look at iCloud for an unknown key began.
@@ -137,104 +132,62 @@ final class DeviceTrust {
 
   private static let accountLookGap = Duration.seconds(5)
 
-  /// How long the pairing window stays open.
-  static let pairingWindowLength = Duration.seconds(120)
-
-  /// How long the window stays open at least after a code passed, or a wrong password, for typing the password.
-  private static let passwordTime: TimeInterval = 60
-
   var isPairingOpen: Bool {
-    pairingWindow.map { $0.end > .now } ?? false
+    pairingWindow != nil
   }
 
-  /// Lets phones this Mac doesn't know pair for the next `pairingWindowLength`, with new codes. It closes by itself,
-  /// once a phone pairs, or once its codes ran out.
+  /// Lets phones this Mac doesn't know pair for the next two minutes, with new codes. It closes by itself, once a phone
+  /// pairs, or once its codes ran out.
   func openPairingWindow() {
-    let now = Date.now
-    pairingWindow = PairingWindow(
-      end: now + TimeInterval(Self.pairingWindowLength.components.seconds),
-      codes: Pairing.CodeSchedule(secret: Pairing.random(), now: now)
-    )
+    gate.open()
+    windowChanged()
     windowTimer?.cancel()
     windowTimer = Task { [weak self] in
-      // `codeAttemptPassed` may move the end on meanwhile.
-      while let end = self?.pairingWindow?.end, end > .now {
-        try? await Task.sleep(for: .seconds(end.timeIntervalSinceNow))
+      // Each code shows until its time is up, and the window's end moves on once a code passed or a password was wrong.
+      while let window = self?.pairingWindow {
+        try? await Task.sleep(for: .seconds(min(window.codeUntil, window.end).timeIntervalSinceNow))
         guard !Task.isCancelled else { return }
+        self?.windowChanged()
       }
-      self?.closePairingWindow()
     }
-    onPairingWindowChanged?(true)
   }
 
   func closePairingWindow() {
-    windowTimer?.cancel()
-    windowTimer = nil
-    let wasOpen = pairingWindow != nil
-    pairingWindow = nil
-    if wasOpen { onPairingWindowChanged?(false) }
+    gate.close()
+    windowChanged()
   }
 
   /// A client asks to type a code; the panel names it. Returns why not, or nil.
   func requestCode(_ client: ClientInfo) -> AuthenticationFailure? {
-    guard isPairingOpen, let pairingWindow else { return .pairingClosed }
-    // The password after the code wouldn't be checked.
-    guard !limiter.isLocked else { return .passwordLocked }
-    guard pairingWindow.codes.failures < Pairing.CodeSchedule.maxFailures else { return .codesUsedUp }
-    self.pairingWindow?.typingClient = client
-    return nil
-  }
-
-  nonisolated enum CodeAttempt: Sendable {
-    /// Check the phone against `code`, a bit at a time: see `Passkey`.
-    case check(code: String)
-    /// Another attempt is running, or one began less than a second ago.
-    case tooSoon
-    case closed
-    /// The window's attempts ran out, and it closed.
-    case exhausted
+    defer { windowChanged() }
+    return gate.requestCode(client: client)
   }
 
   /// Starts connection `connection`'s attempt at the code showing now. Every attempt that starts ends with
   /// `codeAttemptFailed` or `codeAttemptPassed`, and uses its code up either way.
   func beginCodeAttempt(connection: UUID) -> CodeAttempt {
-    guard isPairingOpen, pairingWindow != nil else { return .closed }
-    switch pairingWindow!.codes.begin(owner: connection.uuidString) {
-    case .check(let code):
-      return .check(code: code)
-    case .tooSoon:
-      return .tooSoon
-    case .exhausted:
-      closePairingWindow()
-      return .exhausted
-    }
+    defer { windowChanged() }
+    return gate.beginCodeAttempt(owner: connection.uuidString)
   }
 
   /// Ends an attempt that didn't pass, or was given up on. Returns whether no attempts are left; the window closed then.
   func codeAttemptFailed(connection: UUID) -> Bool {
-    guard pairingWindow != nil else { return false }
-    guard pairingWindow!.codes.fail(owner: connection.uuidString) else { return false }
-    closePairingWindow()
-    return true
+    defer { windowChanged() }
+    return gate.codeAttemptFailed(owner: connection.uuidString)
   }
 
   /// Ends an attempt that passed every round, and keeps the window open long enough to type the password. Returns
   /// false if it is no longer the attempt running, as after it ran out of time, or the window closed; it doesn't count
   /// as passed then.
   func codeAttemptPassed(connection: UUID) -> Bool {
-    guard isPairingOpen, var window = pairingWindow, window.codes.isRunning(owner: connection.uuidString) else {
-      return false
-    }
-    window.codes.succeed(owner: connection.uuidString)
-    window.end = max(window.end, .now + Self.passwordTime)
-    window.codePassed = true
-    pairingWindow = window
-    return true
+    defer { windowChanged() }
+    return gate.codeAttemptPassed(owner: connection.uuidString)
   }
 
   /// The phone whose code passed went away without giving the password: the panel shows the codes again.
   func passwordAbandoned() {
-    pairingWindow?.codePassed = false
+    gate.passwordAbandoned()
+    windowChanged()
   }
 
   /// A phone gives the login password: when `paired`, one whose code passed in this window, else one on this Mac's
@@ -243,50 +196,36 @@ final class DeviceTrust {
   /// The login password is checked the way the login window checks it, so every wrong one counts toward locking the
   /// account. So a password is checked only for a phone that showed it can see the Mac's screen or shares its iCloud
   /// account, one at a time, and a few wrong ones in a row stop password checks for everyone until the Host is
-  /// relaunched; see `PairingLimiter`. A phone that gave a wrong one may try again in the same connection.
+  /// relaunched; see `PairingGate`. A phone that gave a wrong one may try again in the same connection.
   func admit(
     key: String, client: ClientInfo, password: String, paired: Bool, sameTailnetAccount: Bool = false
   ) async -> AuthenticationFailure? {
-    if paired, !isPairingOpen { return .pairingClosed }
     if !paired, !sameTailnetAccount, !isOnAccount(key) { return .denied }
-    // Another phone's password is being checked: wait for it, a few seconds at most.
-    for _ in 0..<50 where limiter.isChecking { try? await Task.sleep(for: .milliseconds(200)) }
-    // Looked at after the wait, as the password checked meanwhile may have been the last wrong one.
-    guard !limiter.isLocked else { return .passwordLocked }
-    guard !limiter.isChecking else { return .passwordBusy }
-    limiter.isChecking = true
-    defer { limiter.isChecking = false }
     awaitingPassword.removeAll { $0.key == key }
     awaitingPassword.append(Approved(key: key, name: client.name, kind: client.kind))
-    defer { awaitingPassword.removeAll { $0.key == key } }
-    guard await LocalMac.isLoginPassword(password) else {
-      limiter.failed()
-      // Said now rather than after the person typed it again.
-      guard !limiter.isLocked else { return .passwordLocked }
-      // Time to type it again.
-      if paired, let end = pairingWindow?.end { pairingWindow?.end = max(end, .now + Self.passwordTime) }
-      return .wrongPassword
-    }
-    limiter.succeeded()
+    let failure = await gate.checkPassword(password: password, paired: paired)
+    awaitingPassword.removeAll { $0.key == key }
+    windowChanged()
+    guard failure == nil else { return failure }
     approve(key: key, name: client.name, kind: client.kind)
-    // One phone per window: the next one needs the person at the Mac to open it again.
-    if paired { closePairingWindow() }
     return nil
   }
 
   /// Checks the password an approved phone gives to unlock the screen, as `admit` checks a new phone's: one at a time,
-  /// and not at all while the phone has to wait after wrong ones (`PairingLimiter.unlockWaitLeft`). Nil when it wasn't
-  /// checked.
+  /// and not at all while the phone has to wait after wrong ones. Nil when it wasn't checked.
   func unlockPassword(_ password: String, isRightFrom key: String) async -> Bool? {
-    guard !limiter.isChecking, limiter.unlockWaitLeft(key: key) == .zero else { return nil }
-    limiter.isChecking = true
-    defer { limiter.isChecking = false }
-    guard await LocalMac.isLoginPassword(password) else {
-      limiter.unlockFailed(key: key)
-      return false
-    }
-    limiter.unlockSucceeded(key: key)
-    return true
+    let failure = await gate.checkUnlock(key: key, password: password)
+    if failure == .tooManyAttempts { return nil }
+    return failure == nil
+  }
+
+  /// Reads the window from the gate again, and says so when it opened or closed.
+  private func windowChanged() {
+    let wasOpen = pairingWindow != nil
+    pairingWindow = gate.window()
+    guard (pairingWindow != nil) != wasOpen else { return }
+    if wasOpen { windowTimer?.cancel() }
+    onPairingWindowChanged?(!wasOpen)
   }
 
   /// Preferred display name for `key` on this Mac, honoring any custom alias set in `HostPanel`.
@@ -362,6 +301,13 @@ final class DeviceTrust {
 
   private func isOnAccount(_ key: String) -> Bool {
     accountDevices.contains { $0.key == key }
+  }
+
+  /// The login window's password check, which the gate makes.
+  nonisolated private final class LoginWindow: LoginPassword {
+    func isRight(password: String) async -> Bool {
+      await LocalMac.isLoginPassword(password)
+    }
   }
 
   private func persist() {

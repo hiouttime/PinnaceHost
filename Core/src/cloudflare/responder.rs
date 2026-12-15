@@ -1,28 +1,48 @@
 //! The host's side of an attempt (section 11), whichever mailbox its offer came through.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use tokio::sync::oneshot;
 
 use super::Error;
 use super::api::{IceServerEntry, has_relay, merged, stun_entry};
 use super::mailbox::{Ice, SIGNAL_LIFETIME};
-use crate::transport::{Answerer, IceAgent};
+use crate::transport::{self, Answerer, IceAgent};
+
+/// What ICE ends an answered attempt with: the pair it selected, or why it failed.
+pub type Outcome = oneshot::Receiver<Result<String, transport::Error>>;
+
+/// Where an answered attempt's agent goes: the host's listener, which the phone's datagrams reach over the pair ICE
+/// selects. A host whose listener lives in another language hands it on there.
+pub trait Answering: Send + Sync {
+    /// Hands `agent` to the listener with the phone's credentials; `None` when there is no listener to take it.
+    fn answer(&self, agent: IceAgent, ufrag: String, pwd: String) -> Pin<Box<dyn Future<Output = Option<Outcome>> + Send + '_>>;
+}
+
+impl Answering for Answerer {
+    fn answer(&self, agent: IceAgent, ufrag: String, pwd: String) -> Pin<Box<dyn Future<Output = Option<Outcome>> + Send + '_>> {
+        let outcome = Answerer::answer(self, agent, ufrag, pwd);
+        Box::pin(async move { Some(outcome) })
+    }
+}
 
 /// Answers offers the same way whatever mailbox brings them. A phone leaves one offer in each mailbox it shares with
 /// the host, so the first delivery of an attempt is answered, through the mailbox it came by, and every later one is
 /// ignored: one attempt, one ICE agent, one mapping of the NAT.
 pub struct Responder {
-    answerer: Answerer,
+    answering: Box<dyn Answering>,
     seen: Mutex<Vec<(String, Instant)>>,
     /// The host's TURN servers with their credentials, while Cloudflare remote access is on.
     relays: Mutex<Vec<IceServerEntry>>,
 }
 
 impl Responder {
-    /// Answers into the listener `answerer` opens ways into.
-    pub fn new(answerer: Answerer) -> Arc<Self> {
-        Arc::new(Responder { answerer, seen: Mutex::default(), relays: Mutex::default() })
+    /// Answers into the listener `answering` hands agents to.
+    pub fn new(answering: impl Answering + 'static) -> Arc<Self> {
+        Arc::new(Responder { answering: Box::new(answering), seen: Mutex::default(), relays: Mutex::default() })
     }
 
     /// Sets the TURN servers the host relays with, or none.
@@ -48,7 +68,7 @@ impl Responder {
     /// Answers `offer` from `phone` in a task of its own, so the mailbox goes on being read: gathers candidates, hands
     /// the agent to the listener, sends the answer with `send_answer`, and waits for ICE to pick a pair. Empty offers
     /// and later deliveries of the same attempt are ignored. Must be called inside a tokio runtime.
-    pub fn answer<F, Sent>(self: &Arc<Self>, offer: Ice, phone: String, via: &'static str, send_answer: F)
+    pub fn answer<F, Sent>(self: &Arc<Self>, offer: Ice, phone: String, via: String, send_answer: F)
     where
         F: FnOnce(Ice) -> Sent + Send + 'static,
         Sent: Future<Output = Result<(), Error>> + Send,
@@ -59,7 +79,7 @@ impl Responder {
         let responder = Arc::clone(self);
         tokio::spawn(async move {
             let attempt = short(&offer.attempt).to_owned();
-            if let Err(error) = responder.respond(offer, via, send_answer).await {
+            if let Err(error) = responder.respond(offer, &via, send_answer).await {
                 log::warn!("Attempt {attempt} from {} via {via} failed: {error}", short(&phone));
             }
         });
@@ -89,7 +109,9 @@ impl Responder {
             offer.nat,
             describe(&candidates)
         );
-        let outcome = self.answerer.answer(agent, offer.ufrag.clone(), offer.pwd.clone());
+        let Some(outcome) = self.answering.answer(agent, offer.ufrag.clone(), offer.pwd.clone()).await else {
+            return Err("the listener is gone".to_owned());
+        };
         let answer = Ice { attempt: offer.attempt.clone(), ufrag, pwd, candidates, nat: mapping.into() };
         send_answer(answer).await.map_err(|error| error.to_string())?;
         log::info!("Answered attempt {} via {via}", short(&offer.attempt));

@@ -1,11 +1,17 @@
-//! The panel and the welcome guide (ui/*.slint), compiled to Rust with Windows' own look; and the build's Cloudflare
-//! OAuth client, for remote access (src/remote.rs): `PINNACE_CLOUDFLARE_CLIENT_ID` as the build runs, or else from
-//! `Config/Windows/Build.env` in the repository this one sits in, as the Mac host's comes from
-//! `Config/Apple/Signing.xcconfig` there. That file is private, never in Host/: a build with neither has no remote access.
+//! The panel and the welcome guide (ui/*.slint), compiled to Rust with Windows' own look; their words, from the
+//! string catalogs (`texts`); and the build's Cloudflare OAuth client, for remote access (src/remote.rs):
+//! `PINNACE_CLOUDFLARE_CLIENT_ID` as the build runs, or else from `Config/Windows/Build.env` in the repository this one
+//! sits in, as the Mac host's comes from `Config/Apple/Signing.xcconfig` there. That file is private, never in Host/: a
+//! build with neither has no remote access.
 
+use std::collections::HashSet;
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 const KEY: &str = "PINNACE_CLOUDFLARE_CLIENT_ID";
+
+/// The columns of src/i18n.rs's `Language`, in its order.
+const LANGUAGES: [&str; 6] = ["en", "zh-Hans", "zh-Hant", "ja", "ru", "tr"];
 
 fn main() {
     slint_build::compile_with_config(
@@ -13,6 +19,7 @@ fn main() {
         slint_build::CompilerConfiguration::new().with_style("fluent".into()),
     )
     .expect("the panel's .slint compiles");
+    texts();
 
     println!("cargo:rerun-if-env-changed={KEY}");
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Config/Windows/Build.env");
@@ -32,4 +39,60 @@ fn main() {
     if let Some(id) = id {
         println!("cargo:rustc-env={KEY}={id}");
     }
+}
+
+/// `$OUT_DIR/texts.rs`, the rows of src/i18n.rs's `texts!`: every string in Windows.xcstrings and in the Mac host's
+/// catalogs, the first catalog with a key giving it, so Windows' own wording wins over the Mac's.
+fn texts() {
+    let mut mac: Vec<PathBuf> = std::fs::read_dir("../PinnaceHost/Localization")
+        .expect("the Mac host's catalogs sit beside this one")
+        .map(|entry| entry.expect("a catalog").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "xcstrings"))
+        .collect();
+    mac.sort();
+    let catalogs = [PathBuf::from("Windows.xcstrings")]
+        .into_iter()
+        .chain(mac)
+        .chain([
+            PathBuf::from("../Packages/PinnaceHostKit/Sources/PinnaceHostKit/Resources/HostKit.xcstrings"),
+            PathBuf::from("../Packages/PinnaceProtocol/Sources/PinnaceCloudflare/Resources/Cloudflare.xcstrings"),
+        ]);
+    println!("cargo:rerun-if-changed=../PinnaceHost/Localization");
+    let mut seen = HashSet::new();
+    let mut rows = String::from("texts! {\n");
+    for catalog in catalogs {
+        println!("cargo:rerun-if-changed={}", catalog.display());
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&catalog).expect("a catalog reads")).expect("a catalog is JSON");
+        for (key, entry) in json["strings"].as_object().expect("a catalog has strings") {
+            let localizations = &entry["localizations"];
+            // A plural has no one string to show, and the panel says none.
+            let Some(en) = localizations["en"]["stringUnit"]["value"].as_str() else { continue };
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let cells = LANGUAGES
+                .map(|language| format!("{:?}", plain(localizations[language]["stringUnit"]["value"].as_str().unwrap_or(en))));
+            let variant = key[..1].to_uppercase() + &key[1..];
+            writeln!(rows, "    {variant} {key:?} => [{}],", cells.join(", ")).unwrap();
+        }
+    }
+    rows.push_str("}\n");
+    std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("texts.rs"), rows).expect("texts.rs writes");
+}
+
+/// `text` as the panel shows it: what the Mac fills in (`%1$(name)@`, `%1$(count)lld`) as the `{}` `tf` fills, and no
+/// Markdown bold, which the Mac's SwiftUI draws and Slint would print.
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let name = rest[start..].find(')').expect("a placeholder is named") + start;
+        let end = rest[name..].find(['@', 'd']).expect("a placeholder ends in @ or d") + name;
+        out.push_str("{}");
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out.replace("**", "")
 }

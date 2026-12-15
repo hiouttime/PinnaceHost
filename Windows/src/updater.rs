@@ -135,7 +135,7 @@ impl Updater {
                 log::warn!("Couldn't check for updates: {error:#}");
                 let mut phase = self.lock();
                 if manual && *phase == Phase::Checking {
-                    *phase = Phase::Failed(t(T::UpdateUnreachable).to_owned());
+                    *phase = Phase::Failed(t(T::Unreachable).to_owned());
                 }
             }
         }
@@ -168,7 +168,7 @@ impl Updater {
             self.available().map(Some).ok_or(())
         });
         let Ok(newest) = newest else {
-            self.set(Phase::Failed(t(T::UpdateUnreachable).to_owned()));
+            self.set(Phase::Failed(t(T::Unreachable).to_owned()));
             return report(UpdateStage::Failed);
         };
         let Some(version) = newest else {
@@ -235,11 +235,11 @@ impl Updater {
         if crate::system::is_agent() {
             // Installing stops the service, which ends this host before it returns, and starts it from the new program.
             let installed = Command::new(exe).arg(crate::install::INSTALL).creation_flags(CREATE_NO_WINDOW.0).status();
-            return self.fail(tf(T::UpdateFailed, installed.map_or_else(|error| error.to_string(), |status| status.to_string())));
+            return self.fail(tf(T::Failed, installed.map_or_else(|error| error.to_string(), |status| status.to_string())));
         }
         let kept = std::env::args().skip(1).filter(|argument| !["--pair", IN_BACKGROUND, UPDATED].contains(&argument.as_str()));
         if let Err(error) = Command::new(exe).args(kept).args([IN_BACKGROUND, UPDATED]).spawn() {
-            return self.fail(tf(T::UpdateFailed, error));
+            return self.fail(tf(T::Failed, error));
         }
         log::info!("Updated; restarting");
         // Quitting the panel takes its icon away first.
@@ -315,36 +315,36 @@ fn build(version: &str) -> String {
 /// Downloads `version`'s build and puts it where this program is, once it is signed with Pinnace's key and says it is
 /// that version; answers where, or why it couldn't, in the person's words.
 fn replace(version: &str) -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|error| tf(T::UpdateFailed, error))?;
+    let exe = std::env::current_exe().map_err(|error| tf(T::Failed, error))?;
     let path = build(version);
     let downloaded = download(&path).and_then(|build| Ok((build, download(&format!("{path}.sig"))?)));
     let (build, signature) = downloaded.map_err(|error| {
         log::error!("Couldn't download {version}: {error:#}");
-        t(T::UpdateDownloadFailed).to_owned()
+        t(T::DownloadFailed).to_owned()
     })?;
     if UnparsedPublicKey::new(&ED25519, SIGNED_BY).verify(&build, &signature).is_err() {
         log::error!("{version}'s build isn't signed with Pinnace's key");
-        return Err(t(T::UpdateUntrusted).to_owned());
+        return Err(t(T::SignatureInvalid).to_owned());
     }
     let new = exe.with_extension("new.exe");
-    std::fs::write(&new, &build).map_err(|error| tf(T::UpdateFailed, error))?;
+    std::fs::write(&new, &build).map_err(|error| tf(T::Failed, error))?;
     // A signed build of another version, as an older one put up again under a newer tag, isn't installed.
     let said = Command::new(&new).arg("--version").output();
     let said = said.map(|said| String::from_utf8_lossy(&said.stdout).trim().to_owned());
     if !said.as_ref().is_ok_and(|said| said == version) {
         log::error!("{version}'s build says it is {said:?}");
         let _ = std::fs::remove_file(&new);
-        return Err(t(T::UpdateUntrusted).to_owned());
+        return Err(t(T::SignatureInvalid).to_owned());
     }
     let old = exe.with_extension("old");
     let _ = std::fs::remove_file(&old);
     if let Err(error) = std::fs::rename(&exe, &old) {
         let _ = std::fs::remove_file(&new);
-        return Err(tf(T::UpdateFailed, error));
+        return Err(tf(T::Failed, error));
     }
     if let Err(error) = std::fs::rename(&new, &exe) {
         let _ = std::fs::rename(&old, &exe);
-        return Err(tf(T::UpdateFailed, error));
+        return Err(tf(T::Failed, error));
     }
     Ok(exe)
 }

@@ -11,9 +11,11 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use pinnace_core::transport::{IceServer, Mapping};
+use pinnace_ffi::cloudflare::{CloudflareRemote, RemotePhase};
+use pinnace_ffi::nat::NatKind;
+use pinnace_ffi::trust::{PairingWindow, pairing_code_interval};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{
@@ -51,7 +53,7 @@ use windows::core::{HRESULT, HSTRING, PCWSTR, w};
 
 use crate::advertise;
 use crate::i18n::{T, t, tf};
-use crate::trust::{CodeSchedule, Trust, WindowView};
+use crate::trust::Trust;
 use crate::updater::{Phase, Updater};
 
 mod logo;
@@ -76,8 +78,6 @@ const LOOK_AGAIN: Duration = Duration::from_secs(2);
 pub const SHOW: PCWSTR = w!("Local\\PinnaceHostPanel");
 /// The guide's size in points, as `guide.slint` makes it, for opening it in the middle of the screen.
 const GUIDE: (f32, f32) = (800.0, 592.0);
-/// Public STUN servers both ends map their NAT with (the core's `cloudflare::api::STUN_SERVERS`).
-const STUN: [&str; 3] = ["stun:stun.hitv.com:3478", "stun:stun.chat.bilibili.com:3478", "stun:stun.cloudflare.com:3478"];
 /// The page on making punching from afar work, a placeholder until it is written, as the Mac's.
 const NAT_HELP: &str = "https://pinnace.app/help/network";
 /// Where phones download the client.
@@ -93,7 +93,7 @@ pub struct Panel {
     pub tailnet: Arc<crate::tailnet::Access>,
     /// Cloudflare, for reaching this PC from afar through the person's own account; none in a build without its
     /// OAuth client.
-    pub remote: Option<Arc<crate::remote::Access>>,
+    pub remote: Option<Arc<CloudflareRemote>>,
     pub updater: Arc<Updater>,
     /// Started at sign-in: the panel stays closed until the icon is clicked.
     pub background: bool,
@@ -136,7 +136,7 @@ struct App {
     display_needs_admin: Cell<bool>,
     display_install: Cell<Install>,
     /// How this network treats punching from afar, as last probed; none while a probe runs.
-    nat: Cell<Option<Nat>>,
+    nat: Cell<Option<NatKind>>,
     /// The system service is installed: always, for the service's own host.
     service_installed: Cell<bool>,
     service_install: Cell<Install>,
@@ -264,7 +264,7 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
         display_installed: Cell::new(false),
         display_needs_admin: Cell::new(false),
         display_install: Cell::default(),
-        nat: Cell::new(Some(Nat::Unknown)),
+        nat: Cell::new(Some(NatKind::Unknown)),
         service_installed: Cell::new(crate::system::is_agent() || crate::service::is_installed()),
         service_install: Cell::default(),
         install_folder: RefCell::new(crate::install::folder()),
@@ -314,7 +314,7 @@ fn show_when_opened_again() {
 fn tray(computer_name: &str) -> anyhow::Result<TrayIcon> {
     let open = MenuItem::new(t(T::OpenPanel), true, None);
     let pair = MenuItem::new(t(T::AddNewDevice), true, None);
-    let guide = MenuItem::new(t(T::SetupGuide), true, None);
+    let guide = MenuItem::new(t(T::WelcomeGuide), true, None);
     let log = MenuItem::new(t(T::Log), true, None);
     let quit = MenuItem::new(t(T::Quit), true, None);
     let menu = Menu::new();
@@ -396,7 +396,7 @@ fn wire(host: &Host, words: &Words, app: &App) {
     host.on_tailscale_sign_out(|| act(|app| app.panel.tailnet.sign_out()));
     host.on_cloudflare_sign_in(|| act_on_cloudflare(|remote| remote.confirm()));
     host.on_cloudflare_cancel(|| act_on_cloudflare(|remote| remote.cancel()));
-    host.on_cloudflare_continue(|| act_on_cloudflare(|remote| remote.turn_on()));
+    host.on_cloudflare_continue(|| act_on_cloudflare(CloudflareRemote::turn_on));
     host.on_cloudflare_turn_off(|deleting_database| act_on_cloudflare(move |remote| remote.turn_off(deleting_database)));
     host.on_probe(|| act(probe_nat));
     host.on_nat_help(|| {
@@ -437,10 +437,10 @@ fn act(action: impl FnOnce(&App)) {
 }
 
 /// Does what a Cloudflare button asks: a build without its OAuth client shows none.
-fn act_on_cloudflare(action: impl FnOnce(&Arc<crate::remote::Access>)) {
+fn act_on_cloudflare(action: impl FnOnce(Arc<CloudflareRemote>)) {
     act(|app| {
         if let Some(remote) = &app.panel.remote {
-            action(remote);
+            action(Arc::clone(remote));
         }
     });
 }
@@ -470,14 +470,15 @@ fn refresh(app: &App) {
     let (tailnet, tailscale) = tailscale_row(&app.panel.tailnet);
     let (remote, cloudflare) = app.panel.remote.as_deref().map(cloudflare_row).unwrap_or_default();
     let probed = app.nat.get();
+    let words = probed.map(nat_words);
     let nat = Channel {
-        subtitle: t(probed.map_or(T::NatProbing, Nat::rating)).into(),
+        subtitle: t(words.map_or(T::NatProbing, |words| words.0)).into(),
         lit: true,
-        warns: !matches!(probed, None | Some(Nat::Open | Nat::Cone)),
+        warns: !matches!(probed, None | Some(NatKind::Open | NatKind::Cone)),
         ..Default::default()
     };
-    let nat_detail = SharedString::from(probed.map_or("", |nat| t(nat.explanation())));
-    let (pairing, code) = pairing_view(app.panel.trust.window_view());
+    let nat_detail = SharedString::from(words.map_or("", |words| t(words.1)));
+    let (pairing, code) = pairing_view(app.panel.trust.window());
     let [display, service] = setting_rows(app);
     let (phase, text) = match app.panel.updater.phase() {
         Phase::Idle => (0, String::new()),
@@ -505,7 +506,7 @@ fn refresh(app: &App) {
         host.set_cloudflare(cloudflare.clone());
         host.set_nat(nat.clone());
         host.set_nat_detail(nat_detail.clone());
-        host.set_nat_improve(matches!(probed, Some(Nat::Symmetric | Nat::Blocked)));
+        host.set_nat_improve(matches!(probed, Some(NatKind::Symmetric | NatKind::Blocked)));
         host.set_nat_probing(probed.is_none());
         host.set_pairing(pairing.clone());
         host.set_display(display.clone());
@@ -591,51 +592,51 @@ fn tailscale_row(tailnet: &crate::tailnet::Access) -> (Channel, TailscaleState) 
 
 /// Cloudflare's row, held open while something is under way or asked, and its controls, as the Mac's
 /// `RemoteSection`.
-fn cloudflare_row(remote: &crate::remote::Access) -> (Channel, CloudflareState) {
-    use crate::remote::Phase;
-    let (phase, failure) = (remote.phase(), remote.failure());
-    let busy = matches!(phase, Phase::SigningIn | Phase::SettingUp | Phase::TurningOff);
+fn cloudflare_row(remote: &CloudflareRemote) -> (Channel, CloudflareState) {
+    let (phase, failure) = (remote.phase(), crate::remote::failure(remote));
+    let busy = matches!(phase, RemotePhase::SigningIn | RemotePhase::SettingUp | RemotePhase::TurningOff);
     let channel = Channel {
         subtitle: t(match phase {
-            Phase::On(_) => T::PanelOn,
-            Phase::SigningIn | Phase::SettingUp => T::PanelSettingUp,
-            Phase::TurningOff => T::RemoteTurningOff,
-            Phase::Confirming | Phase::Off => T::PanelOff,
+            RemotePhase::On { .. } => T::RemoteOn,
+            RemotePhase::SigningIn | RemotePhase::SettingUp => T::RemoteSettingUp,
+            RemotePhase::TurningOff => T::TurningOff,
+            RemotePhase::Confirming | RemotePhase::Off => T::RemoteOff,
         })
         .into(),
-        lit: matches!(phase, Phase::On(_)) || busy,
-        warns: matches!(phase, Phase::Off | Phase::Confirming) && failure.is_some(),
+        lit: matches!(phase, RemotePhase::On { .. }) || busy,
+        warns: matches!(phase, RemotePhase::Off | RemotePhase::Confirming) && failure.is_some(),
         copy: SharedString::new(),
-        held: busy || matches!(phase, Phase::Confirming),
+        held: busy || matches!(phase, RemotePhase::Confirming),
     };
     let (number, account) = match phase {
-        Phase::Off => (0, String::new()),
-        Phase::Confirming => (1, String::new()),
-        Phase::SigningIn => (2, String::new()),
-        Phase::SettingUp => (3, String::new()),
-        Phase::On(account) => (4, account),
-        Phase::TurningOff => (5, String::new()),
+        RemotePhase::Off => (0, String::new()),
+        RemotePhase::Confirming => (1, String::new()),
+        RemotePhase::SigningIn => (2, String::new()),
+        RemotePhase::SettingUp => (3, String::new()),
+        RemotePhase::On { account_name } => (4, account_name),
+        RemotePhase::TurningOff => (5, String::new()),
     };
     (channel, CloudflareState { phase: number, account: account.into(), failure: failure.unwrap_or_default().into() })
 }
 
 /// The pairing window as the panel and the guide show it, as the Mac's `PairingView`, and its code's digits.
-fn pairing_view(view: Option<WindowView>) -> (Pairing, Vec<SharedString>) {
-    let Some(view) = view else { return Default::default() };
-    let now = Instant::now();
-    let closes = view.window_end.saturating_duration_since(now).as_secs();
+fn pairing_view(window: Option<PairingWindow>) -> (Pairing, Vec<SharedString>) {
+    let Some(window) = window else { return Default::default() };
+    let now = SystemTime::now();
+    let closes = window.end.duration_since(now).unwrap_or_default().as_secs();
     let closes_in: SharedString = tf(T::ClosesIn, format!("{}:{:02}", closes / 60, closes % 60)).into();
-    let digits: Vec<SharedString> = view.code.chars().map(|digit| digit.to_string().into()).collect();
-    if view.code_passed {
-        let status = view.typing_client.map_or_else(|| t(T::EnterPassword).to_owned(), |name| tf(T::EnterPasswordOn, name));
+    let digits: Vec<SharedString> = window.code.chars().map(|digit| digit.to_string().into()).collect();
+    if window.code_passed {
+        let status =
+            window.typing_client.map_or_else(|| t(T::EnterPassword).to_owned(), |client| tf(T::EnterPasswordOn, client.name));
         return (Pairing { open: true, passed: true, status: status.into(), closes_in, ..Default::default() }, digits);
     }
-    let left = view.code_until.saturating_duration_since(now).as_secs_f32();
-    let status = view.typing_client.map_or_else(|| t(T::EnterCode).to_owned(), |name| tf(T::Typing, name));
+    let left = window.code_until.duration_since(now).unwrap_or_default().as_secs_f32();
+    let status = window.typing_client.map_or_else(|| t(T::EnterCode).to_owned(), |client| tf(T::Typing, client.name));
     let pairing = Pairing {
         open: true,
         passed: false,
-        progress: (left / CodeSchedule::INTERVAL.as_secs_f32()).clamp(0.0, 1.0),
+        progress: (left / pairing_code_interval().as_secs_f32()).clamp(0.0, 1.0),
         urgent: left < 5.0,
         status: status.into(),
         closes_in,
@@ -1084,40 +1085,15 @@ fn uac_shield() -> Option<Image> {
 
 // MARK: How this network treats punching from afar
 
-/// How this network treats the UDP that reaching the PC from afar punches with, as the Mac's `NatReport.Kind`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Nat {
-    /// The PC has a public address of its own.
-    Open,
-    /// Every STUN server saw the same mapping.
-    Cone,
-    /// Each server saw another mapping.
-    Symmetric,
-    /// One server answered, too few to tell, or the probe itself failed.
-    Unknown,
-    /// None answered.
-    Blocked,
-}
-
-impl Nat {
-    fn rating(self) -> T {
-        match self {
-            Nat::Open => T::NatOpen,
-            Nat::Cone => T::NatCone,
-            Nat::Symmetric => T::NatSymmetric,
-            Nat::Blocked => T::NatBlocked,
-            Nat::Unknown => T::NatProbeFailed,
-        }
-    }
-
-    fn explanation(self) -> T {
-        match self {
-            Nat::Open => T::NatOpenDetail,
-            Nat::Cone => T::NatConeDetail,
-            Nat::Symmetric => T::NatSymmetricDetail,
-            Nat::Blocked => T::NatBlockedDetail,
-            Nat::Unknown => T::NatProbeFailedDetail,
-        }
+/// What the panel says of `kind`, and what that means for reaching the PC from afar. A probe that failed reads as
+/// `Unknown`, and says so.
+fn nat_words(kind: NatKind) -> (T, T) {
+    match kind {
+        NatKind::Open => (T::NatOpen, T::NatOpenDetail),
+        NatKind::Cone => (T::NatCone, T::NatConeDetail),
+        NatKind::Symmetric => (T::NatSymmetric, T::NatSymmetricDetail),
+        NatKind::Blocked => (T::NatBlocked, T::NatBlockedDetail),
+        NatKind::Unknown => (T::NatProbeFailed, T::NatProbeFailedDetail),
     }
 }
 
@@ -1128,34 +1104,9 @@ fn probe_nat(app: &App) {
         return;
     }
     tokio::spawn(async {
-        let nat = nat().await;
+        let nat = pinnace_ffi::nat::probe_nat().await.map_or(NatKind::Unknown, |report| report.kind);
         let _ = slint::invoke_from_event_loop(move || act(|app| app.nat.set(Some(nat))));
     });
-}
-
-/// What the same gathering an attempt from afar starts with says of this network (the Mac's `NatReport.probe`).
-async fn nat() -> Nat {
-    let servers = STUN
-        .iter()
-        .map(|url| IceServer { url: (*url).to_owned(), username: String::new(), credential: String::new() })
-        .collect();
-    let Ok(agent) = pinnace_ffi::IceAgent::gather(servers).await else { return Nat::Unknown };
-    let (candidates, mapping) = (agent.candidates().await, agent.mapping().await);
-    agent.cancel();
-    let (Ok(candidates), Ok(mapping)) = (candidates, mapping) else { return Nat::Unknown };
-    // The core's lines: `candidate:<foundation> <component> udp <priority> <address> <port> typ <type> …`.
-    let fields: Vec<Vec<&str>> =
-        candidates.iter().map(|line| line.split(' ').collect::<Vec<_>>()).filter(|fields| fields.len() > 7).collect();
-    let hosts: Vec<&str> = fields.iter().filter(|fields| fields[7] == "host").map(|fields| fields[4]).collect();
-    let Some(reflexive) = fields.iter().find(|fields| fields[7] == "srflx") else { return Nat::Blocked };
-    if hosts.contains(&reflexive[4]) {
-        return Nat::Open;
-    }
-    match mapping {
-        Mapping::Independent => Nat::Cone,
-        Mapping::Dependent => Nat::Symmetric,
-        Mapping::Unknown => Nat::Unknown,
-    }
 }
 
 // MARK: Installing

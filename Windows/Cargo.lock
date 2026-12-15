@@ -4302,10 +4302,12 @@ dependencies = [
 name = "pinnace-ffi"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "log",
  "pinnace-core",
  "ring",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "unicode-segmentation",
@@ -4317,6 +4319,7 @@ name = "pinnace-host-windows"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "env_logger",
  "hex",
  "if-addrs",

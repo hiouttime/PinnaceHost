@@ -1,4 +1,5 @@
 import Foundation
+import PinnaceCore
 import SwiftUI
 
 /// How phones find this Mac: the addresses on its own network, of which the person keeps those phones are given, and

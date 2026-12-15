@@ -38,7 +38,7 @@ export global Theme {
     out property <duration> resize: 300ms;
 }
 
-// The host's words (`i18n.rs`), by their key's name. `ready` turns true once the lookup is in, so that what was laid
+// The host's words (`i18n.rs`), by their key in the string catalogs. `ready` turns true once the lookup is in, so that what was laid
 // out before then reads it again.
 export global Words {
     in property <bool> ready;
@@ -450,13 +450,13 @@ export component InstallState inherits HorizontalLayout {
     callback install;
     alignment: end;
     if root.state.done: Done {
-        text: Words.t("Installed");
+        text: Words.t("installed");
     }
     if !root.state.done && root.state.busy: Spinner {
         indeterminate: true;
     }
     if root.installs && !root.state.done && !root.state.busy: Button {
-        text: Words.t("Enable");
+        text: Words.t("enable");
         clicked => {
             root.install();
         }
@@ -499,7 +499,7 @@ component SignIn inherits HorizontalLayout {
     callback clicked;
     alignment: end;
     Button {
-        text: Words.t("SignIn");
+        text: Words.t("signIn");
         primary: true;
         clicked => {
             root.clicked();
@@ -515,12 +515,12 @@ export component TailscaleControls inherits VerticalLayout {
         }
     }
     if Host.tailscale.phase == 1: Busy {
-        text: Words.t("RemoteWaitingForBrowser");
+        text: Words.t("waitingForBrowser");
     }
     if Host.tailscale.phase == 2: Account {
         text: Host.tailscale.summary;
         Button {
-            text: Words.t("SignOut");
+            text: Words.t("signOut");
             clicked => {
                 Host.tailscale-sign-out();
             }
@@ -544,11 +544,11 @@ export component CloudflareControls inherits VerticalLayout {
     if Host.cloudflare.phase == 1: VerticalLayout {
         spacing: 8px;
         for heading[index] in [
-            { title: Words.t("CloudflarePermissionsIntro") },
-            { title: Words.t("CloudflareD1Title"), detail: Words.t("CloudflareD1Detail") },
-            { title: Words.t("CloudflareRealtimeTitle"), detail: Words.t("CloudflareRealtimeDetail") },
-            { title: Words.t("CloudflareAccountTitle"), detail: Words.t("CloudflareAccountDetail") },
-            { title: Words.t("CloudflareOfflineTitle"), detail: Words.t("CloudflareOfflineDetail") },
+            { title: Words.t("permissionsIntro") },
+            { title: Words.t("permissionD1Title"), detail: Words.t("permissionD1Detail") },
+            { title: Words.t("permissionRealtimeTitle"), detail: Words.t("permissionRealtimeDetail") },
+            { title: Words.t("permissionAccountTitle"), detail: Words.t("permissionAccountDetail") },
+            { title: Words.t("permissionOfflineTitle"), detail: Words.t("permissionOfflineDetail") },
         ]: VerticalLayout {
             spacing: 1px;
             Text {
@@ -571,7 +571,7 @@ export component CloudflareControls inherits VerticalLayout {
                 color: Theme.success;
             }
             Hint {
-                text: Words.t("CloudflareFreeTier");
+                text: Words.t("freeTierSummary");
                 horizontal-stretch: 1;
             }
         }
@@ -579,13 +579,13 @@ export component CloudflareControls inherits VerticalLayout {
             alignment: end;
             spacing: 8px;
             Button {
-                text: Words.t("Cancel");
+                text: Words.t("cancel");
                 clicked => {
                     Host.cloudflare-cancel();
                 }
             }
             Button {
-                text: Words.t("RemoteContinue");
+                text: Words.t("continueSignIn");
                 primary: true;
                 clicked => {
                     Host.cloudflare-continue();
@@ -594,11 +594,11 @@ export component CloudflareControls inherits VerticalLayout {
         }
     }
     if Host.cloudflare.phase == 2: Busy {
-        text: Words.t("RemoteWaitingForBrowser");
+        text: Words.t("waitingForBrowser");
         VerticalLayout {
             alignment: center;
             Button {
-                text: Words.t("Cancel");
+                text: Words.t("cancel");
                 clicked => {
                     Host.cloudflare-cancel();
                 }
@@ -606,12 +606,12 @@ export component CloudflareControls inherits VerticalLayout {
         }
     }
     if Host.cloudflare.phase == 3: Busy {
-        text: Words.t("SettingUpResources");
+        text: Words.t("settingUpResources");
     }
     if Host.cloudflare.phase == 4: Account {
         text: Host.cloudflare.account;
         Button {
-            text: Words.t("RemoteTurnOffMenu");
+            text: Words.t("turnOffMenu");
             clicked => {
                 root.choosing = !root.choosing;
             }
@@ -621,8 +621,8 @@ export component CloudflareControls inherits VerticalLayout {
         alignment: end;
         spacing: 4px;
         for choice in [
-            { text: Words.t("RemoteTurnOff"), tint: Theme.text, deleting: false },
-            { text: Words.t("RemoteTurnOffAndDelete"), tint: Theme.critical, deleting: true },
+            { text: Words.t("turnOff"), tint: Theme.text, deleting: false },
+            { text: Words.t("turnOffAndDelete"), tint: Theme.critical, deleting: true },
         ]: TextButton {
             text: choice.text;
             tint: choice.tint;
@@ -633,7 +633,7 @@ export component CloudflareControls inherits VerticalLayout {
         }
     }
     if Host.cloudflare.phase == 5: Busy {
-        text: Words.t("RemoteTurningOff");
+        text: Words.t("turningOff");
     }
     if Host.cloudflare.failure != "": Note {
         text: Host.cloudflare.failure;
@@ -642,7 +642,7 @@ export component CloudflareControls inherits VerticalLayout {
 
 // Shows the pairing code, or puts it away.
 export component PairButton inherits TextButton {
-    text: Host.pairing.open ? Words.t("Cancel") : Words.t("AddNewDeviceButton");
+    text: Host.pairing.open ? Words.t("cancel") : Words.t("addNewDeviceButton");
     clicked => {
         Host.toggle-pairing();
     }
@@ -732,7 +732,7 @@ export component DeviceCard inherits Card {
         HorizontalLayout {
             padding: 14px;
             Text {
-                text: Words.t("NoDevices");
+                text: Words.t("noDevices");
                 color: Theme.tertiary;
                 font-size: 13px;
             }

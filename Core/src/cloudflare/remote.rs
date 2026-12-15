@@ -39,13 +39,15 @@ impl Remote {
     /// expires, which it returns, or the task is dropped. A phone asking to connect waits for the next read, so it
     /// comes every 5 s while `in_session` says no phone is connected and every 30 s while one is, looked at every 5 s
     /// so it comes soon after the last one leaves. The listing is made again every hour, with fresh TURN credentials,
-    /// and the same TURN servers answer relayed attempts that come by any channel.
-    pub async fn run(
+    /// or at the next round when `relist` says to, as when the host's addresses changed; and the same TURN servers
+    /// answer relayed attempts that come by any channel.
+    pub async fn run<InSession: Future<Output = bool>>(
         account: RemoteAccount,
         session: Arc<Session>,
         responder: Arc<Responder>,
         listing: Listing,
-        in_session: impl Fn() -> bool,
+        in_session: impl Fn() -> InSession,
+        relist: impl Fn() -> bool,
         report: impl Fn(RemoteEvent),
     ) -> Error {
         let mailbox = account.mailbox();
@@ -53,7 +55,7 @@ impl Remote {
         loop {
             let round = async {
                 let host = listing();
-                if listed.is_none_or(|at| at.elapsed() >= RELIST) {
+                if relist() || listed.is_none_or(|at| at.elapsed() >= RELIST) {
                     let relays = account.turn_servers().await?;
                     let mut servers = vec![stun_entry()];
                     servers.extend(relays.iter().cloned());
@@ -66,7 +68,7 @@ impl Remote {
                     let SignalBody::Offer(offer) = envelope.body else { continue };
                     let (mailbox, session, own, phone) =
                         (mailbox.clone(), Arc::clone(&session), host.key.clone(), envelope.sender.clone());
-                    responder.answer(offer, envelope.sender, "cloudflare", move |answer| async move {
+                    responder.answer(offer, envelope.sender, "cloudflare".into(), move |answer| async move {
                         mailbox.send(&SignalBody::Answer(answer), &own, &phone, &session.api().await?).await
                     });
                 }
@@ -83,7 +85,7 @@ impl Remote {
             let polled = Instant::now();
             loop {
                 tokio::time::sleep(POLL).await;
-                if !in_session() || polled.elapsed() >= POLL_IN_SESSION {
+                if !in_session().await || polled.elapsed() >= POLL_IN_SESSION {
                     break;
                 }
             }

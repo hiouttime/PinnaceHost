@@ -200,6 +200,14 @@ impl Api {
         Ok(())
     }
 
+    /// The data a GraphQL Analytics query gives, `$name`s bound to `variables`.
+    pub async fn graphql<T: DeserializeOwned>(&self, query: &str, variables: serde_json::Value) -> Result<T, Error> {
+        let url = Url::parse(BASE).and_then(|base| base.join("graphql")).map_err(|error| Error::Malformed(error.to_string()))?;
+        let body = json(&serde_json::json!({ "query": query, "variables": variables }))?;
+        let (_, reply) = send("POST", &url, Some(&self.token), body).await?;
+        data_of(&reply)
+    }
+
     /// The result in a reply's envelope, or the errors Cloudflare gave instead.
     async fn call<T: DeserializeOwned>(
         &self,
@@ -229,6 +237,24 @@ fn result_of<T: DeserializeOwned>(reply: &[u8]) -> Result<Option<T>, Error> {
         return Err(Error::Denied(errors.join("; ")));
     }
     Ok(envelope.result)
+}
+
+/// GraphQL's own envelope.
+#[derive(Deserialize)]
+struct GraphqlReply<T> {
+    data: Option<T>,
+    errors: Option<Vec<Message>>,
+}
+
+/// The data in a GraphQL reply, or the errors it gave instead.
+fn data_of<T: DeserializeOwned>(reply: &[u8]) -> Result<T, Error> {
+    let parsed: Option<GraphqlReply<T>> = serde_json::from_slice(reply).ok();
+    let errors: Vec<&str> =
+        parsed.iter().flat_map(|parsed| parsed.errors.iter().flatten()).map(|error| error.message.as_str()).collect();
+    if !errors.is_empty() {
+        return Err(Error::Denied(errors.join("; ")));
+    }
+    parsed.and_then(|parsed| parsed.data).ok_or_else(|| Error::Malformed(excerpt(reply)))
 }
 
 fn json(value: &impl Serialize) -> Result<Body, Error> {
@@ -280,6 +306,15 @@ mod tests {
         assert_eq!(merged, vec![stun_entry(), turn]);
         assert!(has_relay(&merged));
         assert!(!has_relay(&[stun_entry()]));
+    }
+
+    #[test]
+    fn a_graphql_reply_gives_its_data_or_its_errors() {
+        let data: Vec<u8> = data_of(br#"{"data":[1,2],"errors":null}"#).unwrap();
+        assert_eq!(data, vec![1, 2]);
+        let denied = data_of::<Vec<u8>>(br#"{"data":null,"errors":[{"message":"no access"}]}"#);
+        assert!(matches!(denied, Err(Error::Denied(reason)) if reason == "no access"));
+        assert!(matches!(data_of::<Vec<u8>>(b"<html>"), Err(Error::Malformed(_))));
     }
 
     #[test]

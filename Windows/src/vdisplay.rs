@@ -2,8 +2,10 @@
 //! (an Indirect Display Driver; Windows has no API of its own for one). The operating session's stage is this display:
 //! its pictures are streamed, windows shown from the launcher are moved onto it, and it goes away with the session.
 //!
-//! The display is twice the phone's points in pixels, and Windows scales it as near 200 % as it lets a display of that
-//! size be scaled, so the phone gets a display of its own shape with text as large as Windows allows.
+//! The display is the phone's points in pixels, twice over where the phone shows more than 1.25 pixels a point
+//! (`pixels_per_point`), and Windows scales it as near 200 % or 100 % to match as it lets a display of that size be
+//! scaled, so the phone gets a display of its own shape with text as large as Windows allows, drawn no finer than the
+//! phone shows it.
 //!
 //! The driver keeps a display only while someone pings it (its watchdog, 3 s by default): one that this host left
 //! behind, as when it crashed, goes away on its own.
@@ -66,8 +68,6 @@ const MONITORS: [GUID; 2] = [
 
 /// Windows' scaling steps, in percent, which its display settings take by their place in this list.
 const SCALES: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
-/// The place of 200 % in `SCALES`: twice the phone's points, as a Mac's HiDPI display.
-const WANTED_SCALE: i32 = 4;
 
 /// How long Windows gets to show a display the driver made, and to apply its mode and scaling.
 const SETTLES: Duration = Duration::from_secs(8);
@@ -115,6 +115,14 @@ struct ScaleSet {
 const ADAPTER_ID: &str = "root\\sudomaker\\sudovda";
 /// How many displays there are or are being made: the adapter is enabled while there are any.
 static IN_USE: Mutex<usize> = Mutex::new(0);
+
+/// The GDI names of the displays this host has made and not yet removed.
+static MADE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether the display of GDI name `name` is one this host made, rather than one of the PC's own monitors.
+pub fn is_ours(name: &str) -> bool {
+    MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().any(|made| made == name)
+}
 /// How long a removed display's handles on the driver get to close before its adapter is disabled.
 const ADAPTER_IDLE: Duration = Duration::from_secs(2);
 /// The longest side a display is made with, in points: 4096 pixels, past the biggest tablet's.
@@ -344,23 +352,25 @@ pub struct VirtualDisplay {
     /// of them comes or goes, which `settle` undoes.
     source: (LUID, u32),
     mode: (u32, u32, u32),
+    /// The place in `SCALES` of the scaling it is made at: 100 % or 200 %, as many pixels a point as it has.
+    scale: i32,
     pinging: Arc<AtomicBool>,
     /// Its hold on the adapter, let go after the display is removed.
     _claim: Claim,
 }
 
 impl VirtualDisplay {
-    /// Makes a display for a phone of `points`, at `fps`, as monitor `slot` (0 or 1) of the two this host has. Slow:
-    /// Windows takes a second or two to show it. Call off the async threads.
-    pub fn create(points: DisplaySize, fps: u32, slot: usize) -> anyhow::Result<Self> {
+    /// Makes a display for a phone of `points`, `pixels_per_point` (1 or 2) of them, at `fps`, as monitor `slot` (0 or
+    /// 1) of the two this host has. Slow: Windows takes a second or two to show it. Call off the async threads.
+    pub fn create(points: DisplaySize, pixels_per_point: u32, fps: u32, slot: usize) -> anyhow::Result<Self> {
         let started = Instant::now();
         let claim = Claim::take()?;
         let driver = Arc::new(Driver::open()?);
         let monitor = MONITORS[slot % MONITORS.len()];
-        // Twice the points in pixels, as even numbers, which every encoder takes.
-        // A phone says how big it is; a size past any phone's or tablet's is cut down, not asked of the driver.
-        let width = ((points.width.0.clamp(320, MAX_POINTS) as u32) * 2 + 1) & !1;
-        let height = ((points.height.0.clamp(320, MAX_POINTS) as u32) * 2 + 1) & !1;
+        // As even numbers, which every encoder takes. A phone says how big it is; a size past any phone's or tablet's
+        // is cut down, not asked of the driver.
+        let width = ((points.width.0.clamp(320, MAX_POINTS) as u32) * pixels_per_point + 1) & !1;
+        let height = ((points.height.0.clamp(320, MAX_POINTS) as u32) * pixels_per_point + 1) & !1;
         let mut params = AddParams {
             width,
             height,
@@ -387,14 +397,17 @@ impl VirtualDisplay {
             name: String::new(),
             source: (LUID::default(), 0),
             mode: (width, height, params.refresh_rate),
+            // 200 % is the fifth step.
+            scale: if pixels_per_point == 2 { 4 } else { 0 },
             pinging,
             _claim: claim,
         };
         let (source, name) = display.wait_for_source(added)?;
         display.name = name.clone();
+        MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(name.clone());
         display.source = source;
         set_mode(&name, width, height, params.refresh_rate);
-        let scale = set_scale(source);
+        let scale = set_scale(source, display.scale);
         display.stage = wait_for_stage(&name, width, height, scale)?;
         log::info!(
             "Made a {width}x{height} display at {} % for the phone's {}x{} points, {name}, in {} ms",
@@ -433,7 +446,7 @@ impl VirtualDisplay {
             (now.scale * 100.0).round()
         );
         set_mode(&self.name, width, height, fps);
-        let scale = set_scale(self.source);
+        let scale = set_scale(self.source, self.scale);
         self.stage = wait_for_stage(&self.name, width, height, scale).ok()?;
         Some(self.stage)
     }
@@ -469,6 +482,7 @@ impl Drop for VirtualDisplay {
             log::warn!("SudoVDA didn't remove the phone's display: {error}; its watchdog will");
         }
         self.pinging.store(false, Ordering::Relaxed);
+        MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|made| *made != self.name);
         log::info!("Removed the phone's display");
     }
 }
@@ -486,6 +500,12 @@ fn start_pinging(driver: Arc<Driver>, pinging: Arc<AtomicBool>) {
             }
         })
         .expect("a thread for the display's pings");
+}
+
+/// The pixels a point of the display for a phone that shows `scale` pixels a point of it: finer pixels than the phone
+/// shows would only be scaled away there.
+pub fn pixels_per_point(scale: f64) -> u32 {
+    if scale >= 1.25 { 2 } else { 1 }
 }
 
 /// The active source showing target `target` of adapter `adapter`, with its GDI name.
@@ -557,8 +577,8 @@ fn set_mode(name: &str, width: u32, height: u32, fps: u32) {
     }
 }
 
-/// Scales `source` as near 200 % as Windows lets it, and returns the scaling it gets.
-fn set_scale((adapter, id): (LUID, u32)) -> f64 {
+/// Scales `source` as near the `wanted` place in `SCALES` as Windows lets it, and returns the scaling it gets.
+fn set_scale((adapter, id): (LUID, u32), wanted: i32) -> f64 {
     let header = |kind: i32, size: usize| DISPLAYCONFIG_DEVICE_INFO_HEADER {
         r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(kind),
         size: size as u32,
@@ -573,7 +593,7 @@ fn set_scale((adapter, id): (LUID, u32)) -> f64 {
     }
     // Places in `SCALES`: the recommended one is `-min` from the start.
     let recommended = -range.min;
-    let wanted = WANTED_SCALE.min(recommended + range.max).max(0);
+    let wanted = wanted.min(recommended + range.max).max(0);
     let set = ScaleSet { header: header(-4, size_of::<ScaleSet>()), scale: wanted - recommended };
     // SAFETY: as above.
     if wanted != recommended + range.current && unsafe { DisplayConfigSetDeviceInfo(&set.header) } != 0 {
@@ -649,11 +669,11 @@ mod tests {
         }
         let _ = env_logger::builder().is_test(true).filter_level(log::LevelFilter::Debug).try_init();
         let wide = DisplaySize { width: Integer(1180), height: Integer(820) };
-        let display = VirtualDisplay::create(wide, 60, 0).expect("a display");
+        let display = VirtualDisplay::create(wide, 2, 60, 0).expect("a display");
         assert_eq!((display.stage().width, display.stage().height), (2360, 1640));
         // The phone turns: the other slot's display, in the other shape, comes before this one goes.
         let tall = DisplaySize { width: Integer(393), height: Integer(852) };
-        let turned = VirtualDisplay::create(tall, 60, 1).expect("a turned display");
+        let turned = VirtualDisplay::create(tall, 2, 60, 1).expect("a turned display");
         println!("{:?} then {:?}", display.stage(), turned.stage());
         assert_eq!((turned.stage().width, turned.stage().height), (786, 1704));
         let wide_left = display.stage().left;

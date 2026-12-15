@@ -1,7 +1,8 @@
 //! Signing in to the person's Cloudflare account with the Authorization Code flow and PKCE, which Cloudflare requires
 //! of native apps: there is no client secret, and the code comes back to a listener on 127.0.0.1 (RFC 8252), which
-//! Cloudflare matches whatever its port, so long as it has no path. The client must allow the `refresh_token` grant
-//! and the `offline_access` scope, or every sign-in lasts only as long as its first access token.
+//! Cloudflare matches whatever its port, so long as it has no path, or to a page the client registered, which hands it
+//! on to a phone's own scheme. The client must allow the `refresh_token` grant and the `offline_access` scope, or
+//! every sign-in lasts only as long as its first access token.
 
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -79,23 +80,24 @@ impl OAuth {
     pub async fn sign_in(&self, open: impl FnOnce(&str)) -> Result<Tokens, Error> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|error| Error::Network(error.to_string()))?;
         let port = listener.local_addr().map_err(|error| Error::Network(error.to_string()))?.port();
-        let redirect = format!("http://127.0.0.1:{port}");
+        let pending = self.sign_in_at(&format!("http://127.0.0.1:{port}"));
+        open(&pending.url);
+        let query = wait_for_redirect(listener, &pending.state).await?;
+        pending.finish(&query).await
+    }
+
+    /// Starts a sign-in with Cloudflare coming back to `redirect`, which the client must have registered exactly: the
+    /// person is shown the consent page at the sign-in's `url`, and `finish_at` takes the URL the redirect ended at.
+    pub fn sign_in_at(&self, redirect: &str) -> PendingSignIn {
         let verifier = random_string();
         let state = random_string();
-        open(&self.authorize_url(&redirect, &challenge(&verifier), &state));
-        let query = wait_for_redirect(listener, &state).await?;
-        if let Some(error) = query.get("error") {
-            return Err(Error::Denied(query.get("error_description").unwrap_or(error).clone()));
+        PendingSignIn {
+            url: self.authorize_url(redirect, &challenge(&verifier), &state),
+            oauth: self.clone(),
+            redirect: redirect.to_owned(),
+            verifier,
+            state,
         }
-        let code = query.get("code").ok_or_else(|| Error::Malformed("The redirect has no authorization code".into()))?;
-        self.request_tokens(&[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", &redirect),
-            ("code_verifier", &verifier),
-            ("client_id", &self.client_id),
-        ])
-        .await
     }
 
     /// New tokens for `tokens`, whose refresh token Cloudflare replaces with each use.
@@ -144,6 +146,44 @@ impl OAuth {
         let given = fields.iter().find(|(name, _)| *name == "refresh_token").map(|(_, value)| (*value).to_owned());
         let refresh_token = parsed.refresh_token.or(given).ok_or(Error::NoRefreshToken)?;
         Ok(Tokens { access_token, refresh_token, expiry: now() + parsed.expires_in.unwrap_or(0) })
+    }
+}
+
+/// A sign-in waiting for the person on Cloudflare's consent page, at `url`.
+pub struct PendingSignIn {
+    pub url: String,
+    oauth: OAuth,
+    redirect: String,
+    verifier: String,
+    state: String,
+}
+
+impl PendingSignIn {
+    /// The tokens, from the URL the redirect ended at: the page at the redirect, or the app's own scheme once that page
+    /// handed it on with the same query.
+    pub async fn finish_at(&self, callback: &str) -> Result<Tokens, Error> {
+        let url = Url::parse(callback).map_err(|error| Error::Malformed(error.to_string()))?;
+        self.finish(&url.query_pairs().into_owned().collect()).await
+    }
+
+    async fn finish(&self, query: &HashMap<String, String>) -> Result<Tokens, Error> {
+        // Checked before the error too: a redirect with another state didn't come from this request.
+        if query.get("state") != Some(&self.state) {
+            return Err(Error::Malformed("The redirect's state isn't this sign-in's".into()));
+        }
+        if let Some(error) = query.get("error") {
+            return Err(Error::Denied(query.get("error_description").unwrap_or(error).clone()));
+        }
+        let code = query.get("code").ok_or_else(|| Error::Malformed("The redirect has no authorization code".into()))?;
+        self.oauth
+            .request_tokens(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", &self.redirect),
+                ("code_verifier", &self.verifier),
+                ("client_id", &self.oauth.client_id),
+            ])
+            .await
     }
 }
 
@@ -279,6 +319,18 @@ mod tests {
         assert_eq!(query["scope"].split(' ').count(), DEFAULT_SCOPES.len());
         assert_eq!(query["code_challenge_method"], "S256");
         assert_eq!(query["state"], "st");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_from_another_sign_in_is_turned_down() {
+        let pending = OAuth::new("client".into()).sign_in_at("https://pinnace.app/oauth");
+        let url = Url::parse(&pending.url).unwrap();
+        let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(query["redirect_uri"], "https://pinnace.app/oauth");
+        let other = pending.finish_at("pinnace://oauth?code=c&state=other").await;
+        assert!(matches!(other, Err(Error::Malformed(_))));
+        let refused = pending.finish_at(&format!("pinnace://oauth?error=access_denied&state={}", query["state"])).await;
+        assert!(matches!(refused, Err(Error::Denied(reason)) if reason == "access_denied"));
     }
 
     #[test]

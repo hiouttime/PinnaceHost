@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
     AudioCodec, AuthenticationFailure, Blob, ClientInfo, CodeRejection, ControlRequest, ControlResponse, Controller,
-    Failure, HostFeature, HostInfo, HostPlatform, InputEvent, Integer, MacUser, MenuSource, PasskeyRole, ROUNDS,
+    DisplayMode, Failure, HostFeature, HostInfo, HostPlatform, InputEvent, Integer, MacUser, MenuSource, PasskeyRole, ROUNDS,
     RelayPhase as Phase, SessionOptions, SessionRole, UnlockFailure, UnlockTarget, VideoCodec, decode_input,
     decode_receiver_report, decode_request, device_name, passkey_bit, passkey_commitment, passkey_opens,
 };
+use pinnace_ffi::trust::CodeAttempt;
 use pinnace_ffi::{Connection, Frame};
 use rand::RngCore;
 use tokio::sync::{mpsc, watch};
@@ -23,7 +24,7 @@ use crate::desk::{self, Desk};
 use crate::input::Injector;
 use crate::server::Host;
 use crate::stream::{self, Streamer};
-use crate::trust::{CodeAttempt, Standing};
+use crate::trust::Standing;
 use crate::hub::{Joined, Told};
 
 /// How long a host waits for the phone to be let in.
@@ -116,7 +117,7 @@ struct Session {
     max_bitrate: i64,
     max_fps: i64,
     /// What the hub said before `sessionReady`, for the session to start with.
-    held_stage: Option<Stage>,
+    held_stage: Option<(Stage, DisplayMode)>,
     held_controller: Option<Controller>,
 }
 
@@ -369,11 +370,11 @@ impl Session {
                     let _ = events.send(Event::Preview(crate::preview::jpeg().unwrap_or_default()));
                 });
             }
-            ControlRequest::ResizeDisplay(size) => {
+            ControlRequest::ResizeDisplay(request) => {
                 // Only the operating phone reshapes the stage, and every phone hears the new one. The PC's own monitor
                 // keeps its size: the phone hears it as it is.
                 let fps = self.max_fps.clamp(30, 240) as u32;
-                if let Some(stage) = self.host.hub.resize(self.id, size, fps) {
+                if let Some(stage) = self.host.hub.resize(self.id, request, fps) {
                     self.send_control(ControlResponse::Display(stage.points()), false);
                 }
             }
@@ -382,14 +383,18 @@ impl Session {
                     streamer.request_keyframe();
                 }
             }
-            // `frameSpread` paces a frame's packets across frame intervals; this host sends each frame as it comes.
-            ControlRequest::SetMaxBitrate { bitrate, max_fps, .. } => {
-                self.max_bitrate = bitrate.0;
+            // `frameSpread` paces a frame's packets across frame intervals, and `fitsContent` holds the bitrate back once
+            // the picture looks right; this host sends each frame as it comes, at the bitrate the network allows.
+            ControlRequest::SetStream(options) => {
+                self.max_bitrate = options.max_bitrate.0;
                 if let Some(streamer) = &self.streamer {
-                    streamer.set_max_bitrate(bitrate.0);
+                    streamer.set_max_bitrate(options.max_bitrate.0);
+                }
+                if let Some(audio) = &self.audio {
+                    audio.set_on(options.audio);
                 }
                 // A new frame rate needs a new encoder, so the stream starts over at it.
-                if let Some(fps) = max_fps.map(|fps| fps.0).filter(|fps| *fps != self.max_fps) {
+                if let Some(fps) = options.max_fps.map(|fps| fps.0).filter(|fps| *fps != self.max_fps) {
                     self.max_fps = fps;
                     if let (Some(streamer), Some(stage)) = (self.streamer.take(), self.stage) {
                         streamer.stop();
@@ -411,11 +416,6 @@ impl Session {
                 self.left = true;
                 self.stopped = true;
             }
-            ControlRequest::SetAudio { on } => {
-                if let Some(audio) = &self.audio {
-                    audio.set_on(on);
-                }
-            }
             ControlRequest::FetchLauncher { cached_icons } => self.fetch_launcher(cached_icons),
             ControlRequest::FetchMenuBar {} => self.tell_desk(desk::Request::FetchMenuBar),
             ControlRequest::FetchMenu { source: MenuSource::Bar { pid, index } } => {
@@ -430,7 +430,6 @@ impl Session {
             ControlRequest::OpenApp { path } => self.tell_desk(desk::Request::OpenApp(path)),
             ControlRequest::ShowWindow { id } => self.tell_desk(desk::Request::ShowWindow(id)),
             ControlRequest::CloseWindow { id } => self.tell_desk(desk::Request::CloseWindow(id)),
-            ControlRequest::SetFitsContent { .. } => {}
             ControlRequest::SetPasteboard { text } => {
                 if !self.observing && text.len() <= crate::clipboard::MAX_TEXT {
                     tokio::task::spawn_blocking(move || {
@@ -474,9 +473,7 @@ impl Session {
         let reply = match request {
             // A PC has no Touch Bar.
             ControlRequest::FetchTouchBar {} => Some(ControlResponse::TouchBar { pid: 0, items: vec![] }),
-            ControlRequest::PressTouchBarItem { .. } | ControlRequest::SetTouchBarValue { .. } => {
-                Some(ControlResponse::TouchBarFailed { failure: not_here() })
-            }
+            ControlRequest::TouchBarItem { .. } => Some(ControlResponse::TouchBarFailed { failure: not_here() }),
             // The taskbar's jump lists aren't read yet.
             ControlRequest::FetchMenu { source: MenuSource::Dock { .. } }
             | ControlRequest::PressMenuItem { source: MenuSource::Dock { .. }, .. } => {
@@ -574,10 +571,9 @@ impl Session {
     /// Checks `password` as the login password, then types it into the lock screen. The screen unlocking is the answer,
     /// which the desktop tells; a wrong or refused password is answered here.
     fn unlock(&mut self, password: String) {
-        let (trust, key, source, events) =
-            (Arc::clone(&self.host.trust), self.peer_key.clone(), self.source.clone(), self.events.clone());
+        let (trust, key, events) = (Arc::clone(&self.host.trust), self.peer_key.clone(), self.events.clone());
         tokio::spawn(async move {
-            match trust.check_unlock(&key, &source, password).await {
+            match trust.check_unlock(&key, password).await {
                 Ok(password) => {
                     log::info!("Unlocking the screen for {key}");
                     crate::input::type_into_lock_screen(password);
@@ -612,7 +608,7 @@ impl Session {
     /// bit.
     fn begin_code_attempt(&mut self, phone_commitment: Vec<u8>) {
         match self.host.trust.begin_code_attempt(self.id) {
-            CodeAttempt::Check(code) => self.commit(code, 0, phone_commitment),
+            CodeAttempt::Check { code } => self.commit(code, 0, phone_commitment),
             CodeAttempt::TooSoon => {
                 self.admission = Admission::AwaitingCode;
                 self.send_control(ControlResponse::CodeRejected { reason: CodeRejection::TooSoon }, false);
@@ -724,10 +720,9 @@ impl Session {
     fn admit(&mut self, password: String, client: ClientInfo, paired: bool) {
         self.admission = Admission::Finishing;
         log::info!("Client {} gave the password as {} from {}", self.id, client.name, self.source);
-        let (trust, key, source, events) =
-            (Arc::clone(&self.host.trust), self.peer_key.clone(), self.source.clone(), self.events.clone());
+        let (trust, key, events) = (Arc::clone(&self.host.trust), self.peer_key.clone(), self.events.clone());
         tokio::spawn(async move {
-            let failure = trust.admit(&key, &source, &client, password, paired).await;
+            let failure = trust.admit(&key, &client, password, paired).await;
             let _ = events.send(Event::Admitted { failure, paired });
         });
     }
@@ -757,12 +752,14 @@ impl Session {
     fn begin_session(&mut self, options: SessionOptions, role: SessionRole) {
         self.session_started = true;
         log::info!(
-            "Client {} begins a session: {}x{} max {} bps, {} fps, video {:?}, audio {:?}, {:?}",
+            "Client {} begins a session: {}x{} {:?} at {}, max {} bps, {} fps, video {:?}, audio {:?}, {:?}",
             self.id,
-            options.display.width.0,
-            options.display.height.0,
-            options.max_bitrate.0,
-            options.max_fps.map_or(60, |fps| fps.0),
+            options.display.size.width.0,
+            options.display.size.height.0,
+            options.display.mode,
+            options.display.scale,
+            options.stream.max_bitrate.0,
+            options.stream.max_fps.map_or(60, |fps| fps.0),
             options.video_codecs,
             options.audio_codecs,
             role
@@ -786,7 +783,7 @@ impl Session {
             .into_iter()
             .find(|device| device.key == self.peer_key)
             .map_or_else(|| "Another device".to_owned(), |device| device.shown_name().to_owned());
-        let fps = options.max_fps.map_or(60, |fps| fps.0).clamp(30, 240) as u32;
+        let fps = options.stream.max_fps.map_or(60, |fps| fps.0).clamp(30, 240) as u32;
         let operate = role == SessionRole::Control;
         let tell_events = self.events.clone();
         tokio::spawn(async move {
@@ -818,7 +815,7 @@ impl Session {
         self.connection.enter_session();
         self.session_ready = true;
         // What changed since the hub answered came as `Told`s, which were held off until now.
-        let stage = self.held_stage.take().unwrap_or(joined.stage);
+        let (stage, mode) = self.held_stage.take().unwrap_or((joined.stage, joined.mode));
         let controller = self.held_controller.take().unwrap_or(joined.controller);
         self.stage = Some(stage);
         self.observing = controller != Controller::You {};
@@ -837,11 +834,12 @@ impl Session {
         }
         // The PC's sound, in Opus: AAC-ELD has no encoder on Windows, so a phone that takes only that gets none.
         if audio_codec == AudioCodec::Opus {
-            self.audio = Some(Audio::start(options.audio, self.control.clone()));
+            self.audio = Some(Audio::start(options.stream.audio, self.control.clone()));
         }
         let events = self.events.clone();
         self.desk = Some(Desk::start(
             stage,
+            mode,
             !self.observing,
             self.user(),
             Box::new(move |response| {
@@ -849,8 +847,8 @@ impl Session {
             }),
         ));
         self.video_codec = Some(video_codec);
-        self.max_bitrate = options.max_bitrate.0;
-        self.max_fps = options.max_fps.map_or(60, |fps| fps.0);
+        self.max_bitrate = options.stream.max_bitrate.0;
+        self.max_fps = options.stream.max_fps.map_or(60, |fps| fps.0);
         self.start_streaming(stage);
     }
 
@@ -946,7 +944,6 @@ impl Session {
             injector.stop();
             self.injector = Some(Injector::start(stage));
         }
-        self.tell_desk(desk::Request::Restage(stage));
         self.start_streaming(stage);
     }
 
@@ -955,7 +952,7 @@ impl Session {
         if self.phase() != Phase::Session {
             // Before `sessionReady`, kept for it: the phone reads the handshake strictly in order.
             match told {
-                Told::Stage { stage, .. } => self.held_stage = Some(stage),
+                Told::Stage { stage, mode, .. } => self.held_stage = Some((stage, mode)),
                 Told::Controller(controller) => self.held_controller = Some(controller),
                 // Copied before the session was ready: the phone pastes what it has.
                 Told::Pasteboard(_) => {}
@@ -963,10 +960,11 @@ impl Session {
             return;
         }
         match told {
-            Told::Stage { stage, resized } => {
+            Told::Stage { stage, mode, resized } => {
                 if self.stage != Some(stage) {
                     self.move_stage(stage);
                 }
+                self.tell_desk(desk::Request::Restage(stage, mode));
                 if resized {
                     self.send_control(ControlResponse::Display(stage.points()), false);
                 }

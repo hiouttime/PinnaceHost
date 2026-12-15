@@ -1,5 +1,6 @@
 import Foundation
 import PinnaceCloudflare
+import PinnaceCore
 import SwiftUI
 
 /// Cloudflare remote relay controls, OAuth permission breakdown, and quota meters shared by `HostPanel` and `SetupNetworkStep`.
@@ -26,7 +27,7 @@ struct RemoteSection: View {
         progress(.Remote.waitingForBrowser, cancellable: true)
       case .settingUp:
         progress(.Remote.settingUpResources, cancellable: false)
-      case .on(let account):
+      case .on(let accountName):
         usage
           .task { remote.refreshUsage() }
         HStack {
@@ -44,7 +45,7 @@ struct RemoteSection: View {
           .controlSize(.small)
           .fixedSize()
         }
-        .help(account.account.name)
+        .help(accountName)
       case .turningOff:
         progress(.Remote.turningOff, cancellable: false)
       }
@@ -124,7 +125,7 @@ struct RemoteSection: View {
         .font(.caption)
         .foregroundStyle(.secondary)
     case .failure(let error):
-      Text(.Remote.usageFailed(detail: error.localizedDescription))
+      Text(.Remote.usageFailed(detail: String(localized: error.message)))
         .font(.caption)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)

@@ -129,7 +129,7 @@ component Connections inherits Tab {
             index: 0;
             expanded <=> root.expanded;
             way: Way.lan;
-            title: Words.t("LocalNetwork");
+            title: Words.t("localNetwork");
             channel: Host.lan;
             for address in Host.addresses: HorizontalLayout {
                 spacing: 4px;
@@ -148,7 +148,7 @@ component Connections inherits Tab {
                 }
             }
             if Host.addresses.length == 0: Hint {
-                text: Words.t("NoLocalNetwork");
+                text: Words.t("noLocalNetwork");
             }
             Divider { }
             HorizontalLayout {
@@ -168,7 +168,7 @@ component Connections inherits Tab {
             title: "Tailscale";
             channel: Host.tailnet;
             Hint {
-                text: Words.t("TailscaleHint");
+                text: Words.t("tailscaleHint");
             }
             TailscaleControls { }
         }
@@ -179,7 +179,7 @@ component Connections inherits Tab {
             title: "Cloudflare";
             channel: Host.remote;
             Hint {
-                text: Words.t("CloudflareHint");
+                text: Words.t("cloudflareHint");
             }
             CloudflareControls { }
         }
@@ -187,7 +187,7 @@ component Connections inherits Tab {
             index: 3;
             expanded <=> root.expanded;
             glyph: "\u{E701}";
-            title: Words.t("NatTitle");
+            title: Words.t("natTitle");
             channel: Host.nat;
             if Host.nat-detail != "": Hint {
                 text: Host.nat-detail;
@@ -195,7 +195,7 @@ component Connections inherits Tab {
             HorizontalLayout {
                 spacing: 8px;
                 if Host.nat-improve: TextButton {
-                    text: Words.t("NatImprove");
+                    text: Words.t("natImprove");
                     clicked => {
                         Host.nat-help();
                     }
@@ -204,7 +204,7 @@ component Connections inherits Tab {
                     horizontal-stretch: 1;
                 }
                 Button {
-                    text: Words.t("NatProbeAgain");
+                    text: Words.t("natProbeAgain");
                     enabled: !Host.nat-probing;
                     clicked => {
                         Host.probe();
@@ -221,7 +221,7 @@ component Devices inherits Tab {
     in-out property <string> renaming;
     spacing: 6px;
     Caption {
-        text: Words.t("PairedManually");
+        text: Words.t("pairedManually");
         PairButton { }
     }
     DeviceCard {
@@ -318,11 +318,11 @@ component Devices inherits Tab {
 component Settings inherits Tab {
     spacing: 6px;
     Caption {
-        text: Words.t("PermissionsAndExtensions");
+        text: Words.t("permissionsAndExtensions");
     }
     Card {
         Row {
-            title: Words.t("SystemService");
+            title: Words.t("systemService");
             detail: Host.service.detail;
             note: Host.service.note;
             InstallState {
@@ -335,7 +335,7 @@ component Settings inherits Tab {
         }
         Divider { }
         Row {
-            title: Words.t("VirtualDisplay");
+            title: Words.t("virtualDisplay");
             note: Host.display.note;
             InstallState {
                 state: Host.display;
@@ -348,12 +348,12 @@ component Settings inherits Tab {
     }
     Caption {
         padding-top: 6px;
-        text: Words.t("General");
+        text: Words.t("general");
     }
     Card {
         // The system service opens the host, so only its host has this.
         if Host.service.done: Row {
-            title: Words.t("OpenAtStartup");
+            title: Words.t("openAtLogin");
             Switch {
                 checked: Host.opens-at-startup;
                 toggled => {
@@ -363,7 +363,7 @@ component Settings inherits Tab {
         }
         if Host.service.done: Divider { }
         Row {
-            title: Words.t("AutomaticUpdates");
+            title: Words.t("automaticUpdates");
             Switch {
                 checked: Host.updates.automatic;
                 toggled => {
@@ -412,7 +412,7 @@ component UpdateStatus inherits HorizontalLayout {
     if Host.updates.phase == 0 || Host.updates.phase == 5: VerticalLayout {
         alignment: center;
         TextButton {
-            text: Words.t("CheckForUpdates");
+            text: Words.t("checkForUpdates");
             clicked => {
                 Host.check-for-updates();
             }
@@ -597,7 +597,7 @@ export component Flyout inherits Window {
                                     }
                                 }
                                 Hint {
-                                    text: Host.listening ? Words.t("Running") : Words.t("StatusError");
+                                    text: Host.listening ? Words.t("running") : Words.t("statusError");
                                     wrap: no-wrap;
                                     horizontal-stretch: 1;
                                 }
@@ -666,7 +666,7 @@ export component Flyout inherits Window {
                     padding-left: 12px;
                     padding-right: 12px;
                     Picker {
-                        items: [Words.t("TabConnections"), Words.t("TabDevices"), Words.t("TabSettings")];
+                        items: [Words.t("tabConnections"), Words.t("tabDevices"), Words.t("tabSettings")];
                         selected <=> root.tab;
                     }
                 }
@@ -693,7 +693,7 @@ export component Flyout inherits Window {
                         VerticalLayout {
                             alignment: center;
                             TextButton {
-                                text: Words.t("Quit");
+                                text: Words.t("quit");
                                 tint: Theme.secondary;
                                 clicked => {
                                     root.quit();
