@@ -131,25 +131,15 @@ impl AgentConn {
         best.cloned()
     }
 
+    /// Pinnace: the succeeded pair whose checks came back soonest, then the one of highest priority. A router with
+    /// several lines puts each pair on one of them, by its addresses and ports, which priority knows nothing of.
     pub(crate) async fn get_best_valid_candidate_pair(&self) -> Option<Arc<CandidatePair>> {
-        let mut best: Option<&Arc<CandidatePair>> = None;
-
         let checklist = self.checklist.lock().await;
-        for p in &*checklist {
-            if p.state.load(Ordering::SeqCst) != CandidatePairState::Succeeded as u8 {
-                continue;
-            }
-
-            if let Some(b) = &mut best {
-                if b.priority() < p.priority() {
-                    *b = p;
-                }
-            } else {
-                best = Some(p);
-            }
-        }
-
-        best.cloned()
+        checklist
+            .iter()
+            .filter(|p| p.state.load(Ordering::SeqCst) == CandidatePairState::Succeeded as u8)
+            .min_by_key(|p| (p.rtt_ns.load(Ordering::SeqCst), std::cmp::Reverse(p.priority())))
+            .cloned()
     }
 
     /// Returns the number of bytes sent.

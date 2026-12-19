@@ -20,7 +20,8 @@ use super::keys::{PrivateKey, TailnetState, format_prefixed_key, parse_prefixed_
 use super::noise::ClientHandshake;
 use super::tls_http::{CertVerify, dial_stream, http1_request, http1_upgrade};
 
-/// Advertises modern `HomeDERP` (`>= 111`), compact `AllowedIPs` (`>= 112`), and Peer Relay client/alloc (`>= 121`).
+/// Advertises modern `HomeDERP` (`>= 111`, though Tailscale still sends the legacy `DERP`: see `WireNode::home`),
+/// compact `AllowedIPs` (`>= 112`), and Peer Relay client/alloc (`>= 121`).
 pub const CAPABILITY_VERSION: u16 = 121;
 pub const RELAY_CAPABLE_VERSION: u16 = 121;
 const RELAY_TARGET_SUFFIX: &str = "/cap/relay-target";
@@ -241,7 +242,9 @@ pub struct WireNode {
     #[serde(rename = "Endpoints", default)]
     pub endpoints: Vec<String>,
     #[serde(rename = "HomeDERP", default)]
-    pub home_derp: u16,
+    home_derp: u16,
+    #[serde(rename = "DERP", default)]
+    legacy_derp: String,
     #[serde(rename = "Online", default)]
     pub online: Option<bool>,
     #[serde(rename = "Expired", default)]
@@ -250,6 +253,18 @@ pub struct WireNode {
     pub machine_authorized: Option<bool>,
     #[serde(rename = "Hostinfo", default)]
     pub hostinfo: WireNodeHostinfo,
+}
+
+impl WireNode {
+    /// The home DERP region. Tailscale's control server still sends it only in the legacy
+    /// `"DERP": "127.3.3.40:<region>"` (seen 2026-12 at capability 121), so that is read when `HomeDERP` is missing, as
+    /// Tailscale's `upgradeNode` does.
+    fn home(&self) -> u16 {
+        if self.home_derp != 0 {
+            return self.home_derp;
+        }
+        self.legacy_derp.strip_prefix("127.3.3.40:").and_then(|region| region.parse().ok()).unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -296,6 +311,15 @@ pub struct PeerInfo {
 }
 
 impl PeerInfo {
+    /// What the control server says of the peer being online, for the logs.
+    pub fn presence(&self) -> &'static str {
+        match self.online {
+            Some(true) => "online",
+            Some(false) => "offline",
+            None => "not known to be online",
+        }
+    }
+
     fn from_wire(w: &WireNode) -> Option<Self> {
         if w.expired {
             return None;
@@ -307,7 +331,6 @@ impl PeerInfo {
         let disco_key = parse_prefixed_key(&w.disco_key, "discokey").unwrap_or([0u8; 32]);
         let (ipv4, ipv6) = parse_node_ips(&w.addresses);
         let endpoints = w.endpoints.iter().filter_map(|s| s.parse::<SocketAddr>().ok()).collect();
-        let home_derp = w.home_derp;
         let short_name = w
             .name
             .trim_end_matches('.')
@@ -328,7 +351,7 @@ impl PeerInfo {
             ipv4,
             ipv6,
             endpoints,
-            home_derp,
+            home_derp: w.home(),
             online: w.online,
         })
     }
@@ -381,8 +404,9 @@ impl NetMapSnapshot {
             if v6.is_some() {
                 self.ipv6 = v6;
             }
-            if self_node.home_derp != 0 {
-                self.home_derp = self_node.home_derp;
+            let home = self_node.home();
+            if home != 0 {
+                self.home_derp = home;
             }
         }
         if let Some(login) = self.user_logins.get(&self.self_user_id) {

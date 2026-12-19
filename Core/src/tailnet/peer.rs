@@ -1,10 +1,9 @@
 //! What the node knows of one peer: its WireGuard session and its direct, relay and DERP paths.
 
+use std::collections::VecDeque;
+use std::fmt;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-use tokio::sync::Notify;
 
 use crate::transport::{self, PathKind};
 
@@ -14,7 +13,63 @@ use super::probe::RelayEndpoint;
 use super::wireguard::WgPeerSession;
 use super::{MAX_MAPPINGS, MAX_PEER_ENDPOINTS, PROBE_COOLDOWN};
 
+/// A flow stays the direct path this long after we last heard over it, and is forgotten after.
 const DIRECT_PATH_TTL: Duration = Duration::from_secs(40);
+/// A ping unanswered this long is given up.
+const PING_TIMEOUT: Duration = Duration::from_secs(5);
+/// A flow's round trip is the shortest of its latest this many: the flow carrying a stream queues behind it, and its
+/// shortest is the one that queued least.
+const RTT_SAMPLES: usize = 4;
+/// A flow takes the direct path over only when it is a fifth faster and this much, so two flows on one line, timed
+/// apart, don't trade places.
+const SWITCH_MARGIN: Duration = Duration::from_millis(10);
+
+/// A UDP flow to a peer: from our socket `lane` of the address's family, to one of its addresses. A router with several
+/// lines puts each flow on one of them, by its addresses and ports.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct Flow {
+    pub(super) lane: usize,
+    pub(super) addr: SocketAddr,
+}
+
+impl Flow {
+    /// The flow to a peer relay, which is bound from our first socket.
+    pub(super) fn to_relay(addr: SocketAddr) -> Self {
+        Self { lane: 0, addr }
+    }
+}
+
+impl fmt::Display for Flow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} from socket {}", self.addr, self.lane)
+    }
+}
+
+/// A flow we heard the peer over, and its latest round trips, oldest first.
+struct FlowStat {
+    flow: Flow,
+    heard: Instant,
+    rtts: VecDeque<Duration>,
+}
+
+impl FlowStat {
+    fn rtt(&self) -> Option<Duration> {
+        self.rtts.iter().min().copied()
+    }
+
+    /// Adds a round trip, giving the flow's after it.
+    fn time(&mut self, rtt: Duration) -> Duration {
+        if self.rtts.len() == RTT_SAMPLES {
+            self.rtts.pop_front();
+        }
+        self.rtts.push_back(rtt);
+        self.rtts.iter().copied().fold(rtt, Duration::min)
+    }
+
+    fn is_live(&self) -> bool {
+        self.heard.elapsed() < DIRECT_PATH_TTL
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct ActiveRelay {
@@ -41,14 +96,14 @@ impl PendingRelayBind {
 
 #[derive(Clone, Copy)]
 pub(super) enum OutboundPath {
-    Direct(SocketAddr),
+    Direct(Flow),
     Relay { addr: SocketAddr, vni: u32 },
     Derp(u16),
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum InboundPath {
-    DirectUdp(SocketAddr),
+    DirectUdp(Flow),
     RelayUdp { addr: SocketAddr, vni: u32 },
     Derp { region_id: u16, src_key: [u8; 32] },
 }
@@ -58,7 +113,12 @@ pub(super) struct PeerSlot {
     /// The endpoints the peer's latest CallMeMaybe gave, as it sent them.
     pub(super) call_endpoints: Vec<SocketAddr>,
     pub(super) wg: WgPeerSession,
-    pub(super) best_udp: Option<(SocketAddr, Instant)>,
+    /// The flows we heard the peer over lately.
+    flows: Vec<FlowStat>,
+    /// The flow direct traffic takes while it is heard over (see `active_direct`).
+    best: Option<Flow>,
+    /// Our pings not yet answered: their transaction, the flow each went over, and when.
+    pings: Vec<([u8; 12], Flow, Instant)>,
     pub(super) best_relay: Option<ActiveRelay>,
     pub(super) pending_binds: Vec<PendingRelayBind>,
     pub(super) alloc_gen: u32,
@@ -68,7 +128,6 @@ pub(super) struct PeerSlot {
     pub(super) probe_gap: Duration,
     pub(super) cached_path: PathKind,
     pub(super) path_watchers: Vec<transport::PathUpdater>,
-    pub(super) direct_notify: Arc<Notify>,
 }
 
 impl PeerSlot {
@@ -77,7 +136,9 @@ impl PeerSlot {
             wg: WgPeerSession::new(our_node_key, info.node_key),
             info,
             call_endpoints: Vec::new(),
-            best_udp: None,
+            flows: Vec::new(),
+            best: None,
+            pings: Vec::new(),
             best_relay: None,
             pending_binds: Vec::new(),
             alloc_gen: 0,
@@ -86,13 +147,115 @@ impl PeerSlot {
             probe_gap: PROBE_COOLDOWN,
             cached_path: PathKind::Relayed,
             path_watchers: Vec::new(),
-            direct_notify: Arc::new(Notify::new()),
         }
     }
 
-    pub(super) fn active_direct_addr(&self) -> Option<SocketAddr> {
-        self.best_udp
-            .and_then(|(addr, at)| (at.elapsed() < DIRECT_PATH_TTL).then_some(addr))
+    /// The direct path: the best flow, while it is heard over.
+    pub(super) fn active_direct(&self) -> Option<Flow> {
+        self.best.filter(|best| self.flows.iter().any(|s| s.flow == *best && s.is_live()))
+    }
+
+    /// A probe round's pings, each with a new transaction: from every socket of an address's family to each address
+    /// the peer is pinged at (see `ping_targets`), and over each flow heard lately. `lanes` is how many sockets each
+    /// family has, IPv4 then IPv6.
+    pub(super) fn ping_round(&mut self, lanes: [usize; 2]) -> Vec<(Flow, [u8; 12])> {
+        let heard = self.flows.iter().filter(|s| s.is_live()).map(|s| s.flow);
+        let mut flows: Vec<Flow> = self
+            .ping_targets()
+            .into_iter()
+            .flat_map(|addr| (0..lanes[usize::from(addr.is_ipv6())]).map(move |lane| Flow { lane, addr }))
+            .chain(heard)
+            .collect();
+        flows.sort();
+        flows.dedup();
+        let now = Instant::now();
+        self.pings.retain(|(_, _, at)| now - *at < PING_TIMEOUT);
+        flows
+            .into_iter()
+            .map(|flow| {
+                let tx_id = rand::random();
+                self.pings.push((tx_id, flow, now));
+                (flow, tx_id)
+            })
+            .collect()
+    }
+
+    /// The peer's pong to our ping `tx_id` came over `arrival`, which is heard over. The flow pinged is timed, and
+    /// takes the direct path when there is none or it is clearly faster than the one there (see `SWITCH_MARGIN`). As
+    /// all of a round's pings leave together, the first pong back is the fastest flow's.
+    pub(super) fn ponged(&mut self, tx_id: [u8; 12], arrival: Flow) {
+        let now = Instant::now();
+        self.heard(arrival, now);
+        let Some(idx) = self.pings.iter().position(|(id, ..)| *id == tx_id) else { return };
+        let (_, flow, at) = self.pings.swap_remove(idx);
+        let new = self.heard(flow, now).time(now - at);
+        let take = self.active_direct().is_none_or(|current| {
+            current != flow && self.rtt(current).is_none_or(|old| new * 5 < old * 4 && old - new >= SWITCH_MARGIN)
+        });
+        if take {
+            self.set_best(flow);
+        }
+        self.sync_path();
+    }
+
+    /// The peer was heard over `flow` by its ping, or by WireGuard `data`. The flow takes the direct path when there is
+    /// none, and data takes it over from another flow when no flow to its address has been timed lately: the peer
+    /// roamed there. True then, so a probe round times it; a ping can't do that, as the peer pings every address we
+    /// advertise.
+    pub(super) fn heard_over(&mut self, flow: Flow, data: bool) -> bool {
+        self.heard(flow, Instant::now());
+        let roamed = data && !self.flows.iter().any(|s| s.flow.addr == flow.addr && !s.rtts.is_empty());
+        let take = self.best != Some(flow) && (roamed || self.active_direct().is_none());
+        if take {
+            self.set_best(flow);
+        }
+        self.sync_path();
+        take && roamed
+    }
+
+    /// Our socket `lane` of a family was replaced, ending the flows from it. When the direct path was one, the fastest
+    /// flow left heard over takes it.
+    pub(super) fn forget_lane(&mut self, v6: bool, lane: usize) {
+        let gone = |flow: &Flow| flow.lane == lane && flow.addr.is_ipv6() == v6;
+        self.flows.retain(|s| !gone(&s.flow));
+        self.pings.retain(|(_, flow, _)| !gone(flow));
+        if self.best.as_ref().is_some_and(gone) {
+            self.best = self
+                .flows
+                .iter()
+                .filter(|s| s.is_live())
+                .filter_map(|s| Some((s.rtt()?, s.flow)))
+                .min()
+                .map(|(_, flow)| flow);
+        }
+        self.sync_path();
+    }
+
+    /// Marks `flow` heard over at `now`, forgetting the flows not heard over for `DIRECT_PATH_TTL`: one heard again
+    /// after starts its round trips afresh, as the line under it may have changed.
+    fn heard(&mut self, flow: Flow, now: Instant) -> &mut FlowStat {
+        self.flows.retain(|s| now - s.heard < DIRECT_PATH_TTL);
+        let idx = self.flows.iter().position(|s| s.flow == flow).unwrap_or_else(|| {
+            self.flows.push(FlowStat { flow, heard: now, rtts: VecDeque::new() });
+            self.flows.len() - 1
+        });
+        let stat = &mut self.flows[idx];
+        stat.heard = now;
+        stat
+    }
+
+    fn rtt(&self, flow: Flow) -> Option<Duration> {
+        self.flows.iter().find(|s| s.flow == flow)?.rtt()
+    }
+
+    /// Makes `flow` the best, logging the flow it replaces; the caller syncs the path.
+    fn set_best(&mut self, flow: Flow) {
+        if let Some(old) = self.active_direct() {
+            let ms = |flow| self.rtt(flow).map_or_else(|| "untimed".to_owned(), |rtt| format!("{rtt:?}"));
+            let name = &self.info.name;
+            log::info!("Tailnet peer {name}: direct over {flow} ({}) instead of {old} ({})", ms(flow), ms(old));
+        }
+        self.best = Some(flow);
     }
 
     pub(super) fn active_relay(&self) -> Option<ActiveRelay> {
@@ -102,14 +265,14 @@ impl PeerSlot {
     /// Where a probe pings the peer: its latest CallMeMaybe's endpoints, then the control server's, at most
     /// `MAX_PEER_ENDPOINTS`. Each list is replaced as it is updated, so an endpoint both have dropped is no longer
     /// pinged.
-    pub(super) fn ping_targets(&self) -> Vec<SocketAddr> {
+    fn ping_targets(&self) -> Vec<SocketAddr> {
         let control = self.info.endpoints.iter().copied().filter(|ep| !self.call_endpoints.contains(ep));
         self.call_endpoints.iter().copied().chain(control).take(MAX_PEER_ENDPOINTS).collect()
     }
 
     pub(super) fn current_path_kind(&self) -> PathKind {
-        match self.active_direct_addr() {
-            Some(addr) if is_private_lan_ip(addr.ip()) => PathKind::Lan,
+        match self.active_direct() {
+            Some(flow) if is_private_lan_ip(flow.addr.ip()) => PathKind::Lan,
             Some(_) => PathKind::Punched,
             None if self.active_relay().is_some() => PathKind::PeerRelay,
             None => PathKind::Relayed,
@@ -119,23 +282,26 @@ impl PeerSlot {
     fn sync_path(&mut self) {
         let next = self.current_path_kind();
         if next != self.cached_path {
-            log::info!("Tailnet peer path: {:?} → {:?}", self.cached_path, next);
+            let at = self
+                .active_direct()
+                .map(|flow| flow.to_string())
+                .or_else(|| self.active_relay().map(|relay| relay.addr.to_string()));
+            log::info!(
+                "Tailnet peer {}: {:?} → {next:?}{}",
+                self.info.name,
+                self.cached_path,
+                at.map_or_else(String::new, |at| format!(" at {at}"))
+            );
             self.cached_path = next;
             self.probe_gap = PROBE_COOLDOWN;
             self.path_watchers.retain(|w| w.set(next));
         }
     }
 
-    pub(super) fn set_direct_addr(&mut self, addr: SocketAddr) {
-        self.best_udp = Some((addr, Instant::now()));
-        self.direct_notify.notify_waiters();
-        self.sync_path();
-    }
-
     pub(super) fn outbound_path(&mut self, derp_override: Option<u16>) -> OutboundPath {
         self.sync_path();
-        if let Some(addr) = self.active_direct_addr() {
-            OutboundPath::Direct(addr)
+        if let Some(flow) = self.active_direct() {
+            OutboundPath::Direct(flow)
         } else if let Some(relay) = self.active_relay() {
             OutboundPath::Relay { addr: relay.addr, vni: relay.vni }
         } else {
@@ -206,12 +372,13 @@ mod tests {
     fn remembered_mappings_stay_bounded_and_newest_first() {
         let mapping = |port: u16| SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)), port);
         let mut list = Vec::new();
-        for port in 40_000..40_012 {
+        let last = 40_000 + MAX_MAPPINGS as u16 + 3;
+        for port in 40_000..=last {
             assert!(remember_mapping(&mut list, mapping(port)));
             assert!(!remember_mapping(&mut list, mapping(port)));
         }
         assert_eq!(list.len(), MAX_MAPPINGS);
-        assert_eq!(list[0], mapping(40_011));
+        assert_eq!(list[0], mapping(last));
         let oldest = list[MAX_MAPPINGS - 1];
         assert!(!remember_mapping(&mut list, oldest));
         assert!(remember_mapping(&mut list, mapping(50_000)));
@@ -219,9 +386,11 @@ mod tests {
         assert!(list.contains(&oldest) && !list.contains(&mapping(40_005)), "{list:?}");
     }
 
-    #[test]
-    fn a_peers_pings_follow_its_latest_call_then_the_control_servers_list() {
-        let ep = |port: u16| SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2)), port);
+    fn ep(port: u16) -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2)), port)
+    }
+
+    fn slot(endpoints: Vec<SocketAddr>) -> PeerSlot {
         let info = PeerInfo {
             id: 1,
             user_id: 1,
@@ -233,16 +402,96 @@ mod tests {
             disco_key: [2; 32],
             ipv4: None,
             ipv6: None,
-            endpoints: vec![ep(1), ep(2)],
+            endpoints,
             home_derp: 0,
             online: None,
         };
-        let mut slot = PeerSlot::new(PrivateKey::generate(), info);
+        PeerSlot::new(PrivateKey::generate(), info)
+    }
+
+    /// Answers our latest ping over `flow` as if it took `ms`.
+    fn pong(slot: &mut PeerSlot, flow: Flow, ms: u64) {
+        let ping = slot.pings.iter_mut().rev().find(|(_, pinged, _)| *pinged == flow).unwrap();
+        ping.2 = Instant::now() - Duration::from_millis(ms);
+        let tx_id = ping.0;
+        slot.ponged(tx_id, flow);
+    }
+
+    #[test]
+    fn a_peers_pings_follow_its_latest_call_then_the_control_servers_list() {
+        let mut slot = slot(vec![ep(1), ep(2)]);
         slot.call_endpoints = vec![ep(3), ep(1)];
         assert_eq!(slot.ping_targets(), vec![ep(3), ep(1), ep(2)]);
         // Both lists have dropped `ep(1)` since: it is no longer pinged.
         slot.info.endpoints = vec![ep(2)];
         slot.call_endpoints = vec![ep(3)];
         assert_eq!(slot.ping_targets(), vec![ep(3), ep(2)]);
+    }
+
+    #[test]
+    fn a_probe_round_pings_each_address_from_every_socket_of_its_family_and_each_flow_heard() {
+        let v6 = SocketAddr::new(IpAddr::V6("2001:db8::2".parse().unwrap()), 41641);
+        let mut slot = slot(vec![ep(1), v6]);
+        slot.heard_over(Flow { lane: 1, addr: ep(1) }, false);
+        slot.heard_over(Flow { lane: 0, addr: ep(9) }, true);
+        let mut flows: Vec<Flow> = slot.ping_round([3, 1]).into_iter().map(|(flow, _)| flow).collect();
+        flows.sort();
+        let want = [(0, ep(1)), (0, ep(9)), (0, v6), (1, ep(1)), (2, ep(1))];
+        assert_eq!(flows, want.map(|(lane, addr)| Flow { lane, addr }));
+        assert_eq!(slot.pings.len(), 5);
+    }
+
+    #[test]
+    fn the_fastest_flow_takes_the_direct_path_and_one_barely_faster_does_not() {
+        let mut slot = slot(vec![ep(1)]);
+        let lane = |lane: usize| Flow { lane, addr: ep(1) };
+        slot.ping_round([3, 0]);
+        pong(&mut slot, lane(1), 274);
+        assert_eq!(slot.active_direct(), Some(lane(1)));
+        assert_eq!(slot.current_path_kind(), PathKind::Punched);
+        pong(&mut slot, lane(0), 25);
+        assert_eq!(slot.active_direct(), Some(lane(0)));
+        pong(&mut slot, lane(2), 22);
+        assert_eq!(slot.active_direct(), Some(lane(0)), "3 ms faster is within the margin");
+        // The flow carrying the path is timed by its shortest trip: one slow pong doesn't hand the path away.
+        slot.ping_round([3, 0]);
+        pong(&mut slot, lane(0), 200);
+        assert_eq!(slot.active_direct(), Some(lane(0)));
+        assert_eq!(slot.rtt(lane(0)).map(|rtt| rtt.as_millis() / 10), Some(2));
+    }
+
+    #[test]
+    fn data_from_an_untimed_address_takes_the_path_and_asks_for_a_round() {
+        let mut slot = slot(vec![ep(1)]);
+        let timed = Flow { lane: 0, addr: ep(1) };
+        slot.ping_round([2, 0]);
+        pong(&mut slot, timed, 25);
+        // A ping from a new address, or data over another socket to a timed one, leaves the path be.
+        assert!(!slot.heard_over(Flow { lane: 0, addr: ep(9) }, false));
+        assert!(!slot.heard_over(Flow { lane: 1, addr: ep(1) }, true));
+        assert_eq!(slot.active_direct(), Some(timed));
+        let roamed = Flow { lane: 1, addr: ep(9) };
+        assert!(slot.heard_over(roamed, true));
+        assert_eq!(slot.active_direct(), Some(roamed));
+        assert!(!slot.heard_over(roamed, true), "already there");
+    }
+
+    #[test]
+    fn replacing_a_socket_hands_the_path_to_the_fastest_flow_left() {
+        let mut slot = slot(vec![ep(1)]);
+        let lane = |lane: usize| Flow { lane, addr: ep(1) };
+        slot.ping_round([3, 0]);
+        pong(&mut slot, lane(0), 25);
+        pong(&mut slot, lane(1), 274);
+        pong(&mut slot, lane(2), 30);
+        slot.forget_lane(true, 0);
+        assert_eq!(slot.active_direct(), Some(lane(0)), "another family's socket");
+        slot.forget_lane(false, 0);
+        assert_eq!(slot.active_direct(), Some(lane(2)));
+        assert!(slot.pings.is_empty());
+        slot.forget_lane(false, 2);
+        slot.forget_lane(false, 1);
+        assert_eq!(slot.active_direct(), None);
+        assert_eq!(slot.cached_path, PathKind::Relayed);
     }
 }

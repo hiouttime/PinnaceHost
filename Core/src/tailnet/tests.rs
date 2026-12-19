@@ -22,7 +22,7 @@ use crate::wire::{Channel, Frame};
 
 /// A node whose netmap has come, homed on DERP region 900, with its data plane and no control loop.
 fn synthetic_node(state_json: &str, udp4: Option<Arc<UdpSocket>>) -> Arc<TailnetNode> {
-    let node = TailnetNode::new(TailnetState::from_json(state_json).unwrap(), udp4, None).unwrap();
+    let node = TailnetNode::new(TailnetState::from_json(state_json).unwrap(), vec![udp4], None).unwrap();
     node.status_tx.send_modify(|status| status.connected = true);
     node.lock_overlay().preferred_derp = 900;
     node
@@ -694,7 +694,7 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
         let st_phone = phone_node.lock_overlay();
         assert!(st_phone.mapped.is_empty());
         let slot = st_phone.peers.get(&mac_node.node_key.public_bytes()).unwrap();
-        assert!(slot.best_udp.is_none());
+        assert!(slot.active_direct().is_none());
         assert_eq!(slot.active_relay().unwrap().addr, vps_addr);
         assert_eq!(slot.active_relay().unwrap().vni, 619);
     }
@@ -702,7 +702,7 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
         let st_mac = mac_node.lock_overlay();
         assert!(st_mac.mapped.is_empty());
         let slot = st_mac.peers.get(&phone_node.node_key.public_bytes()).unwrap();
-        assert!(slot.best_udp.is_none());
+        assert!(slot.active_direct().is_none());
         assert_eq!(slot.active_relay().unwrap().addr, vps_addr);
         assert_eq!(slot.active_relay().unwrap().vni, 619);
     }
@@ -722,7 +722,7 @@ async fn udp_lane_replaces_defunct_socket_and_backs_off_repeated_failures() {
     let initial_port = initial_udp.local_addr().unwrap().port();
     let node = synthetic_node(&state.to_json().unwrap(), Some(initial_udp));
 
-    let mut lane = UdpLane::new(false, node.udp_socket(false));
+    let mut lane = UdpLane::new(false, 0, node.udp_socket(false, 0));
     assert!(lane.sock.is_some());
     assert!(lane.rebind_at.is_none());
 
@@ -731,21 +731,42 @@ async fn udp_lane_replaces_defunct_socket_and_backs_off_repeated_failures() {
     let rebound = lane.sock.as_ref().expect("first error should immediately rebind");
     assert!(lane.rebind_at.is_none());
     assert_ne!(rebound.local_addr().unwrap().port(), initial_port);
-    assert!(node.udp_socket(false).is_some());
+    assert!(node.udp_socket(false, 0).is_some());
 
     // Immediate second failure within the cooldown drops the dead fd and parks on exponential backoff instead of spinning.
     lane.handle_err(&node, io::Error::from(io::ErrorKind::NotConnected)).await;
     assert!(lane.sock.is_none());
-    assert!(node.udp_socket(false).is_none());
+    assert!(node.udp_socket(false, 0).is_none());
     assert!(lane.rebind_at.is_some());
 
     // Scheduled retry brings the socket back online once interfaces recover.
     lane.retry_rebind(&node).await;
     assert!(lane.sock.is_some());
     assert!(lane.rebind_at.is_none());
-    assert!(node.udp_socket(false).is_some());
+    assert!(node.udp_socket(false, 0).is_some());
 
     node.close();
-    assert!(node.udp_socket(false).is_none());
+    assert!(node.udp_socket(false, 0).is_none());
+}
+
+#[test]
+fn home_derp_is_read_from_the_legacy_string_tailscale_still_sends() {
+    use crate::tailnet::control::WireMapResponse;
+    use crate::tailnet::keys::format_prefixed_key;
+
+    // As Tailscale's control server sent it at capability 121: `HomeDERP` missing, the region in `DERP`.
+    let wire: WireMapResponse = serde_json::from_value(serde_json::json!({
+        "Node": { "ID": 2, "User": 7, "Addresses": ["100.64.0.20/32"], "DERP": "127.3.3.40:20" },
+        "Peers": [
+            { "ID": 1, "Name": "mac", "Key": format_prefixed_key("nodekey", &[1; 32]), "DERP": "127.3.3.40:26" },
+            { "ID": 3, "Name": "modern", "Key": format_prefixed_key("nodekey", &[3; 32]), "HomeDERP": 900 },
+            { "ID": 4, "Name": "unknown", "Key": format_prefixed_key("nodekey", &[4; 32]), "DERP": "" }
+        ]
+    }))
+    .unwrap();
+    let mut snap = NetMapSnapshot::default();
+    snap.apply(wire);
+    assert_eq!(snap.home_derp, 20);
+    assert_eq!([1, 3, 4].map(|id| snap.peers[&id].home_derp), [26, 900, 0]);
 }
 

@@ -58,7 +58,9 @@ members = ["ffi"]
 nix = { path = "vendor/nix" }
 # webrtc-ice drops a STUN send not done within 100 ms, which cancels a relayed send's TURN permission request halfway,
 # so a relayed pair never gets a check out; see vendor/webrtc-ice/src/agent/agent_internal.rs, send_stun. It also pairs
-# relay candidates only with relay candidates, and sprayed peer-reflexive candidates only with a server-reflexive one
-# (v1.md section 11); see add_pair there. Also: Agent::probe and add_local_candidate (birthday punching, from ice.rs), a
-# controlling side's triggered check on a request (agent_selector.rs), and set_selected_pair closing the sprayed sockets.
+# relay candidates only with relay candidates, and sprayed peer-reflexive candidates only with the first
+# server-reflexive one (v1.md section 11); see add_pair there. Also: Agent::probe, add_local_candidate and
+# add_remote_candidate_now (birthday punching, from ice.rs), a controlling side's triggered check on a request and its
+# nominating the answered pair with the shortest round trip (agent_selector.rs, get_best_valid_candidate_pair), and
+# set_selected_pair closing the sprayed sockets.
 webrtc-ice = { path = "vendor/webrtc-ice" }

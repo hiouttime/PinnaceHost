@@ -313,8 +313,14 @@ impl Agent {
         Ok(())
     }
 
-    /// Pinnace: adds a local candidate made apart from gathering: the server-reflexive one on the socket the app finds
-    /// its NAT's mapping with, or a peer-reflexive one for a socket it sprays (see AgentInternal::add_pair).
+    /// Pinnace: `add_remote_candidate` for a candidate with an address, done before it returns, so candidates added one
+    /// after another pair in that order (see AgentInternal::add_pair).
+    pub async fn add_remote_candidate_now(&self, c: &Arc<dyn Candidate + Send + Sync>) {
+        self.internal.add_remote_candidate(c).await;
+    }
+
+    /// Pinnace: adds a local candidate made apart from gathering: a server-reflexive one on a socket the app finds its
+    /// NAT's mapping with, or a peer-reflexive one for a socket it sprays (see AgentInternal::add_pair).
     pub async fn add_local_candidate(&self, c: &Arc<dyn Candidate + Send + Sync>) -> Result<()> {
         self.internal.add_candidate(c).await
     }

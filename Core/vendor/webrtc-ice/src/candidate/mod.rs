@@ -21,7 +21,7 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use candidate_base::*;
-use portable_atomic::{AtomicBool, AtomicU16, AtomicU8};
+use portable_atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Mutex};
 
@@ -227,6 +227,8 @@ pub struct CandidatePair {
     pub(crate) state: AtomicU8, // convert it to CandidatePairState,
     pub(crate) nominated: AtomicBool,
     pub(crate) nominate_on_binding_success: AtomicBool,
+    /// Pinnace: the shortest round trip of the pair's checks in nanoseconds, `u64::MAX` before one is answered.
+    pub(crate) rtt_ns: AtomicU64,
 }
 
 impl Default for CandidatePair {
@@ -239,6 +241,7 @@ impl Default for CandidatePair {
             binding_request_count: AtomicU16::new(0),
             nominated: AtomicBool::new(false),
             nominate_on_binding_success: AtomicBool::new(false),
+            rtt_ns: AtomicU64::new(u64::MAX),
         }
     }
 }
@@ -292,6 +295,7 @@ impl CandidatePair {
             binding_request_count: AtomicU16::new(0),
             nominated: AtomicBool::new(false),
             nominate_on_binding_success: AtomicBool::new(false),
+            rtt_ns: AtomicU64::new(u64::MAX),
         }
     }
 

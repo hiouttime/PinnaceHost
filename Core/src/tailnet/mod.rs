@@ -46,10 +46,15 @@ use peer::PeerSlot;
 /// whole stream over DERP used to ping every endpoint and send a CallMeMaybe every 1.2 s on both ends.
 const PROBE_COOLDOWN: Duration = Duration::from_millis(1200);
 const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(15);
-/// At most this many public mappings of ours are kept, newest first, so those from earlier networks fall away.
-const MAX_MAPPINGS: usize = 8;
-/// At most this many of a peer's endpoints are pinged.
-const MAX_PEER_ENDPOINTS: usize = 12;
+/// At most this many public mappings of ours are kept, newest first, so those from earlier networks fall away. Each
+/// IPv4 socket has its own, and behind a router with several lines, one on each line.
+const MAX_MAPPINGS: usize = 16;
+/// At most this many of a peer's endpoints are pinged, each from every socket of its family.
+const MAX_PEER_ENDPOINTS: usize = 16;
+/// The IPv4 sockets a node sends from. A router with several lines (multi-WAN) puts each flow on one of them by its
+/// addresses and ports, so flows from several sockets land on several lines; a peer times each flow and keeps the
+/// fastest (`peer::Flow`). IPv6 has one: it goes through no NAT, and an address keeps to the line of its prefix.
+const UDP4_LANES: usize = 4;
 /// The first overlay port a client's way to a host sends from; each way open takes the next one free.
 const CLIENT_PORT: u16 = 41_588;
 
@@ -171,11 +176,12 @@ impl OverlayState {
         true
     }
 
-    /// Our endpoints as they are advertised: the LAN ones, then the mappings that aren't among them.
+    /// Our endpoints as they are advertised: the mappings that aren't LAN ones, then the LAN ones. Mappings lead
+    /// because a peer pings only the first `MAX_PEER_ENDPOINTS`, and a Mac's IPv6 addresses alone can fill that.
     fn advertised(&self) -> Vec<(SocketAddr, EndpointType)> {
-        let lan = self.lan.iter().map(|ep| (*ep, EndpointType::Local));
         let mapped = self.mapped.iter().filter(|ep| !self.lan.contains(ep)).map(|ep| (*ep, EndpointType::Stun));
-        lan.chain(mapped).collect()
+        let lan = self.lan.iter().map(|ep| (*ep, EndpointType::Local));
+        mapped.chain(lan).collect()
     }
 }
 
@@ -183,8 +189,8 @@ impl OverlayState {
 pub struct TailnetNode {
     node_key: PrivateKey,
     disco_key: PrivateKey,
-    udp4: RwLock<Option<Arc<UdpSocket>>>,
-    udp6: RwLock<Option<Arc<UdpSocket>>>,
+    /// The UDP sockets, IPv4's then IPv6's, by lane. Lane 0 is the one our LAN endpoints are at and peer relays bind.
+    udp: [Vec<RwLock<Option<Arc<UdpSocket>>>>; 2],
     overlay: Mutex<OverlayState>,
     derp_ev_tx: mpsc::Sender<DerpEvent>,
     map_update_notify: Notify,
@@ -204,18 +210,22 @@ impl TailnetNode {
         persisted.node_key()?;
         persisted.machine_key()?;
         persisted.nl_public()?;
-        let node = Self::new(persisted, overlay::bind_udp(false).await, overlay::bind_udp(true).await)?;
+        let mut udp4 = Vec::with_capacity(UDP4_LANES);
+        for _ in 0..UDP4_LANES {
+            udp4.push(overlay::bind_udp(false).await);
+        }
+        let node = Self::new(persisted, udp4, overlay::bind_udp(true).await)?;
         node.refresh_lan();
         let control = Arc::clone(&node);
         node.lock_tasks().push(tokio::spawn(async move { control.run_control_loop().await }));
         Ok(node)
     }
 
-    /// A node of `persisted` on the given sockets, with its data plane running. Its control loop is the caller's to
-    /// start.
+    /// A node of `persisted` on the given sockets, IPv4's by lane, with its data plane running. Its control loop is the
+    /// caller's to start.
     fn new(
         persisted: TailnetState,
-        udp4: Option<Arc<UdpSocket>>,
+        udp4: Vec<Option<Arc<UdpSocket>>>,
         udp6: Option<Arc<UdpSocket>>,
     ) -> Result<Arc<Self>, Error> {
         let status = TailnetStatus {
@@ -226,12 +236,11 @@ impl TailnetNode {
             problem: None,
         };
         let (derp_ev_tx, derp_ev_rx) = mpsc::channel(256);
-        let (stun_tx, stun_rx) = mpsc::channel(64);
+        let (stun_tx, stun_rx) = mpsc::channel(256);
         let node = Arc::new(Self {
             node_key: persisted.node_key()?,
             disco_key: PrivateKey::generate(),
-            udp4: RwLock::new(udp4),
-            udp6: RwLock::new(udp6),
+            udp: [udp4.into_iter().map(RwLock::new).collect(), vec![RwLock::new(udp6)]],
             overlay: Mutex::new(OverlayState {
                 persisted,
                 self_user_id: 0,
@@ -262,6 +271,12 @@ impl TailnetNode {
             tokio::spawn(async move { dataplane.run_dataplane_loop(derp_ev_rx).await }),
             tokio::spawn(async move { netcheck.run_netcheck_loop(stun_rx).await }),
         ]);
+        for v6 in [false, true] {
+            for lane in 0..node.lanes(v6) {
+                let receiver = Arc::clone(&node);
+                node.lock_tasks().push(tokio::spawn(async move { receiver.run_udp_lane(v6, lane).await }));
+            }
+        }
         Ok(node)
     }
 
@@ -323,8 +338,9 @@ impl TailnetNode {
 
     pub fn close(&self) {
         self.closed.send_replace(true);
-        self.set_udp_socket(false, None);
-        self.set_udp_socket(true, None);
+        for slot in self.udp.iter().flatten() {
+            *slot.write().unwrap_or_else(PoisonError::into_inner) = None;
+        }
         for handle in self.lock_tasks().drain(..) {
             handle.abort();
         }
@@ -334,14 +350,17 @@ impl TailnetNode {
         st.host = None;
     }
 
-    pub(super) fn udp_socket(&self, v6: bool) -> Option<Arc<UdpSocket>> {
-        let slot = if v6 { &self.udp6 } else { &self.udp4 };
-        slot.read().unwrap_or_else(PoisonError::into_inner).clone()
+    /// How many sockets of the family the node has.
+    pub(super) fn lanes(&self, v6: bool) -> usize {
+        self.udp[usize::from(v6)].len()
     }
 
-    pub(super) fn set_udp_socket(&self, v6: bool, sock: Option<Arc<UdpSocket>>) {
-        let slot = if v6 { &self.udp6 } else { &self.udp4 };
-        *slot.write().unwrap_or_else(PoisonError::into_inner) = sock;
+    pub(super) fn udp_socket(&self, v6: bool, lane: usize) -> Option<Arc<UdpSocket>> {
+        self.udp[usize::from(v6)][lane].read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub(super) fn set_udp_socket(&self, v6: bool, lane: usize, sock: Option<Arc<UdpSocket>>) {
+        *self.udp[usize::from(v6)][lane].write().unwrap_or_else(PoisonError::into_inner) = sock;
     }
 
     fn lock_overlay(&self) -> std::sync::MutexGuard<'_, OverlayState> {

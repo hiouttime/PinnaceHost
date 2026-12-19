@@ -461,20 +461,21 @@ impl AgentInternal {
             return;
         }
         // Pinnace: a local peer-reflexive candidate is a socket the app sprays from behind a NAT that maps each
-        // destination to a port of its own (v1.md section 11), only to open a mapping toward the other end's
-        // server-reflexive candidate, which probes for it. Paired with anything else, its hundreds of checks are waste.
+        // destination to a port of its own (v1.md section 11), only to open a mapping toward the other end's first
+        // server-reflexive candidate, the one that probes for it (Agent::probe). Paired with anything else, its
+        // hundreds of checks are waste.
+        let mut checklist = self.agent_conn.checklist.lock().await;
         if local.candidate_type() == CandidateType::PeerReflexive
-            && remote.candidate_type() != CandidateType::ServerReflexive
+            && (remote.candidate_type() != CandidateType::ServerReflexive
+                || checklist.iter().any(|p| p.local.equal(&*local)))
         {
             return;
         }
-        let p = Arc::new(CandidatePair::new(
+        checklist.push(Arc::new(CandidatePair::new(
             local,
             remote,
             self.is_controlling.load(Ordering::SeqCst),
-        ));
-        let mut checklist = self.agent_conn.checklist.lock().await;
-        checklist.push(p);
+        )));
     }
 
     pub(crate) async fn find_pair(

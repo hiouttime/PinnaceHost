@@ -25,6 +25,8 @@ const FRAME_RECV_PACKET: u8 = 0x05;
 const FRAME_NOTE_PREFERRED: u8 = 0x07;
 const FRAME_PING: u8 = 0x12;
 const FRAME_PONG: u8 = 0x13;
+const FRAME_HEALTH: u8 = 0x14;
+const FRAME_RESTARTING: u8 = 0x15;
 
 const MAX_FRAME_SIZE: usize = 256 * 1024;
 const CLIENT_INFO_JSON: &[u8] = br#"{"version":2,"CanAckPings":true}"#;
@@ -34,6 +36,13 @@ const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(130);
 pub struct DerpMap {
     #[serde(rename = "Regions", default)]
     pub regions: BTreeMap<u16, DerpRegion>,
+}
+
+impl DerpMap {
+    /// `region` for the logs, as `nue(26)`; its id alone when the map has no such region.
+    pub fn region_name(&self, region: u16) -> String {
+        self.regions.get(&region).map_or_else(|| region.to_string(), DerpRegion::name)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -53,6 +62,14 @@ impl DerpRegion {
     /// Whether a node may make this region its home: the map doesn't say to avoid it, and it has a node relaying.
     pub fn homeable(&self) -> bool {
         !self.avoid && self.nodes.iter().any(|n| !n.stun_only)
+    }
+
+    /// The region as its code and id for the logs, as `nue(26)`.
+    pub fn name(&self) -> String {
+        if self.region_code.is_empty() {
+            return self.region_id.to_string();
+        }
+        format!("{}({})", self.region_code, self.region_id)
     }
 }
 
@@ -126,12 +143,20 @@ pub fn spawn_region(
     let pong_tx = tx.clone();
     tokio::spawn(async move {
         let region_id = region.region_id;
+        let name = region.name();
         for node in region.nodes.iter().filter(|n| !n.stun_only) {
-            if let Ok((stream, preread)) = dial_node(node).await
-                && let Ok((stream, rx_buf)) = handshake(stream, preread, &node_key, preferred).await
-            {
-                run_io(stream, rx_buf, region_id, rx, pong_tx, events).await;
-                return;
+            let host = &node.host_name;
+            let connected = async {
+                let (stream, preread) = dial_node(node).await?;
+                handshake(stream, preread, &node_key, preferred).await
+            };
+            match connected.await {
+                Ok((stream, rx_buf)) => {
+                    log::info!("Tailnet DERP {name}: connected to {host}{}", if preferred { " as home" } else { "" });
+                    run_io(stream, rx_buf, &name, region_id, rx, pong_tx, events).await;
+                    return;
+                }
+                Err(err) => log::warn!("Tailnet DERP {name}: {host} failed: {err}"),
             }
         }
         drop(rx);
@@ -211,6 +236,7 @@ where
 async fn run_io<S>(
     stream: S,
     mut rx_buf: BytesMut,
+    name: &str,
     region_id: u16,
     mut rx: mpsc::Receiver<OutboundCmd>,
     pong_tx: mpsc::Sender<OutboundCmd>,
@@ -243,16 +269,19 @@ async fn run_io<S>(
         }
     });
 
-    loop {
-        let next = tokio::time::timeout(READ_IDLE_TIMEOUT, read_frame(&mut rd, &mut rx_buf)).await;
-        let Ok(Ok((ft, payload))) = next else { break };
+    let ended = loop {
+        let (ft, payload) = match tokio::time::timeout(READ_IDLE_TIMEOUT, read_frame(&mut rd, &mut rx_buf)).await {
+            Ok(Ok(frame)) => frame,
+            Ok(Err(err)) => break err.to_string(),
+            Err(_) => break format!("nothing heard for {} s", READ_IDLE_TIMEOUT.as_secs()),
+        };
         match ft {
             FRAME_RECV_PACKET if payload.len() >= 32 => {
                 let mut src_key = [0u8; 32];
                 src_key.copy_from_slice(&payload[0..32]);
                 let data = payload.freeze().slice(32..);
                 if events.send(DerpEvent::Packet { region_id, src_key, data }).await.is_err() {
-                    break;
+                    break "the node stopped".to_owned();
                 }
             }
             FRAME_PING if payload.len() == 8 => {
@@ -260,10 +289,16 @@ async fn run_io<S>(
                 data.copy_from_slice(&payload);
                 let _ = pong_tx.try_send(OutboundCmd::Pong(data));
             }
+            // An empty message says the server is healthy again.
+            FRAME_HEALTH if !payload.is_empty() => {
+                log::warn!("Tailnet DERP {name}: the server reports {}", String::from_utf8_lossy(&payload));
+            }
+            FRAME_RESTARTING => log::info!("Tailnet DERP {name}: the server is restarting"),
             _ => {}
         }
-    }
+    };
     writer.abort();
+    log::info!("Tailnet DERP {name}: connection ended ({ended})");
     let _ = events.send(DerpEvent::Disconnected { region_id }).await;
 }
 
@@ -282,7 +317,7 @@ where
     let (stream, rx_buf) = handshake(stream, preread, node_key, preferred).await?;
     let (tx, rx) = mpsc::channel(256);
     let pong_tx = tx.clone();
-    tokio::spawn(run_io(stream, rx_buf, region_id, rx, pong_tx, events));
+    tokio::spawn(run_io(stream, rx_buf, "test", region_id, rx, pong_tx, events));
     Ok(DerpHandle { tx })
 }
 

@@ -190,7 +190,7 @@ impl AgentInternal {
         }
     }
 
-    /// Pinnace: once checks start, sends binding requests from the local IPv4 server-reflexive candidate to
+    /// Pinnace: once checks start, sends binding requests from the first local IPv4 server-reflexive candidate to
     /// `targets`, `batch` of them every `interval`, until a pair is selected or the agent closes. Each checks a pair that
     /// doesn't exist yet: the other end's NAT maps the sockets it sprays (see add_pair) to ports this end can only
     /// guess, and one a probe hits answers with a triggered check, of which a remote peer-reflexive candidate and its
@@ -393,6 +393,9 @@ impl ControllingSelector for AgentInternal {
             if let Some(p) = self.find_pair(local, remote).await {
                 p.state
                     .store(CandidatePairState::Succeeded as u8, Ordering::SeqCst);
+                // Pinnace: timed, for get_best_valid_candidate_pair.
+                let rtt = u64::try_from(pending_request.timestamp.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                p.rtt_ns.fetch_min(rtt, Ordering::SeqCst);
                 log::trace!(
                     "Found valid candidate pair: {}, p.state: {}, isUseCandidate: {}, {}",
                     p,
@@ -447,7 +450,8 @@ impl ControllingSelector for AgentInternal {
                 && nominated_pair_is_none
                 && self.agent_conn.get_selected_pair().is_none()
             {
-                if let Some(best_pair) = self.agent_conn.get_best_available_candidate_pair().await {
+                // Pinnace: the fastest pair answered, not the one of highest priority, which may still be unanswered.
+                if let Some(best_pair) = self.agent_conn.get_best_valid_candidate_pair().await {
                     log::trace!("controllingSelector: getBestAvailableCandidatePair {best_pair}");
                     if best_pair == p
                         && self.is_nominatable(&p.local)

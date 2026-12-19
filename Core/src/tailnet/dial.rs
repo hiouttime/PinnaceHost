@@ -67,9 +67,13 @@ impl TailnetNode {
                 IpAddr::V4(_) => st.persisted.ipv4?.into(),
                 IpAddr::V6(_) => st.persisted.ipv6?.into(),
             };
-            let peer = *st.by_ip.get(&ip)?;
+            let Some(&peer) = st.by_ip.get(&ip) else {
+                log::info!("Tailnet dial: no peer has {ip}");
+                return None;
+            };
             let slot = st.peers.get_mut(&peer)?;
             let path = slot.current_path_kind();
+            log::info!("Tailnet dial: {} at {ip}, {}, {path:?} now", slot.info.name, slot.info.presence());
             slot.cached_path = path;
             slot.path_watchers.retain(|watcher| watcher.set(path));
             let kind = Arc::new(AtomicU8::new(path as u8));
@@ -89,7 +93,9 @@ impl TailnetNode {
         if self.status_tx.borrow().connected {
             return;
         }
-        let _ = tokio::time::timeout(NETMAP_READY_WAIT, notified).await;
+        if tokio::time::timeout(NETMAP_READY_WAIT, notified).await.is_err() {
+            log::warn!("Tailnet dial: still no netmap after {} s", NETMAP_READY_WAIT.as_secs());
+        }
     }
 
     fn candidate_host_ips(&self, skip_a: Option<IpAddr>, skip_b: Option<IpAddr>) -> Vec<IpAddr> {

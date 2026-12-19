@@ -54,6 +54,10 @@ const DIRECT_DNS: [SocketAddr; 2] = [
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 53)),
 ];
 const DNS_TIMEOUT: Duration = Duration::from_millis(800);
+/// Sockets mapped as server-reflexive candidates, each pairing as flows of its own. A router with several lines puts
+/// each flow on one of them, so more flows find the fastest line more often, and the controlling side nominates the
+/// pair answered soonest. The first is the one that probes a symmetric peer (see `probe_peer`).
+const REFLEXIVE_SOCKETS: usize = 4;
 /// The sockets sprayed toward a peer's server-reflexive candidate: one file descriptor each. Against M = 96 mapped
 /// ports among N = 64512, a round of K = 448 random probes hits with 1 - e^(-MK/N), about 49%; four rounds about
 /// 93%, and all seven rounds over 99%.
@@ -92,7 +96,8 @@ pub enum Mapping {
 /// One side's agent for one attempt: gather candidates, exchange them and the credentials, then `join` or answer.
 pub struct IceAgent {
     agent: Closing,
-    /// The server-reflexive candidate and physical-interface host candidates, ready before `candidates()` is called.
+    /// The server-reflexive candidates, then the physical-interface host candidates, ready before `candidates()` is
+    /// called.
     initial: Vec<String>,
     /// Relay candidates arriving from TURN allocations, only when `has_local_relay`.
     gathered: Option<mpsc::UnboundedReceiver<Option<String>>>,
@@ -106,7 +111,7 @@ pub struct IceAgent {
 
 impl IceAgent {
     /// Gathers physical-interface host candidates, starts TURN allocations if any, and maps the NAT with the STUN
-    /// servers: the socket that asked them becomes this side's server-reflexive candidate. Loopback addresses are
+    /// servers: each socket that asked them becomes a server-reflexive candidate of this side. Loopback addresses are
     /// candidates only for tests.
     pub async fn gather(servers: &[IceServer], include_loopback: bool) -> Result<Self, Error> {
         let (stun, turn): (Vec<&IceServer>, Vec<&IceServer>) = servers.iter().partition(|server| server.url.starts_with("stun:"));
@@ -147,8 +152,7 @@ impl IceAgent {
             log::info!("default route runs through a tunnel; binding STUN and punch sockets to interface #{index}");
         }
         let hosts = gather_hosts(&agent.agent, &interfaces).await?;
-        let (mapping, reflexive, bypass) = map_nat(&agent.agent, &stun, include_loopback, tunnel).await?;
-        let mut initial: Vec<String> = reflexive.into_iter().collect();
+        let (mapping, mut initial, bypass) = map_nat(&agent.agent, &stun, include_loopback, tunnel).await?;
         initial.extend(hosts);
         Ok(IceAgent {
             agent,
@@ -202,7 +206,10 @@ impl IceAgent {
         if self.has_local_relay && !remotes.is_empty() {
             self.can_relay.store(true, Ordering::Relaxed);
         }
-        remotes.iter().try_for_each(|remote| self.agent.agent.add_remote_candidate(remote))?;
+        // In the order sent: the other side's first server-reflexive candidate is the one that probes.
+        for remote in &remotes {
+            self.agent.agent.add_remote_candidate_now(remote).await;
+        }
         match (self.mapping, peer) {
             (Mapping::Dependent, Mapping::Independent) => self.spray().await?,
             (Mapping::Independent, Mapping::Dependent) => self.probe_peer(&remotes),
@@ -375,51 +382,80 @@ async fn gather_hosts(agent: &Agent, interfaces: &[(String, IpAddr)]) -> Result<
     Ok(hosts)
 }
 
-/// Maps the NAT with `servers`, and makes the socket that asked them this side's server-reflexive candidate on the first
-/// answer's mapping. Nil when none answered: then there is no candidate, and nothing to punch with. Asks over the
-/// physical link `tunnel` names first; when nothing answers there (a full-tunnel VPN may be the only way out), asks
-/// along the default route instead. Also returns the link the mapping was found on, for the punch sockets.
+/// Maps the NAT with `servers` from `REFLEXIVE_SOCKETS` sockets, and makes each socket answered a server-reflexive
+/// candidate on its first answer's mapping, in the order bound. None answered leaves nothing to punch with. The first
+/// socket answered classifies the NAT, as any two sockets are mapped apart. Asks over the physical link `tunnel` names
+/// first; when nothing answers there (a full-tunnel VPN may be the only way out), asks along the default route instead.
+/// Also returns the link the mappings were found on, for the punch sockets.
 async fn map_nat(
     agent: &Agent,
     servers: &[&IceServer],
     include_loopback: bool,
     tunnel: Option<u32>,
-) -> Result<(Mapping, Option<String>, Option<u32>), Error> {
+) -> Result<(Mapping, Vec<String>, Option<u32>), Error> {
     let addresses = stun_addresses(servers, include_loopback, tunnel).await;
-    let bound = map_ports(&addresses, tunnel).await?;
-    let (bypass, (socket, mapped)) = if tunnel.is_some() && bound.1.is_empty() && !addresses.is_empty() {
+    let bound = map_sockets(&addresses, tunnel).await?;
+    let (bypass, mapped) = if tunnel.is_some() && bound.is_empty() && !addresses.is_empty() {
         log::info!("no STUN server answered over the physical link; asking through the tunnel");
-        (None, map_ports(&addresses, None).await?)
+        (None, map_sockets(&addresses, None).await?)
     } else {
         (tunnel, bound)
     };
-    let mapping = classify(&mapped);
-    log::info!("NAT {mapping:?}: {mapped:?} from {} of {} STUN servers", mapped.len(), addresses.len());
-    let Some((socket, first)) = socket.zip(mapped.first().copied()) else {
-        return Ok((mapping, None, bypass));
-    };
-    let local = socket.local_addr()?;
-    let conn: Arc<dyn Conn + Send + Sync> = Arc::new(socket);
-    let candidate: Arc<dyn Candidate + Send + Sync> = Arc::new(
-        CandidateServerReflexiveConfig {
-            base_config: CandidateBaseConfig {
-                candidate_id: String::new(),
-                network: "udp".to_owned(),
-                address: first.ip().to_string(),
-                port: first.port(),
-                component: COMPONENT,
-                priority: 0,
-                foundation: String::new(),
-                conn: Some(conn),
-                initialized_ch: None,
-            },
-            rel_addr: local.ip().to_string(),
-            rel_port: local.port(),
-        }
-        .new_candidate_server_reflexive()?,
+    let mapping = mapped.first().map_or(Mapping::Unknown, |(_, answers)| classify(answers));
+    log::info!(
+        "NAT {mapping:?}: {:?} from {} sockets and {} STUN servers",
+        mapped.iter().map(|(_, answers)| answers).collect::<Vec<_>>(),
+        mapped.len(),
+        addresses.len()
     );
-    agent.add_local_candidate(&candidate).await?;
-    Ok((mapping, Some(format!("candidate:{}", candidate.marshal())), bypass))
+    let mut reflexive = Vec::with_capacity(mapped.len());
+    for (socket, answers) in mapped {
+        let local = socket.local_addr()?;
+        let conn: Arc<dyn Conn + Send + Sync> = Arc::new(socket);
+        let candidate: Arc<dyn Candidate + Send + Sync> = Arc::new(
+            CandidateServerReflexiveConfig {
+                base_config: CandidateBaseConfig {
+                    candidate_id: String::new(),
+                    network: "udp".to_owned(),
+                    address: answers[0].ip().to_string(),
+                    port: answers[0].port(),
+                    component: COMPONENT,
+                    priority: 0,
+                    foundation: String::new(),
+                    conn: Some(conn),
+                    initialized_ch: None,
+                },
+                rel_addr: local.ip().to_string(),
+                rel_port: local.port(),
+            }
+            .new_candidate_server_reflexive()?,
+        );
+        agent.add_local_candidate(&candidate).await?;
+        reflexive.push(format!("candidate:{}", candidate.marshal()));
+    }
+    Ok((mapping, reflexive, bypass))
+}
+
+/// `map_ports` from `REFLEXIVE_SOCKETS` sockets at once: each socket answered, with its answers, in the order bound.
+async fn map_sockets(
+    addresses: &[SocketAddr],
+    bypass: Option<u32>,
+) -> Result<Vec<(UdpSocket, Vec<SocketAddr>)>, Error> {
+    let tasks: Vec<_> = (0..REFLEXIVE_SOCKETS)
+        .map(|_| {
+            let addresses = addresses.to_vec();
+            tokio::spawn(async move { map_ports(&addresses, bypass).await })
+        })
+        .collect();
+    let mut mapped = Vec::new();
+    for task in tasks {
+        if let Ok(result) = task.await
+            && let Some(answered) = result?
+        {
+            mapped.push(answered);
+        }
+    }
+    Ok(mapped)
 }
 
 /// Distinct `SocketAddr`s of one address family (IPv4 preferred, IPv6 on IPv6-only links) across `servers`, resolved
@@ -571,11 +607,12 @@ fn parse_dns_a_response(packet: &[u8], expected_id: u16) -> Option<Ipv4Addr> {
 }
 
 /// One socket sends a binding request to each address and reads the mapping each answer saw, in the order of the
-/// addresses. Stops as soon as two servers have answered, enough to classify the NAT.
-async fn map_ports(addresses: &[SocketAddr], bypass: Option<u32>) -> Result<(Option<UdpSocket>, Vec<SocketAddr>), Error> {
-    let Some(first) = addresses.first() else {
-        return Ok((None, Vec::new()));
-    };
+/// addresses. Stops as soon as two servers have answered, enough to classify the NAT. None when none answered.
+async fn map_ports(
+    addresses: &[SocketAddr],
+    bypass: Option<u32>,
+) -> Result<Option<(UdpSocket, Vec<SocketAddr>)>, Error> {
+    let Some(first) = addresses.first() else { return Ok(None) };
     let ipv6 = first.is_ipv6();
     let socket = UdpSocket::bind((bind_address(ipv6, if ipv6 { None } else { bypass }), 0)).await?;
     if !ipv6
@@ -619,8 +656,7 @@ async fn map_ports(addresses: &[SocketAddr], bypass: Option<u32>) -> Result<(Opt
         first_answer.get_or_insert_with(Instant::now);
     }
     let found: Vec<SocketAddr> = mapped.into_iter().flatten().collect();
-    let socket = (!found.is_empty()).then_some(socket);
-    Ok((socket, found))
+    Ok((!found.is_empty()).then_some((socket, found)))
 }
 
 /// A STUN binding request, with its transaction.

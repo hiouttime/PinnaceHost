@@ -85,40 +85,51 @@ impl TailnetNode {
         }
     }
 
-    /// Takes our LAN endpoints from the interfaces, at the ports of our sockets; whether they changed.
+    /// Takes our LAN endpoints from the interfaces, at the ports of our first sockets; whether they changed.
     pub(super) fn refresh_lan(&self) -> bool {
-        let port = |v6| Some(self.udp_socket(v6)?.local_addr().ok()?.port());
+        let port = |v6| Some(self.udp_socket(v6, 0)?.local_addr().ok()?.port());
         let fresh = local_lan_endpoints(port(false), port(true));
         self.lock_overlay().set_lan(fresh)
     }
 
-    /// STUNs one node of every region we could home on, all at once from the data plane's socket, and gives the round
-    /// trip of each that answered in time. The first answer's mapping is our public endpoint, as Tailscale takes it.
+    /// STUNs one node of every region we could home on, all at once from each of our IPv4 sockets, and gives the round
+    /// trip of each region that answered in time, its fastest over the sockets. A socket's first answer gives its
+    /// mapping, as Tailscale takes it; a later one from another public address too, as a router with several lines
+    /// sends each flow out one of them.
     async fn stun_round(&self, answers: &mut mpsc::Receiver<StunAnswer>) -> Option<BTreeMap<u16, Duration>> {
         let targets = self.stun_targets().await;
-        let udp4 = self.udp_socket(false)?;
-        if targets.is_empty() {
+        let sockets: Vec<_> =
+            (0..self.lanes(false)).filter_map(|lane| Some((lane, self.udp_socket(false, lane)?))).collect();
+        if targets.is_empty() || sockets.is_empty() {
             return None;
         }
         while answers.try_recv().is_ok() {}
-        let mut sent = Vec::with_capacity(targets.len());
+        let mut sent = Vec::new();
         for (region, addr) in targets {
-            let Ok((tx, request)) = tailnode_binding_request() else { continue };
-            let at = Instant::now();
-            if udp4.send_to(&request, addr).await.is_ok() {
-                sent.push((tx, region, at));
+            for (lane, sock) in &sockets {
+                let Ok((tx, request)) = tailnode_binding_request() else { continue };
+                let at = Instant::now();
+                if sock.send_to(&request, addr).await.is_ok() {
+                    sent.push((tx, region, *lane, at));
+                }
             }
         }
         let deadline = Instant::now() + ROUND_TIMEOUT;
         let mut rtts = BTreeMap::new();
-        while rtts.len() < sent.len()
+        let mut mapped = Vec::new();
+        while !sent.is_empty()
             && let Ok(Some(answer)) = tokio::time::timeout_at(deadline, answers.recv()).await
         {
-            let Some(&(_, region, at)) = sent.iter().find(|(tx, ..)| *tx == answer.tx) else { continue };
-            if rtts.is_empty() && remember_mapping(&mut self.lock_overlay().mapped, answer.mapped) {
-                self.map_update_notify.notify_one();
+            let Some(idx) = sent.iter().position(|(tx, ..)| *tx == answer.tx) else { continue };
+            let (_, region, lane, at) = sent.swap_remove(idx);
+            if !mapped.contains(&(lane, answer.mapped.ip())) {
+                mapped.push((lane, answer.mapped.ip()));
+                if remember_mapping(&mut self.lock_overlay().mapped, answer.mapped) {
+                    self.map_update_notify.notify_one();
+                }
             }
-            rtts.entry(region).or_insert_with(|| answer.at.saturating_duration_since(at));
+            let rtt = answer.at.saturating_duration_since(at);
+            rtts.entry(region).and_modify(|best: &mut Duration| *best = (*best).min(rtt)).or_insert(rtt);
         }
         Some(rtts)
     }
@@ -228,8 +239,7 @@ fn choose_home(current: u16, latencies: &BTreeMap<u16, Duration>) -> u16 {
 
 /// A region as its code and id, and its round trip when it answered.
 fn label(map: &DerpMap, region: u16, rtt: Option<&Duration>) -> String {
-    let code = map.regions.get(&region).map_or("", |r| r.region_code.as_str());
-    let name = if code.is_empty() { region.to_string() } else { format!("{code}({region})") };
+    let name = map.region_name(region);
     match rtt {
         Some(rtt) => format!("{name} {}ms", rtt.as_millis()),
         None => format!("{name} unmeasured"),
@@ -333,7 +343,7 @@ mod tests {
             "5": { "RegionID": 5, "Nodes": [{ "HostName": "", "IPv4": "" }] }
         }}))
         .unwrap();
-        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), None, None).unwrap();
+        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), vec![None], None).unwrap();
         node.lock_overlay().derp_map = map;
         let mut targets = node.stun_targets().await;
         targets.sort_unstable();
@@ -353,7 +363,7 @@ mod tests {
         }}))
         .unwrap();
         let udp4 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), Some(udp4), None).unwrap();
+        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), vec![Some(udp4)], None).unwrap();
         {
             let mut st = node.lock_overlay();
             st.derp_map = map;
@@ -371,17 +381,17 @@ mod tests {
         node.close();
     }
 
-    /// Leaving a network takes its LAN endpoints and the mappings seen from it. The advertised list has the LAN
-    /// endpoints first, and a mapping that is one of them is listed once.
+    /// Leaving a network takes its LAN endpoints and the mappings seen from it. The advertised list has the mappings
+    /// first, and a mapping that is one of the LAN endpoints is listed once, as LAN.
     #[tokio::test]
     async fn a_network_change_forgets_the_mappings_seen_on_the_old_one() {
-        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), None, None).unwrap();
+        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), vec![None], None).unwrap();
         let v6: SocketAddr = "[2408:8352:611:3fd1::ce2]:2222".parse().unwrap();
         {
             let mut st = node.lock_overlay();
             assert!(st.set_lan(vec![v6]));
             st.mapped = vec![v6, MAPPED];
-            assert_eq!(st.advertised(), vec![(v6, EndpointType::Local), (MAPPED, EndpointType::Stun)]);
+            assert_eq!(st.advertised(), vec![(MAPPED, EndpointType::Stun), (v6, EndpointType::Local)]);
             assert!(!st.set_lan(vec![v6]));
             assert_eq!(st.mapped, vec![v6, MAPPED]);
             assert!(st.set_lan(Vec::new()));

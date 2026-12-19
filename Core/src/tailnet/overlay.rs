@@ -15,7 +15,7 @@ use crate::transport::{Inbound, PORT, Port, Reply, Sink, binding_response};
 use super::derp::{self, DerpEvent, DerpHandle};
 use super::ip_udp::{DecodedIpPacket, decode_ip_packet, udp_packet_len, write_udp_packet};
 use super::TailnetNode;
-use super::peer::{InboundPath, OutboundPath};
+use super::peer::{Flow, InboundPath, OutboundPath};
 use super::probe::{GENEVE_PROTO_WG, decode_geneve, encode_geneve_header, source_probe_key, wrap_geneve};
 use super::wireguard::{self, WgInputOutcome, initiation_sender_key, receiver_index_of_packet};
 
@@ -56,16 +56,14 @@ impl TailnetNode {
         }
     }
 
-    pub(super) fn send_udp_nowait(&self, dst: SocketAddr, bytes: Bytes) {
-        let Some(sock) = self.udp_socket(dst.is_ipv6()) else { return };
-        match sock.try_send_to(&bytes, dst) {
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                tokio::spawn(async move {
-                    let _ = sock.send_to(&bytes, dst).await;
-                });
-            }
-            Err(_) => {}
+    pub(super) fn send_udp_nowait(&self, flow: Flow, bytes: Bytes) {
+        let Some(sock) = self.udp_socket(flow.addr.is_ipv6(), flow.lane) else { return };
+        if let Err(err) = sock.try_send_to(&bytes, flow.addr)
+            && err.kind() == io::ErrorKind::WouldBlock
+        {
+            tokio::spawn(async move {
+                let _ = sock.send_to(&bytes, flow.addr).await;
+            });
         }
     }
 
@@ -105,7 +103,8 @@ impl TailnetNode {
 
         for pkt in wg_pkts {
             match outbound {
-                OutboundPath::Direct(addr) | OutboundPath::Relay { addr, .. } => self.send_udp_nowait(addr, pkt),
+                OutboundPath::Direct(flow) => self.send_udp_nowait(flow, pkt),
+                OutboundPath::Relay { addr, .. } => self.send_udp_nowait(Flow::to_relay(addr), pkt),
                 OutboundPath::Derp(home_derp) => self.send_via_derp(home_derp, peer_nk, pkt),
             }
         }
@@ -115,58 +114,52 @@ impl TailnetNode {
         Ok(())
     }
 
-    /// Binds a replacement UDP socket after iOS NECP (`ENOTCONN`), interface invalidation, or a tunnel taking or giving
-    /// back the default route. The netcheck loop then takes the LAN endpoints of the new socket and measures the DERP
-    /// regions again, which refreshes the STUN mapping, so direct Disco paths self-heal without spinning.
-    pub(super) async fn rebind_udp(&self, v6: bool) -> Option<Arc<UdpSocket>> {
+    /// Binds a replacement for our socket `lane` of a family after iOS NECP (`ENOTCONN`), interface invalidation, or a
+    /// tunnel taking or giving back the default route, ending every peer's flows from the old one. The netcheck loop
+    /// then takes the LAN endpoints of the new socket and measures the DERP regions again, which refreshes the STUN
+    /// mapping, so direct Disco paths self-heal without spinning.
+    pub(super) async fn rebind_udp(&self, v6: bool, lane: usize) -> Option<Arc<UdpSocket>> {
         if *self.closed.borrow() {
             return None;
         }
         let sock = bind_udp(v6).await?;
-        self.set_udp_socket(v6, Some(Arc::clone(&sock)));
+        self.set_udp_socket(v6, lane, Some(Arc::clone(&sock)));
+        for slot in self.lock_overlay().peers.values_mut() {
+            slot.forget_lane(v6, lane);
+        }
         self.netcheck_notify.notify_one();
         Some(sock)
     }
 
-    pub(super) async fn run_dataplane_loop(self: Arc<Self>, mut derp_ev_rx: mpsc::Receiver<DerpEvent>) {
+    /// Receives on our socket `lane` of a family, replacing it when it fails or the default route changes hands.
+    pub(super) async fn run_udp_lane(self: Arc<Self>, v6: bool, lane: usize) {
         let mut closed = self.closed.subscribe();
-        let mut lane4 = UdpLane::new(false, self.udp_socket(false));
-        let mut lane6 = UdpLane::new(true, self.udp_socket(true));
-        let mut buf4 = vec![0u8; 65_536];
-        let mut buf6 = vec![0u8; 65_536];
+        let mut udp = UdpLane::new(v6, lane, self.udp_socket(v6, lane));
+        let mut buf = vec![0u8; 65_536];
         let mut route_poll = tokio::time::interval_at(tokio::time::Instant::now() + ROUTE_POLL, ROUTE_POLL);
-
         loop {
             tokio::select! {
                 _ = closed.changed() => if *closed.borrow() { return },
-                res4 = recv_optional(&lane4.sock, &mut buf4), if lane4.sock.is_some() => {
-                    match res4 {
+                res = recv_optional(&udp.sock, &mut buf), if udp.sock.is_some() => {
+                    match res {
                         Ok((len, src)) => {
-                            lane4.note_ok();
-                            self.handle_inbound_raw(&buf4[..len], Some(src), None);
+                            udp.note_ok();
+                            self.handle_inbound_raw(&buf[..len], Some(Flow { lane, addr: src }), None);
                         }
-                        Err(err) => lane4.handle_err(&self, err).await,
+                        Err(err) => udp.handle_err(&self, err).await,
                     }
                 }
-                res6 = recv_optional(&lane6.sock, &mut buf6), if lane6.sock.is_some() => {
-                    match res6 {
-                        Ok((len, src)) => {
-                            lane6.note_ok();
-                            self.handle_inbound_raw(&buf6[..len], Some(src), None);
-                        }
-                        Err(err) => lane6.handle_err(&self, err).await,
-                    }
-                }
-                () = sleep_optional(lane4.rebind_at), if lane4.rebind_at.is_some() => {
-                    lane4.retry_rebind(&self).await;
-                }
-                () = sleep_optional(lane6.rebind_at), if lane6.rebind_at.is_some() => {
-                    lane6.retry_rebind(&self).await;
-                }
-                _ = route_poll.tick() => {
-                    lane4.rescope(&self).await;
-                    lane6.rescope(&self).await;
-                }
+                () = sleep_optional(udp.rebind_at), if udp.rebind_at.is_some() => udp.retry_rebind(&self).await,
+                _ = route_poll.tick() => udp.rescope(&self).await,
+            }
+        }
+    }
+
+    pub(super) async fn run_dataplane_loop(self: Arc<Self>, mut derp_ev_rx: mpsc::Receiver<DerpEvent>) {
+        let mut closed = self.closed.subscribe();
+        loop {
+            tokio::select! {
+                _ = closed.changed() => if *closed.borrow() { return },
                 Some(ev) = derp_ev_rx.recv() => {
                     match ev {
                         DerpEvent::Packet { region_id, src_key, data } => {
@@ -197,16 +190,16 @@ impl TailnetNode {
     fn handle_inbound_raw(
         self: &Arc<Self>,
         pkt: &[u8],
-        udp_src: Option<SocketAddr>,
+        udp_src: Option<Flow>,
         derp_src: Option<(u16, [u8; 32])>,
     ) {
-        if let Some(src_addr) = udp_src {
+        if let Some(flow) = udp_src {
             if let Some((tx, mapped)) = binding_response(pkt) {
                 self.stun_answered(tx, mapped);
                 return;
             }
             if let Some(gp) = decode_geneve(pkt) {
-                self.handle_inbound_geneve(gp, src_addr);
+                self.handle_inbound_geneve(gp, flow.addr);
                 return;
             }
         }
@@ -217,7 +210,7 @@ impl TailnetNode {
         }
 
         let path = match (udp_src, derp_src) {
-            (Some(addr), _) => InboundPath::DirectUdp(addr),
+            (Some(flow), _) => InboundPath::DirectUdp(flow),
             (None, Some((region_id, src_key))) => InboundPath::Derp { region_id, src_key },
             (None, None) => return,
         };
@@ -241,20 +234,17 @@ impl TailnetNode {
         };
         let Some(nk) = peer_nk else { return };
 
-        let (outcome, outbound, route_target) = {
+        let (outcome, outbound, route_target, roamed) = {
             let mut st = self.lock_overlay();
             let Some(slot) = st.peers.get_mut(&nk) else { return };
             let Ok(outcome) = slot.wg.decapsulate(pkt) else { return };
-            let derp_override = match path {
-                InboundPath::DirectUdp(addr) => {
-                    slot.set_direct_addr(addr);
-                    None
-                }
+            let (derp_override, roamed) = match path {
+                InboundPath::DirectUdp(flow) => (None, slot.heard_over(flow, true)),
                 InboundPath::RelayUdp { addr, vni } => {
                     slot.activate_relay(addr, vni);
-                    None
+                    (None, false)
                 }
-                InboundPath::Derp { region_id, .. } => Some(region_id),
+                InboundPath::Derp { region_id, .. } => (Some(region_id), false),
             };
             let outbound = slot.outbound_path(derp_override);
 
@@ -290,15 +280,15 @@ impl TailnetNode {
                 WgInputOutcome::IpPacket { to_send, .. } | WgInputOutcome::Control { to_send } => to_send,
             };
             sends.extend(extra_replies);
-            (sends, outbound, delivery)
+            (sends, outbound, delivery, roamed)
         };
 
         for wire_pkt in outcome {
             match outbound {
-                OutboundPath::Direct(addr) => self.send_udp_nowait(addr, wire_pkt),
+                OutboundPath::Direct(flow) => self.send_udp_nowait(flow, wire_pkt),
                 OutboundPath::Relay { addr, vni } => {
                     let wrapped = Bytes::from(wrap_geneve(false, GENEVE_PROTO_WG, vni, &wire_pkt));
-                    self.send_udp_nowait(addr, wrapped);
+                    self.send_udp_nowait(Flow::to_relay(addr), wrapped);
                 }
                 OutboundPath::Derp(region) => self.send_via_derp(region, nk, wire_pkt),
             }
@@ -307,6 +297,9 @@ impl TailnetNode {
             Some(Delivery::Host(port, way, datagram)) => port.deliver_now(&way, datagram),
             Some(Delivery::Client(sink, datagram)) => sink.deliver_now(datagram),
             None => {}
+        }
+        if roamed {
+            self.trigger_probe(nk, false);
         }
     }
 }
@@ -338,10 +331,11 @@ async fn sleep_optional(until: Option<tokio::time::Instant>) {
     }
 }
 
-/// Per-family UDP receive state with cooldown-guarded rebinding so iOS NECP `ENOTCONN` invalidations drop the dead
-/// file descriptor immediately and never spin the Tokio worker thread.
+/// One socket's receive state with cooldown-guarded rebinding so iOS NECP `ENOTCONN` invalidations drop the dead file
+/// descriptor immediately and never spin the Tokio worker thread.
 pub(super) struct UdpLane {
     v6: bool,
+    index: usize,
     pub(super) sock: Option<Arc<UdpSocket>>,
     backoff: Duration,
     last_bind: Option<Instant>,
@@ -349,9 +343,10 @@ pub(super) struct UdpLane {
 }
 
 impl UdpLane {
-    pub(super) fn new(v6: bool, sock: Option<Arc<UdpSocket>>) -> Self {
+    pub(super) fn new(v6: bool, index: usize, sock: Option<Arc<UdpSocket>>) -> Self {
         Self {
             v6,
+            index,
             sock,
             backoff: Duration::from_secs(1),
             last_bind: None,
@@ -365,9 +360,9 @@ impl UdpLane {
 
     pub(super) async fn handle_err(&mut self, node: &TailnetNode, err: io::Error) {
         let family = if self.v6 { 6 } else { 4 };
-        log::warn!("Tailnet UDPv{family} recv failed ({err}); replacing socket");
+        log::warn!("Tailnet UDPv{family} socket {} recv failed ({err}); replacing it", self.index);
         self.sock = None;
-        node.set_udp_socket(self.v6, None);
+        node.set_udp_socket(self.v6, self.index, None);
         if self.last_bind.is_some_and(|t| t.elapsed() < UDP_REBIND_COOLDOWN) || !self.rebind(node).await {
             self.schedule_backoff();
         }
@@ -390,7 +385,7 @@ impl UdpLane {
     /// Puts a fresh socket on the lane; false when none could be bound. The backoff stays until a datagram arrives
     /// (`note_ok`), so a socket that binds but fails at once keeps backing off.
     async fn rebind(&mut self, node: &TailnetNode) -> bool {
-        let Some(fresh) = node.rebind_udp(self.v6).await else { return false };
+        let Some(fresh) = node.rebind_udp(self.v6, self.index).await else { return false };
         self.sock = Some(fresh);
         self.last_bind = Some(Instant::now());
         self.rebind_at = None;

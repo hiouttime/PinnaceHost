@@ -3,6 +3,8 @@
 //! a phone only finds it. The tables and statements are the ones the Mac host uses, so either host's mailbox serves
 //! both.
 
+use std::time::Duration;
+
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +13,11 @@ use super::Error;
 
 /// How long an uncollected signal lives in a mailbox before cleanup clears it away, in seconds.
 pub const SIGNAL_LIFETIME: u64 = 300;
+/// How often a host with remote access on writes its row, to say it still answers there.
+pub(super) const HEARTBEAT: Duration = Duration::from_secs(60);
+/// How long since a host's row was last written before a phone counts the host gone and leaves its mailbox out of a
+/// dial: three heartbeats missed, as when the host was switched off or signed out without taking itself off the list.
+const STALE_AFTER: Duration = HEARTBEAT.saturating_mul(3);
 
 /// How an end's NAT maps its sockets, as the STUN servers saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +118,10 @@ impl SignalRow {
 struct IceServersRow {
     #[serde(rename = "iceServers")]
     ice_servers: String,
+    /// When the host last wrote its row. Compatibility: none from a host before the heartbeat, which leaves it out or
+    /// has no such column, and such a host counts as there. Goes in a later version, for `age: i64`.
+    seen: Option<i64>,
+    now: i64,
 }
 
 #[derive(Deserialize)]
@@ -136,7 +147,8 @@ CREATE TABLE IF NOT EXISTS host (
   key TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   addresses TEXT NOT NULL,
-  iceServers TEXT NOT NULL
+  iceServers TEXT NOT NULL,
+  seen INTEGER
 )";
 
     /// The mailbox a host made in the first account the sign-in can see; none when no host has made one yet.
@@ -189,8 +201,9 @@ CREATE TABLE IF NOT EXISTS host (
     }
 
     /// Lists `host` as one phones can ask through the mailbox, with the STUN and TURN servers they may use to reach it,
-    /// making the tables first when there are none: a host does this when it starts remote access and every hour
-    /// after, so its row follows its name and addresses and its TURN credentials stay fresh.
+    /// making the tables first when there are none: a host does this when it starts remote access, every hour after
+    /// with fresh TURN credentials, and every `HEARTBEAT` between, so its row follows its name and addresses and its
+    /// `seen` says it still answers.
     pub async fn register(&self, host: &AccountHost, ice_servers: &[IceServerEntry], api: &Api) -> Result<(), Error> {
         let addresses: Vec<&String> = host.addresses.iter().take(3).collect();
         let params = [
@@ -199,25 +212,36 @@ CREATE TABLE IF NOT EXISTS host (
             serde_json::to_string(&addresses).map_err(|error| Error::Malformed(error.to_string()))?,
             serde_json::to_string(ice_servers).map_err(|error| Error::Malformed(error.to_string()))?,
         ];
-        let insert = "INSERT INTO host (key, name, addresses, iceServers) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (key) DO UPDATE SET \
-                      name = excluded.name, addresses = excluded.addresses, iceServers = excluded.iceServers";
-        match api.query::<IgnoredAny>(insert, &params, &self.database, &self.account).await {
-            Err(Error::Denied(reason)) if reason.to_lowercase().contains("no such table") => {
-                let _: Vec<IgnoredAny> = api.query(Self::SCHEMA, &[], &self.database, &self.account).await?;
-                let _: Vec<IgnoredAny> = api.query(insert, &params, &self.database, &self.account).await?;
-                Ok(())
+        let insert = "INSERT INTO host (key, name, addresses, iceServers, seen) VALUES (?1, ?2, ?3, ?4, unixepoch()) ON CONFLICT (key) DO UPDATE SET \
+                      name = excluded.name, addresses = excluded.addresses, iceServers = excluded.iceServers, seen = excluded.seen";
+        let fix = match api.query::<IgnoredAny>(insert, &params, &self.database, &self.account).await {
+            Err(Error::Denied(reason)) if reason.to_lowercase().contains("no such table") => Self::SCHEMA,
+            // Compatibility: a table made before the heartbeat has no `seen`, so it gets one. Goes in a later version.
+            Err(Error::Denied(reason)) if reason.to_lowercase().contains("no column named seen") => {
+                "ALTER TABLE host ADD COLUMN seen INTEGER"
             }
-            result => result.map(|_| ()),
-        }
+            result => return result.map(|_| ()),
+        };
+        let _: Vec<IgnoredAny> = api.query(fix, &[], &self.database, &self.account).await?;
+        let _: Vec<IgnoredAny> = api.query(insert, &params, &self.database, &self.account).await?;
+        Ok(())
     }
 
-    /// The STUN and TURN servers the host known by `key` listed for reaching it; none when it isn't listed.
+    /// The STUN and TURN servers the host known by `key` listed for reaching it; none when it isn't listed, or hasn't
+    /// written its row for `STALE_AFTER`.
     pub async fn ice_servers(&self, key: &str, api: &Api) -> Result<Option<Vec<IceServerEntry>>, Error> {
-        let rows: Vec<IceServersRow> =
-            api.query("SELECT iceServers FROM host WHERE key = ?1", &[key.to_owned()], &self.database, &self.account).await?;
-        rows.first()
-            .map(|row| serde_json::from_str(&row.ice_servers).map_err(|error| Error::Malformed(error.to_string())))
-            .transpose()
+        // Compatibility: `*` rather than `unixepoch() - seen AS age`, so a table no host has added `seen` to yet still
+        // reads. Goes in a later version.
+        let select = "SELECT *, unixepoch() AS now FROM host WHERE key = ?1";
+        let rows: Vec<IceServersRow> = api.query(select, &[key.to_owned()], &self.database, &self.account).await?;
+        let Some(row) = rows.first() else { return Ok(None) };
+        if let Some(seen) = row.seen
+            && row.now - seen > STALE_AFTER.as_secs() as i64
+        {
+            log::info!("Cloudflare: the host last wrote its row {} s ago, so this mailbox is left out", row.now - seen);
+            return Ok(None);
+        }
+        serde_json::from_str(&row.ice_servers).map(Some).map_err(|error| Error::Malformed(error.to_string()))
     }
 
     /// Takes the host known by `key` off the list.

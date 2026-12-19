@@ -8,7 +8,7 @@ use bytes::Bytes;
 use rand::RngCore;
 
 use super::control::RELAY_CAPABLE_VERSION;
-use super::peer::{InboundPath, PendingRelayBind, remember_mapping};
+use super::peer::{Flow, InboundPath, PendingRelayBind, remember_mapping};
 use super::probe::{
     self, GENEVE_PROTO_DISCO, GENEVE_PROTO_WG, GenevePacket, ProbeMessage, RelayBindCommon, RelayEndpoint,
     source_probe_key, wrap_geneve,
@@ -23,29 +23,37 @@ impl TailnetNode {
     /// neither path is up. `urgent`, as for a dial, starts over from the shortest gap between rounds.
     pub(super) fn trigger_probe(&self, peer_node_key: [u8; 32], urgent: bool) {
         let our_nk = self.node_key.public_bytes();
-        let (disco_pub, endpoints, home_derp, advertised, active_relay, alloc_round) = {
+        let lanes = [self.lanes(false), self.lanes(true)];
+        let (disco_pub, pings, home_derp, advertised, active_relay, alloc_round) = {
             let mut st = self.lock_overlay();
-            let (disco_pub, endpoints, home_derp, active_relay, should_alloc, now) = {
+            let (disco_pub, pings, home_derp, active_relay, should_alloc, now) = {
                 let Some(slot) = st.peers.get_mut(&peer_node_key) else { return };
                 if urgent {
                     slot.probe_gap = PROBE_COOLDOWN;
                 }
-                if slot.info.disco_key == [0u8; 32] || slot.last_probe.is_some_and(|t| t.elapsed() < slot.probe_gap) {
+                if slot.info.disco_key == [0u8; 32] {
+                    if urgent {
+                        let name = &slot.info.name;
+                        log::warn!("Tailnet disco: the netmap gives {name} no disco key, so it can't be probed");
+                    }
+                    return;
+                }
+                if slot.last_probe.is_some_and(|t| t.elapsed() < slot.probe_gap) {
                     return;
                 }
                 let now = Instant::now();
                 slot.last_probe = Some(now);
                 let active_relay = slot.active_relay();
-                if slot.active_direct_addr().is_none() && active_relay.is_none() {
+                if slot.active_direct().is_none() && active_relay.is_none() {
                     slot.probe_gap = (slot.probe_gap * 2).min(PROBE_BACKOFF_MAX);
                 }
-                let should_alloc = slot.active_direct_addr().is_none()
+                let should_alloc = slot.active_direct().is_none()
                     && active_relay.is_none()
                     && slot.info.cap >= RELAY_CAPABLE_VERSION
                     && slot.last_relay_alloc.is_none_or(|t| t.elapsed() >= RELAY_ALLOC_COOLDOWN);
                 (
                     slot.info.disco_key,
-                    slot.ping_targets(),
+                    slot.ping_round(lanes),
                     slot.info.home_derp,
                     active_relay,
                     should_alloc,
@@ -81,14 +89,10 @@ impl TailnetNode {
                 None
             };
             let advertised = st.advertised().into_iter().map(|(ep, _)| ep).collect();
-            (disco_pub, endpoints, home_derp, advertised, active_relay, alloc_round)
+            (disco_pub, pings, home_derp, advertised, active_relay, alloc_round)
         };
 
-        if let Some(ping) = self.seal(&disco_pub, &self.ping()) {
-            for ep in endpoints {
-                self.send_udp_nowait(ep, ping.clone());
-            }
-        }
+        self.ping_flows(&disco_pub, pings);
         if let Some(call) = self.seal(&disco_pub, &ProbeMessage::Call { endpoints: advertised }) {
             self.send_via_derp(home_derp, peer_node_key, call);
         }
@@ -175,21 +179,28 @@ impl TailnetNode {
         });
         if let Some(wire) = self.seal_relayed(true, vni, &server_disco, &bind_msg) {
             for addr in addr_ports {
-                self.send_udp_nowait(addr, wire.clone());
+                self.send_udp_nowait(Flow::to_relay(addr), wire.clone());
             }
         }
     }
 
     fn send_relayed_disco_ping(&self, relay_addr: SocketAddr, vni: u32, peer_disco: [u8; 32]) {
-        if let Some(wire) = self.seal_relayed(false, vni, &peer_disco, &self.ping()) {
-            self.send_udp_nowait(relay_addr, wire);
+        if let Some(wire) = self.seal_relayed(false, vni, &peer_disco, &self.ping(rand::random())) {
+            self.send_udp_nowait(Flow::to_relay(relay_addr), wire);
         }
     }
 
-    /// A disco ping with a new transaction, carrying our node key.
-    fn ping(&self) -> ProbeMessage {
-        let mut tx_id = [0u8; 12];
-        rand::rng().fill_bytes(&mut tx_id);
+    /// Sends a probe round's `pings` to the peer, each over its flow.
+    fn ping_flows(&self, peer_disco: &[u8; 32], pings: Vec<(Flow, [u8; 12])>) {
+        for (flow, tx_id) in pings {
+            if let Some(wire) = self.seal(peer_disco, &self.ping(tx_id)) {
+                self.send_udp_nowait(flow, wire);
+            }
+        }
+    }
+
+    /// A disco ping with the transaction `tx_id`, carrying our node key.
+    fn ping(&self, tx_id: [u8; 12]) -> ProbeMessage {
         ProbeMessage::Ping { tx_id, node_key: self.node_key.public_bytes() }
     }
 
@@ -231,7 +242,7 @@ impl TailnetNode {
                     };
                     let answer = ProbeMessage::BindRelayAnswer(common.clone());
                     if let Some(wire) = self.seal_relayed(true, gp.vni, &sender_disco, &answer) {
-                        self.send_udp_nowait(relay_addr, wire);
+                        self.send_udp_nowait(Flow::to_relay(relay_addr), wire);
                     }
                     self.send_relayed_disco_ping(relay_addr, gp.vni, common.remote_key);
                     let node = Arc::clone(self);
@@ -246,7 +257,7 @@ impl TailnetNode {
                             let st = node.lock_overlay();
                             st.peers
                                 .get(&peer_nk)
-                                .is_some_and(|s| s.active_direct_addr().is_none() && s.active_relay().is_none())
+                                .is_some_and(|s| s.active_direct().is_none() && s.active_relay().is_none())
                         };
                         if needs_ping {
                             node.send_relayed_disco_ping(relay_addr, vni, peer_disco);
@@ -268,7 +279,7 @@ impl TailnetNode {
                             }
                             let pong = ProbeMessage::Pong { tx_id, src: relay_addr };
                             if let Some(wire) = self.seal_relayed(false, gp.vni, &sender_disco, &pong) {
-                                self.send_udp_nowait(relay_addr, wire);
+                                self.send_udp_nowait(Flow::to_relay(relay_addr), wire);
                             }
                         }
                         ProbeMessage::Pong { .. } => {
@@ -292,7 +303,7 @@ impl TailnetNode {
         &self,
         sender_disco: [u8; 32],
         pkt: &[u8],
-        udp_src: Option<SocketAddr>,
+        udp_src: Option<Flow>,
         derp_src: Option<(u16, [u8; 32])>,
     ) {
         let Ok(msg) = probe::open(&self.disco_key, &sender_disco, pkt) else { return };
@@ -310,12 +321,12 @@ impl TailnetNode {
 
         match msg {
             ProbeMessage::Ping { tx_id, .. } => {
-                if let Some(remote_addr) = udp_src {
+                if let Some(flow) = udp_src {
                     if let Some(slot) = self.lock_overlay().learn_disco(sender_disco, nk) {
-                        slot.set_direct_addr(remote_addr);
+                        slot.heard_over(flow, false);
                     }
-                    if let Some(wire) = self.seal(&sender_disco, &ProbeMessage::Pong { tx_id, src: remote_addr }) {
-                        self.send_udp_nowait(remote_addr, wire);
+                    if let Some(wire) = self.seal(&sender_disco, &ProbeMessage::Pong { tx_id, src: flow.addr }) {
+                        self.send_udp_nowait(flow, wire);
                     }
                 } else if let Some((region_id, _)) = derp_src {
                     let src = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
@@ -324,11 +335,11 @@ impl TailnetNode {
                     }
                 }
             }
-            ProbeMessage::Pong { src, .. } => {
-                if let Some(remote_addr) = udp_src {
+            ProbeMessage::Pong { tx_id, src } => {
+                if let Some(flow) = udp_src {
                     let mut st = self.lock_overlay();
                     if let Some(slot) = st.peers.get_mut(&nk) {
-                        slot.set_direct_addr(remote_addr);
+                        slot.ponged(tx_id, flow);
                     }
                     if !src.ip().is_unspecified() && remember_mapping(&mut st.mapped, src) {
                         self.map_update_notify.notify_one();
@@ -336,17 +347,14 @@ impl TailnetNode {
                 }
             }
             ProbeMessage::Call { endpoints } => {
-                let targets = {
+                let lanes = [self.lanes(false), self.lanes(true)];
+                let pings = {
                     let mut st = self.lock_overlay();
                     let Some(slot) = st.learn_disco(sender_disco, nk) else { return };
                     slot.call_endpoints = endpoints.into_iter().take(MAX_PEER_ENDPOINTS).collect();
-                    slot.ping_targets()
+                    slot.ping_round(lanes)
                 };
-                if let Some(ping) = self.seal(&sender_disco, &self.ping()) {
-                    for ep in targets {
-                        self.send_udp_nowait(ep, ping.clone());
-                    }
-                }
+                self.ping_flows(&sender_disco, pings);
             }
             ProbeMessage::AllocRelayResp { generation, endpoint } => {
                 if derp_src.is_none() || endpoint.server_disco != sender_disco {

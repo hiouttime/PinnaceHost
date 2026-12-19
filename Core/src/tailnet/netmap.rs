@@ -1,6 +1,6 @@
 //! The control loop: keeping the map session up, applying netmaps and advertising our endpoints.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,6 +74,9 @@ impl TailnetNode {
                     }
                     let need_update = self.apply_netmap_snapshot(&netmap);
                     if first || need_update {
+                        if first {
+                            log::info!("Tailnet: netmap in, {} peers", self.status_tx.borrow().peer_count);
+                        }
                         first = false;
                         self.netcheck_notify.notify_one();
                         self.advertise(&control).await;
@@ -86,14 +89,20 @@ impl TailnetNode {
 
     /// Tells the control server our disco key, endpoints and home DERP region.
     async fn advertise(&self, control: &ControlSession) {
-        let (state, endpoints, home_derp) = {
+        let (state, endpoints, home_derp, home_name) = {
             let st = self.lock_overlay();
-            (st.persisted.clone(), st.advertised(), st.preferred_derp)
+            (st.persisted.clone(), st.advertised(), st.preferred_derp, st.derp_map.region_name(st.preferred_derp))
         };
-        let local = endpoints.iter().filter(|(_, kind)| *kind == EndpointType::Local).count();
-        log::info!("Tailnet: advertising {local} local and {} mapped endpoints", endpoints.len() - local);
+        let mapped: Vec<SocketAddr> =
+            endpoints.iter().filter(|(_, kind)| *kind != EndpointType::Local).map(|(ep, _)| *ep).collect();
+        log::info!(
+            "Tailnet: advertising {} local endpoints and the mappings {mapped:?}, home DERP {home_name}",
+            endpoints.len() - mapped.len()
+        );
         let (node_pub, disco_pub) = (self.node_key.public_bytes(), self.disco_key.public_bytes());
-        let _ = control.send_map_update(&state, &node_pub, &disco_pub, &endpoints, home_derp).await;
+        if let Err(err) = control.send_map_update(&state, &node_pub, &disco_pub, &endpoints, home_derp).await {
+            log::warn!("Tailnet: advertising failed: {err}");
+        }
     }
 
     pub(super) fn apply_netmap_snapshot(&self, snap: &NetMapSnapshot) -> bool {
@@ -138,6 +147,12 @@ impl TailnetNode {
             if let Some(existing) = st.peers.get_mut(&info.node_key) {
                 if info.endpoints != existing.info.endpoints || info.home_derp != existing.info.home_derp {
                     existing.probe_gap = PROBE_COOLDOWN;
+                }
+                if info.online != existing.info.online {
+                    log::info!("Tailnet: {} is {}", info.name, info.presence());
+                }
+                if info.home_derp != existing.info.home_derp {
+                    log::info!("Tailnet: {}'s home DERP is {}", info.name, snap.derp_map.region_name(info.home_derp));
                 }
                 existing.info = info.clone();
             } else {

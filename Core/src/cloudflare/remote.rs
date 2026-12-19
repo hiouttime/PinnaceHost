@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::Error;
 use super::account::RemoteAccount;
 use super::api::stun_entry;
-use super::mailbox::{AccountHost, SignalBody};
+use super::mailbox::{AccountHost, HEARTBEAT, SignalBody};
 use super::responder::Responder;
 use super::session::Session;
 
@@ -40,7 +40,8 @@ impl Remote {
     /// comes every 5 s while `in_session` says no phone is connected and every 30 s while one is, looked at every 5 s
     /// so it comes soon after the last one leaves. The listing is made again every hour, with fresh TURN credentials,
     /// or at the next round when `relist` says to, as when the host's addresses changed; and the same TURN servers
-    /// answer relayed attempts that come by any channel.
+    /// answer relayed attempts that come by any channel. Between listings the first round a `HEARTBEAT` on writes the
+    /// listing again with the same servers, so phones know the host is still there.
     pub async fn run<InSession: Future<Output = bool>>(
         account: RemoteAccount,
         session: Arc<Session>,
@@ -51,18 +52,25 @@ impl Remote {
         report: impl Fn(RemoteEvent),
     ) -> Error {
         let mailbox = account.mailbox();
+        let mut servers = Vec::new();
         let mut listed: Option<Instant> = None;
+        let mut written = Instant::now();
         loop {
             let round = async {
                 let host = listing();
-                if relist() || listed.is_none_or(|at| at.elapsed() >= RELIST) {
+                let relisting = relist() || listed.is_none_or(|at| at.elapsed() >= RELIST);
+                if relisting {
                     let relays = account.turn_servers().await?;
-                    let mut servers = vec![stun_entry()];
-                    servers.extend(relays.iter().cloned());
-                    mailbox.register(&host, &servers, &session.api().await?).await?;
+                    servers = [stun_entry()].into_iter().chain(relays.iter().cloned()).collect();
                     responder.set_relay_servers(relays);
-                    listed = Some(Instant::now());
-                    report(RemoteEvent::Listed);
+                }
+                if relisting || written.elapsed() >= HEARTBEAT {
+                    mailbox.register(&host, &servers, &session.api().await?).await?;
+                    written = Instant::now();
+                    if relisting {
+                        listed = Some(written);
+                        report(RemoteEvent::Listed);
+                    }
                 }
                 for envelope in mailbox.take_signals(&host.key, &session.api().await?).await? {
                     let SignalBody::Offer(offer) = envelope.body else { continue };
