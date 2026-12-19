@@ -50,8 +50,7 @@ public struct AppLauncher: Sendable {
     let find = {
       app.standardWindow ?? NSWorkspace.shared.runningApplications.lazy
         .filter { $0.processIdentifier != pid && TargetApp.dockApp(of: $0)?.processIdentifier == pid }
-        .compactMap { AXUIElementCreateApplication($0.processIdentifier).standardWindow }
-        .first
+        .firstNonNil { AXUIElementCreateApplication($0.processIdentifier).standardWindow }
     }
     // Only events about every window come, as none is watched. A running app reopened brings back its windows, or opens
     // one, within 0.4 s as logged, so 2 s is all one that does neither is waited for, as Parallels Desktop with its

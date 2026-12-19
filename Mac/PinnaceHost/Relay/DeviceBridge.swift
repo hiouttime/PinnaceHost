@@ -294,7 +294,7 @@ private nonisolated struct LAN {
   /// sent back reaches it, and from the Ethernet to the Wi‑Fi's it may go through the router, arriving from its address.
   func reachable() -> LAN {
     guard members.count > 1 else { return self }
-    return members.lazy.compactMap { target -> LAN? in
+    return members.firstNonNil { target -> LAN? in
       let arrivals = members.compactMap { Self.arrival(from: $0.name, to: target.ip) }
       guard arrivals.count == members.count else { return nil }
       var lan = self
@@ -302,7 +302,7 @@ private nonisolated struct LAN {
       lan.ip = target.ip
       lan.own.formUnion(arrivals)
       return lan
-    }.first ?? self
+    } ?? self
   }
 
   /// The address that a connection made from `interface` to `ip`, an address of this Mac, arrives from, if it carries

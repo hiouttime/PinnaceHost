@@ -31,7 +31,8 @@ public struct FocusedText: @unchecked Sendable {
   }
 
   /// Where the pointer is, when it shows an I-beam where no app shows keyboard focus at all, as over WeChat, which draws
-  /// its inputs itself: a tap there has just put the insertion point under the pointer, which stands for the input's frame.
+  /// its inputs itself: a tap there has just put the insertion point under the pointer, whose line stands for the input's
+  /// frame. Where it goes as typing goes on is never told, so there is no caret.
   @MainActor
   public static func underPointer() -> Location? {
     let cursor = NSCursor.currentSystem
@@ -39,8 +40,7 @@ public struct FocusedText: @unchecked Sendable {
     log.notice("No Accessibility focus; the pointer shows \(iBeam ? "an I-beam" : "no I-beam", privacy: .public)")
     guard iBeam, let cursor, let point = CGEvent(source: nil)?.location else { return nil }
     let height = cursor.image.size.height
-    let caret = CGRect(x: point.x, y: point.y - height / 2, width: 1, height: height)
-    return Location(frame: caret, caret: caret)
+    return Location(frame: CGRect(x: point.x, y: point.y - height / 2, width: 1, height: height), caret: nil)
   }
 
   /// The system's cursor comes back as a copy, so an I-beam is told from the others by its picture.
@@ -60,10 +60,10 @@ public struct FocusedText: @unchecked Sendable {
   public func locate() async -> Location? {
     guard let frame = element.frame else { return nil }
     let selection = element.range(kAXSelectedTextRangeAttribute) ?? CFRange(location: 0, length: 0)
+    let count = element.value(kAXNumberOfCharactersAttribute) as? Int ?? 0
+    let caret = element.caret(at: selection.location + selection.length, count: count) ?? element.caretAmongRuns()
     // Some fields, Safari's address field among them, report the insertion point somewhere outside themselves.
-    let caret = element.bounds(of: CFRange(location: selection.location + selection.length, length: 0))
-      .flatMap { frame.contains(CGPoint(x: $0.midX, y: $0.midY)) ? $0 : nil }
-    return Location(frame: frame, caret: caret)
+    return Location(frame: frame, caret: caret.flatMap { frame.contains(CGPoint(x: $0.midX, y: $0.midY)) ? $0 : nil })
   }
 
   /// Takes keyboard focus out of `element`. Few inputs let go when asked, Safari's address field among those that don't,
@@ -102,17 +102,64 @@ extension AXUIElement {
     return AXValueGetValue(raw as! AXValue, .cfRange, &range) ? range : nil
   }
 
+  /// The insertion point at `offset`, told by the characters beside it, the one after starting where it is, even a line's
+  /// end, and the one before ending there: AppKit's text views, Notes' and Telegram's among them, put an empty range a
+  /// line above.
+  fileprivate func caret(at offset: Int, count: Int) -> CGRect? {
+    if offset < count, let next = bounds(of: CFRange(location: offset, length: 1)) {
+      return CGRect(x: next.minX, y: next.minY, width: 0, height: next.height)
+    }
+    if offset > 0, let previous = bounds(of: CFRange(location: offset - 1, length: 1)) {
+      return CGRect(x: previous.maxX, y: previous.minY, width: 0, height: previous.height)
+    }
+    return bounds(of: CFRange(location: offset, length: 0))
+  }
+
+  /// The insertion point in the text runs inside, for inputs that measure none of their own characters, as Chromium's rich
+  /// ones. The runs and the insertion point are placed by text-marker lengths, which count alike for both, where the
+  /// selected range leaves out the paragraph breaks the value spells out. Between two paragraphs, it is the first's end.
+  fileprivate func caretAmongRuns() -> CGRect? {
+    guard let start = value("AXStartTextMarker"), let selection = markerRange(value("AXSelectedTextMarkerRange")),
+      let offset = markerLength(from: start, to: AXTextMarkerRangeCopyEndMarker(selection))
+    else { return nil }
+    return textRuns.firstNonNil { run -> CGRect? in
+      guard let range = self.markerRange(run.parameterized("AXTextMarkerRangeForUIElement", run)),
+        let runStart = self.markerLength(from: start, to: AXTextMarkerRangeCopyStartMarker(range)),
+        let count = self.parameterized("AXLengthForTextMarkerRange", range) as? Int,
+        runStart <= offset, offset <= runStart + count
+      else { return nil }
+      return run.caret(at: offset - runStart, count: count)
+    }
+  }
+
+  /// The static texts inside, in reading order.
+  private var textRuns: [AXUIElement] {
+    (value(kAXChildrenAttribute) as? [AXUIElement] ?? []).flatMap {
+      $0.value(kAXRoleAttribute) as? String == kAXStaticTextRole ? [$0] : $0.textRuns
+    }
+  }
+
+  private func markerLength(from start: CFTypeRef, to end: CFTypeRef) -> Int? {
+    parameterized("AXTextMarkerRangeForUnorderedTextMarkers", [start, end] as CFArray)
+      .flatMap { parameterized("AXLengthForTextMarkerRange", $0) as? Int }
+  }
+
+  private func markerRange(_ raw: CFTypeRef?) -> AXTextMarkerRange? {
+    guard let raw, CFGetTypeID(raw) == AXTextMarkerRangeGetTypeID() else { return nil }
+    return (raw as! AXTextMarkerRange)
+  }
+
   fileprivate func bounds(of range: CFRange) -> CGRect? {
-    guard let raw = parameterized(kAXBoundsForRangeParameterizedAttribute, range), CFGetTypeID(raw) == AXValueGetTypeID()
+    var range = range
+    guard let parameter = AXValueCreate(.cfRange, &range),
+      let raw = parameterized(kAXBoundsForRangeParameterizedAttribute, parameter), CFGetTypeID(raw) == AXValueGetTypeID()
     else { return nil }
     var rect = CGRect.zero
     guard AXValueGetValue(raw as! AXValue, .cgRect, &rect), rect.height > 0 else { return nil }
     return rect
   }
 
-  private func parameterized(_ name: String, _ range: CFRange) -> CFTypeRef? {
-    var range = range
-    guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
+  private func parameterized(_ name: String, _ parameter: CFTypeRef) -> CFTypeRef? {
     var raw: CFTypeRef?
     guard AXUIElementCopyParameterizedAttributeValue(self, name as CFString, parameter, &raw) == .success else { return nil }
     return raw

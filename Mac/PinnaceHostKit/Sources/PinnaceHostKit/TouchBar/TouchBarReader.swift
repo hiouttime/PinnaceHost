@@ -285,12 +285,11 @@ private func makeButton(from element: AXUIElement, path: [Int], isColorSwatch: B
 
   let rawLabel = element.nonEmptyString(kAXDescriptionAttribute)
   let scrubberText = role == "AXScrubberItem" && rawTitle == nil
-    ? children.lazy.compactMap { $0.nonEmptyString(kAXValueAttribute) ?? $0.nonEmptyString(kAXTitleAttribute) }.first
+    ? children.firstNonNil { $0.nonEmptyString(kAXValueAttribute) ?? $0.nonEmptyString(kAXTitleAttribute) }
     : nil
   let childImageLabel = children.lazy
     .filter { $0.string(kAXRoleAttribute) == kAXImageRole }
-    .compactMap { $0.nonEmptyString(kAXDescriptionAttribute) }
-    .first
+    .firstNonNil { $0.nonEmptyString(kAXDescriptionAttribute) }
 
   let symbol = rawLabel.flatMap(TouchBarSymbols.symbol(describedAs:))
     ?? childImageLabel.flatMap(TouchBarSymbols.symbol(describedAs:))

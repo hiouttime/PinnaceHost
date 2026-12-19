@@ -10,8 +10,7 @@ public enum AuthPromptDialog {
   public static func text() async -> String? {
     promptParts().map { parts in
       parts.lazy.filter { $0.value(kAXRoleAttribute) as? String == kAXStaticTextRole }
-        .compactMap { $0.value(kAXValueAttribute) as? String }
-        .first ?? ""
+        .firstNonNil { $0.value(kAXValueAttribute) as? String } ?? ""
     }
   }
 
@@ -49,14 +48,14 @@ public enum AuthPromptDialog {
   private static func promptParts() -> [AXUIElement]? {
     guard let app = TargetApp.frontmost else { return nil }
     let windows = AXUIElementCreateApplication(app.processIdentifier).value(kAXWindowsAttribute) as? [AXUIElement] ?? []
-    let prompt = windows.lazy.compactMap { window -> AXUIElement? in
+    let prompt = windows.firstNonNil { window -> AXUIElement? in
       let parts = window.descendants(depth: 1)
       // The system names the window, the sheet over it, or the group that fills it.
       if let named = ([window] + parts).first(where: isNamed) { return isSheet(named) ? named : window }
       // The prompt over Safari's Passwords sheet, a sheet of that sheet, goes unnamed.
       return parts.lazy.filter(isSheet).flatMap { $0.descendants(depth: 1) }
         .first { isSheet($0) && $0.descendants(depth: 3).contains(where: isMark) }
-    }.first ?? passwordsLockPage(app, windows)
+    } ?? passwordsLockPage(app, windows)
     return prompt?.descendants(depth: 4)
   }
 
