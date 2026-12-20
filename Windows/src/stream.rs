@@ -34,6 +34,8 @@ pub struct Config {
     pub sequence: Arc<AtomicU32>,
     pub connection: Arc<Connection>,
     pub on_quality: Box<dyn Fn(StreamQuality) + Send>,
+    /// The pointer's shape as PNG, each time the screen says it changed (`Blob.cursor`).
+    pub on_pointer: Box<dyn Fn(Vec<u8>) + Send>,
     pub on_failure: Box<dyn FnOnce(String) + Send>,
 }
 
@@ -198,13 +200,17 @@ fn run(config: Config, shared: &Shared) {
 
         let now = Instant::now();
         let wait = if dirty { next_due.saturating_duration_since(now) } else { interval.max(Duration::from_millis(50)) };
-        match screen.next(wait.as_millis().clamp(1, 100) as u32, |next| match next {
+        let changed = screen.next(wait.as_millis().clamp(1, 100) as u32, |next| match next {
             Next::Picture(captured) => {
                 picture.fill(&captured);
                 true
             }
             Next::Unchanged => false,
-        }) {
+        });
+        if let Some(png) = screen.pointer.take() {
+            (config.on_pointer)(png);
+        }
+        match changed {
             Ok(true) => {
                 has_picture = true;
                 dirty = true;

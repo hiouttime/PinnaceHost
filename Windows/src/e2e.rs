@@ -235,7 +235,11 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
                 }
                 pictures += 1;
             }
-            other => panic!("nothing but control and video now, not {other:?}"),
+            Channel::Blob => assert!(
+                matches!(decode_blob(frame.payload), Some(Blob::Cursor { .. })),
+                "only the pointer's shape comes as a blob now"
+            ),
+            other => panic!("nothing but control, video and the pointer now, not {other:?}"),
         }
     }
     assert!(pictures >= 1, "the screen comes through");

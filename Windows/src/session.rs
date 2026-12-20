@@ -74,6 +74,8 @@ enum Event {
     /// What the desktop or the launcher tells the phone.
     Tell(ControlResponse),
     Blob(Blob),
+    /// The pointer's shape as PNG, whenever the screen says it changed.
+    Pointer(Vec<u8>),
     StreamFailed(String),
     SendFailed,
 }
@@ -112,6 +114,8 @@ struct Session {
     desk: Option<Desk>,
     /// The buttons the phone's pointer last held, to tell a press.
     buttons: u8,
+    /// The pointer's shape as the screen last showed it, which the controller is sent (`Blob.cursor`).
+    pointer: Option<Vec<u8>>,
     /// What the video was started with, to start it again on another stage.
     video_codec: Option<VideoCodec>,
     max_bitrate: i64,
@@ -183,6 +187,7 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
         audio: None,
         desk: None,
         buttons: 0,
+        pointer: None,
         video_codec: None,
         max_bitrate: 0,
         max_fps: 60,
@@ -857,6 +862,7 @@ impl Session {
         let Some(codec) = self.video_codec else { return };
         let events = self.events.clone();
         let control = self.control.clone();
+        let shapes = self.events.clone();
         self.streamer = Some(stream::start(stream::Config {
             stage,
             codec,
@@ -868,6 +874,9 @@ impl Session {
             connection: Arc::clone(&self.connection),
             on_quality: Box::new(move |quality| {
                 let _ = control.send(control_frame(ControlResponse::Quality(quality)));
+            }),
+            on_pointer: Box::new(move |png| {
+                let _ = shapes.send(Event::Pointer(png));
             }),
             on_failure: Box::new(move |error| {
                 let _ = events.send(Event::StreamFailed(error));
@@ -901,6 +910,12 @@ impl Session {
             Event::Tell(response) => {
                 if self.phase() == Phase::Session {
                     self.send_control(response, false);
+                }
+            }
+            Event::Pointer(png) => {
+                if self.pointer.as_ref() != Some(&png) {
+                    self.pointer = Some(png);
+                    self.send_pointer();
                 }
             }
             Event::Blob(blob) => {
@@ -980,6 +995,8 @@ impl Session {
                         _ => {}
                     }
                     self.tell_desk(desk::Request::Controlling(operating));
+                    // One taking control hears the pointer's shape, which it was not sent while observing.
+                    self.send_pointer();
                 }
                 let shows_window = self.desk.as_ref().is_some_and(Desk::shows_window);
                 self.send_control(ControlResponse::Controller { controller, shows_window }, false);
@@ -1069,6 +1086,16 @@ impl Session {
             self.closing_since = Some(Instant::now());
         }
         let _ = self.control.send(control_frame(response));
+    }
+
+    /// The pointer's shape to the one operating: an observer is sent it when it takes control.
+    fn send_pointer(&self) {
+        if self.observing {
+            return;
+        }
+        let Some(png) = &self.pointer else { return };
+        let payload = Blob::Cursor { png: png.clone() }.encode();
+        let _ = self.control.send(Frame { channel: Channel::Blob, payload, took_us: 0, lost: 0 });
     }
 
     /// A message that ends the connection: the core may drop frames it hasn't written when it is closed, so the
