@@ -271,7 +271,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       input.yield(.event(event))
     case .report:
       guard sessionReady, let report = decodeReceiverReport(payload: frame.payload) else { return unreadable(frame) }
-      streamer?.report(report)
+      streamer?.report(report, pathQueueMs: connection.pathQueueMs())
     case .video:
       // The phone's camera, which the core has put back together from its parts.
       guard cameraAsked, let packet = VideoPacket(frame.payload) else { return unreadable(frame) }
