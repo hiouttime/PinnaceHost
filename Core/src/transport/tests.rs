@@ -1,15 +1,16 @@
 //! Both carriers over loopback sockets, with real TLS 1.3 and pinned keys.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::task::JoinHandle;
 
 use super::stream::accept_stream;
-use super::{Accepted, Carrier, Connection, Error, Listener, PathKind, Paths, UpdateStream, stream};
+use super::{Accepted, Carrier, Connection, Error, Inbound, Listener, PathKind, Paths, Port, Reply, UpdateStream, stream};
 use crate::identity::Identity;
 use crate::tls::{AcceptedKeys, client_config, server_config};
 use crate::wire::{self, BOTTLE, Channel, Frame, MAX_ADMISSION_CONTROL, Peer, SESSION_PING_AFTER, UpdateStage, VIDEO_PART};
@@ -234,6 +235,20 @@ async fn host_drops_what_reaches_an_address_it_ignores() {
     let (accepted, connected) = tokio::join!(listener.accept(), connect_quic(allowed, client_side(&client, &host)));
     assert!(connected.is_ok());
     assert_eq!(accepted.unwrap().carrier(), Carrier::Quic);
+}
+
+#[tokio::test]
+async fn the_host_sends_an_echo_back_as_it_came() {
+    let (host, client) = host_and_client();
+    let listener = Listener::bind(loopback(), host_config(&host, AcceptedKeys::only([client.key()]))).await.unwrap();
+    let probe = UdpSocket::bind(loopback()).await.unwrap();
+    let echo = super::echo(7);
+    probe.send_to(&echo, listener.local_addr()).await.unwrap();
+
+    let mut buffer = [0; 16];
+    let (length, from) =
+        tokio::time::timeout(Duration::from_secs(2), probe.recv_from(&mut buffer)).await.unwrap().unwrap();
+    assert_eq!((length, from, buffer), (16, listener.local_addr(), echo));
 }
 
 #[tokio::test]
@@ -656,4 +671,26 @@ async fn quic_update_stream_delivers_the_last_stage_after_the_host_drops_the_req
     assert_eq!(stream.next().await.unwrap(), Some(UpdateStage::Checking));
     assert_eq!(stream.next().await.unwrap(), Some(UpdateStage::Refused));
     assert_eq!(stream.next().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_echo_goes_back_by_its_way_and_teaches_nothing() {
+    struct Replies(Mutex<Vec<(SocketAddr, Vec<u8>)>>);
+    impl Reply for Replies {
+        fn reply(&self, to: SocketAddr, datagram: &[u8]) {
+            self.0.lock().unwrap().push((to, datagram.to_vec()));
+        }
+    }
+    let replies = Arc::new(Replies(Mutex::new(Vec::new())));
+    let way: Arc<dyn Reply> = replies.clone();
+    let port = Port::new(None);
+    let from: SocketAddr = "192.0.2.1:4000".parse().unwrap();
+
+    let echo = super::echo(7);
+    port.deliver(&way, Inbound { payload: Bytes::copy_from_slice(&echo), from, to: None }).await;
+    assert_eq!(*replies.0.lock().unwrap(), vec![(from, echo.to_vec())]);
+    assert!(port.way(from).is_none());
+
+    port.deliver(&way, Inbound { payload: Bytes::from_static(b"quic"), from, to: None }).await;
+    assert!(port.way(from).is_some());
 }

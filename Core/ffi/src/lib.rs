@@ -164,6 +164,10 @@ pub struct Frame {
     /// it, which with its size gives the path's capacity. Zero otherwise, and ignored by `send`.
     #[uniffi(default = 0)]
     pub took_us: u32,
+    /// For an audio packet received on QUIC, how many datagrams the peer sent before it never arrived, so the player can
+    /// stand in for them. Zero otherwise, and ignored by `send`.
+    #[uniffi(default = 0)]
+    pub lost: u32,
 }
 
 /// This device's key pair and certificate. The app keeps `certificate` and `private_key` and gives them back to
@@ -245,6 +249,12 @@ impl Connection {
         self.sender.rtt().map_or(0, |rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX))
     }
 
+    /// QUIC's round trip above the shortest it has seen, in milliseconds: a queue on the path, which the sender sees
+    /// before the phone's reports do. `None` on the stream carrier.
+    pub fn path_queue_ms(&self) -> Option<u32> {
+        self.sender.path_queue().map(|queue| u32::try_from(queue.as_millis()).unwrap_or(u32::MAX))
+    }
+
     /// The key the peer's certificate holds. A host decides admission by it.
     pub fn peer_key(&self) -> String {
         self.peer_key.clone()
@@ -275,11 +285,12 @@ impl Connection {
             if *self.closed.borrow() {
                 *connection = None;
             }
-            let (frame, took) = received?;
+            let (frame, took, lost) = received?;
             Ok(Frame {
                 channel: frame.channel,
                 payload: frame.payload.into(),
                 took_us: u32::try_from(took.as_micros()).unwrap_or(u32::MAX),
+                lost,
             })
         })
         .await

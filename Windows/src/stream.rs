@@ -224,7 +224,8 @@ fn run(config: Config, shared: &Shared) {
             let before = rate.bitrate();
             let ceiling = (latest_max != max_bitrate).then(|| rate.set_max(latest_max));
             max_bitrate = latest_max;
-            let bitrate = ceiling.into_iter().chain(reports.into_iter().map(|report| rate.report(report))).fold(
+            let path_queue = config.connection.path_queue_ms();
+            let bitrate = ceiling.into_iter().chain(reports.into_iter().map(|report| rate.report(report, path_queue))).fold(
                 before,
                 |last, step| {
                     if step.bitrate != last {
@@ -307,7 +308,7 @@ fn run(config: Config, shared: &Shared) {
         payload.extend_from_slice(&encoded.units);
         let length = payload.len();
         config.pending_video.fetch_add(length, Ordering::Relaxed);
-        if config.video.blocking_send(Frame { channel: Channel::Video, payload, took_us: 0 }).is_err() {
+        if config.video.blocking_send(Frame { channel: Channel::Video, payload, took_us: 0, lost: 0 }).is_err() {
             // The session is gone.
             return;
         }

@@ -161,12 +161,12 @@ fn identity(path: &Path) -> anyhow::Result<Arc<Identity>> {
 }
 
 async fn send(connection: &Connection, request: ControlRequest) -> anyhow::Result<()> {
-    connection.send(Frame { channel: Channel::Control, payload: request.encode(), took_us: 0 }).await?;
+    connection.send(Frame { channel: Channel::Control, payload: request.encode(), took_us: 0, lost: 0 }).await?;
     Ok(())
 }
 
 async fn input(connection: &Connection, event: InputEvent) -> anyhow::Result<()> {
-    connection.send(Frame { channel: Channel::Input, payload: event.encode(), took_us: 0 }).await?;
+    connection.send(Frame { channel: Channel::Input, payload: event.encode(), took_us: 0, lost: 0 }).await?;
     Ok(())
 }
 

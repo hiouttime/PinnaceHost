@@ -47,7 +47,7 @@ fn client() -> ClientInfo {
 }
 
 async fn send(connection: &Connection, request: ControlRequest) {
-    let frame = Frame { channel: Channel::Control, payload: request.encode(), took_us: 0 };
+    let frame = Frame { channel: Channel::Control, payload: request.encode(), took_us: 0, lost: 0 };
     connection.send(frame).await.expect("the host takes the request");
 }
 

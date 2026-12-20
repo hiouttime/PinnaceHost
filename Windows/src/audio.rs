@@ -126,7 +126,7 @@ fn run(shared: &Shared, send: &mpsc::UnboundedSender<Frame>) {
 }
 
 fn audio_frame(payload: Vec<u8>) -> Frame {
-    Frame { channel: Channel::Audio, payload, took_us: 0 }
+    Frame { channel: Channel::Audio, payload, took_us: 0, lost: 0 }
 }
 
 /// The output's sound as WASAPI shares it, converted by Windows to 48 kHz stereo floats.

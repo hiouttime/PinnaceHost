@@ -47,8 +47,9 @@ use peer::PeerSlot;
 const PROBE_COOLDOWN: Duration = Duration::from_millis(1200);
 const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(15);
 /// At most this many public mappings of ours are kept, newest first, so those from earlier networks fall away. Each
-/// IPv4 socket has its own, and behind a router with several lines, one on each line.
-const MAX_MAPPINGS: usize = 16;
+/// IPv4 socket has its own, and behind a router with several lines, one on each line. Half of `MAX_PEER_ENDPOINTS`, as
+/// they are advertised ahead of the LAN endpoints, which a peer must still get to ping.
+const MAX_MAPPINGS: usize = 8;
 /// At most this many of a peer's endpoints are pinged, each from every socket of its family.
 const MAX_PEER_ENDPOINTS: usize = 16;
 /// The IPv4 sockets a node sends from. A router with several lines (multi-WAN) puts each flow on one of them by its

@@ -895,7 +895,7 @@ impl Session {
             Event::Preview(jpeg) => {
                 if matches!(self.phase(), Phase::Admitted | Phase::Session) {
                     let payload = Blob::Preview { jpeg }.encode();
-                    let _ = self.control.send(Frame { channel: Channel::Blob, payload, took_us: 0 });
+                    let _ = self.control.send(Frame { channel: Channel::Blob, payload, took_us: 0, lost: 0 });
                 }
             }
             Event::Tell(response) => {
@@ -905,7 +905,7 @@ impl Session {
             }
             Event::Blob(blob) => {
                 if self.phase() == Phase::Session {
-                    let _ = self.control.send(Frame { channel: Channel::Blob, payload: blob.encode(), took_us: 0 });
+                    let _ = self.control.send(Frame { channel: Channel::Blob, payload: blob.encode(), took_us: 0, lost: 0 });
                 }
             }
             Event::StreamFailed(error) => {
@@ -1106,7 +1106,7 @@ impl Session {
 }
 
 fn control_frame(response: ControlResponse) -> Frame {
-    Frame { channel: Channel::Control, payload: response.encode(), took_us: 0 }
+    Frame { channel: Channel::Control, payload: response.encode(), took_us: 0, lost: 0 }
 }
 
 /// What this host offers in `hello`: unlocking the screen only from the system service's process, which alone reaches

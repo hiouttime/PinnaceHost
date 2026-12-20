@@ -63,12 +63,12 @@ fn frames_cross_both_ways() {
 
     // The client hears the host's bottle first.
     assert_eq!(block_on(connected.recv()).unwrap().channel, Channel::Bottle);
-    let request = Frame { channel: Channel::Control, payload: b"hello from the phone".to_vec(), took_us: 0 };
+    let request = Frame { channel: Channel::Control, payload: b"hello from the phone".to_vec(), took_us: 0, lost: 0 };
     block_on(connected.send(request.clone())).unwrap();
     assert_eq!(block_on(accepted.recv()).unwrap(), request);
 
     accepted.admit();
-    let reply = Frame { channel: Channel::Control, payload: vec![7; 300_000], took_us: 0 };
+    let reply = Frame { channel: Channel::Control, payload: vec![7; 300_000], took_us: 0, lost: 0 };
     block_on(accepted.send(reply.clone())).unwrap();
     assert_eq!(block_on(connected.recv()).unwrap(), reply);
 }

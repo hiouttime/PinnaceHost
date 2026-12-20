@@ -1,11 +1,10 @@
 //! What the node knows of one peer: its WireGuard session and its direct, relay and DERP paths.
 
-use std::collections::VecDeque;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use crate::transport::{self, PathKind};
+use crate::transport::{self, PathKind, RoundTrips, clearly_faster};
 
 use super::control::PeerInfo;
 use super::keys::PrivateKey;
@@ -17,12 +16,6 @@ use super::{MAX_MAPPINGS, MAX_PEER_ENDPOINTS, PROBE_COOLDOWN};
 const DIRECT_PATH_TTL: Duration = Duration::from_secs(40);
 /// A ping unanswered this long is given up.
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
-/// A flow's round trip is the shortest of its latest this many: the flow carrying a stream queues behind it, and its
-/// shortest is the one that queued least.
-const RTT_SAMPLES: usize = 4;
-/// A flow takes the direct path over only when it is a fifth faster and this much, so two flows on one line, timed
-/// apart, don't trade places.
-const SWITCH_MARGIN: Duration = Duration::from_millis(10);
 
 /// A UDP flow to a peer: from our socket `lane` of the address's family, to one of its addresses. A router with several
 /// lines puts each flow on one of them, by its addresses and ports.
@@ -45,27 +38,14 @@ impl fmt::Display for Flow {
     }
 }
 
-/// A flow we heard the peer over, and its latest round trips, oldest first.
+/// A flow we heard the peer over, and its round trips.
 struct FlowStat {
     flow: Flow,
     heard: Instant,
-    rtts: VecDeque<Duration>,
+    rtts: RoundTrips,
 }
 
 impl FlowStat {
-    fn rtt(&self) -> Option<Duration> {
-        self.rtts.iter().min().copied()
-    }
-
-    /// Adds a round trip, giving the flow's after it.
-    fn time(&mut self, rtt: Duration) -> Duration {
-        if self.rtts.len() == RTT_SAMPLES {
-            self.rtts.pop_front();
-        }
-        self.rtts.push_back(rtt);
-        self.rtts.iter().copied().fold(rtt, Duration::min)
-    }
-
     fn is_live(&self) -> bool {
         self.heard.elapsed() < DIRECT_PATH_TTL
     }
@@ -181,16 +161,16 @@ impl PeerSlot {
     }
 
     /// The peer's pong to our ping `tx_id` came over `arrival`, which is heard over. The flow pinged is timed, and
-    /// takes the direct path when there is none or it is clearly faster than the one there (see `SWITCH_MARGIN`). As
+    /// takes the direct path when there is none or it is clearly faster than the one there (see `clearly_faster`). As
     /// all of a round's pings leave together, the first pong back is the fastest flow's.
     pub(super) fn ponged(&mut self, tx_id: [u8; 12], arrival: Flow) {
         let now = Instant::now();
         self.heard(arrival, now);
         let Some(idx) = self.pings.iter().position(|(id, ..)| *id == tx_id) else { return };
         let (_, flow, at) = self.pings.swap_remove(idx);
-        let new = self.heard(flow, now).time(now - at);
+        let new = self.heard(flow, now).rtts.time(now - at);
         let take = self.active_direct().is_none_or(|current| {
-            current != flow && self.rtt(current).is_none_or(|old| new * 5 < old * 4 && old - new >= SWITCH_MARGIN)
+            current != flow && self.rtt(current).is_none_or(|old| clearly_faster(new, old))
         });
         if take {
             self.set_best(flow);
@@ -204,7 +184,7 @@ impl PeerSlot {
     /// advertise.
     pub(super) fn heard_over(&mut self, flow: Flow, data: bool) -> bool {
         self.heard(flow, Instant::now());
-        let roamed = data && !self.flows.iter().any(|s| s.flow.addr == flow.addr && !s.rtts.is_empty());
+        let roamed = data && !self.flows.iter().any(|s| s.flow.addr == flow.addr && s.rtts.rtt().is_some());
         let take = self.best != Some(flow) && (roamed || self.active_direct().is_none());
         if take {
             self.set_best(flow);
@@ -224,7 +204,7 @@ impl PeerSlot {
                 .flows
                 .iter()
                 .filter(|s| s.is_live())
-                .filter_map(|s| Some((s.rtt()?, s.flow)))
+                .filter_map(|s| Some((s.rtts.rtt()?, s.flow)))
                 .min()
                 .map(|(_, flow)| flow);
         }
@@ -236,7 +216,7 @@ impl PeerSlot {
     fn heard(&mut self, flow: Flow, now: Instant) -> &mut FlowStat {
         self.flows.retain(|s| now - s.heard < DIRECT_PATH_TTL);
         let idx = self.flows.iter().position(|s| s.flow == flow).unwrap_or_else(|| {
-            self.flows.push(FlowStat { flow, heard: now, rtts: VecDeque::new() });
+            self.flows.push(FlowStat { flow, heard: now, rtts: RoundTrips::default() });
             self.flows.len() - 1
         });
         let stat = &mut self.flows[idx];
@@ -245,7 +225,7 @@ impl PeerSlot {
     }
 
     fn rtt(&self, flow: Flow) -> Option<Duration> {
-        self.flows.iter().find(|s| s.flow == flow)?.rtt()
+        self.flows.iter().find(|s| s.flow == flow)?.rtts.rtt()
     }
 
     /// Makes `flow` the best, logging the flow it replaces; the caller syncs the path.
@@ -346,8 +326,12 @@ impl PeerSlot {
 }
 
 /// Makes `addr` the newest of `list`, our public mappings, keeping at most `MAX_MAPPINGS`: the oldest goes first. True
-/// when `addr` is a new mapping rather than one seen again.
+/// when `addr` is a new mapping rather than one seen again. A private address is no mapping: a peer on our LAN saw us
+/// there, where our LAN endpoints already reach us, and kept it would push those out of what a peer pings.
 pub(super) fn remember_mapping(list: &mut Vec<SocketAddr>, addr: SocketAddr) -> bool {
+    if is_private_lan_ip(addr.ip()) {
+        return false;
+    }
     let new = !list.contains(&addr);
     list.retain(|ep| *ep != addr);
     list.insert(0, addr);
@@ -384,6 +368,8 @@ mod tests {
         assert!(remember_mapping(&mut list, mapping(50_000)));
         assert_eq!(list[0], mapping(50_000));
         assert!(list.contains(&oldest) && !list.contains(&mapping(40_005)), "{list:?}");
+        assert!(!remember_mapping(&mut list, SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 9)), 41_641)));
+        assert_eq!(list[0], mapping(50_000));
     }
 
     fn ep(port: u16) -> SocketAddr {

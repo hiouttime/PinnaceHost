@@ -5,7 +5,7 @@
 //! over with the next datagram, and the host follows, as QUIC migrates a connection whose datagrams come from a new
 //! address. The connections see none of it: to quinn the host is at one made-up address.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt::{self, Debug, Formatter};
 use std::io::{self, IoSliceMut};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -23,7 +23,7 @@ use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use super::{
     Connection, Error, HANDSHAKE_TIMEOUT, Inbound, InboundQueue, PORT, PathKind, PathUpdater, QUIC_HEAD_START,
-    UpdateStream, Writable, endpoint_config, quic, stream,
+    UpdateStream, Writable, echo, echoed, endpoint_config, quic, stream,
 };
 
 /// A confirmed way the client went on sending over for this long without a datagram back is taken for broken: the
@@ -35,10 +35,16 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Ways that cost traffic while open close once no connection has run over the paths for this long: an ICE pair's
 /// consent checks go out every 2 s, which would keep a phone's cellular radio from ever idling.
 const IDLE: Duration = Duration::from_secs(120);
-const IDLE_CHECK: Duration = Duration::from_secs(15);
 const INBOUND: usize = 256;
 /// Larger than any datagram, so none is cut short.
 const DATAGRAM: usize = 65_536;
+/// How often every confirmed way is echoed while a connection runs over the paths: each echo times its way. The idle
+/// check runs on the same tick.
+const ECHO_EVERY: Duration = Duration::from_secs(5);
+/// A way's round trip is the shortest of its latest this many: one late answer doesn't stand for the way.
+const RTT_SAMPLES: usize = 4;
+/// A way takes over from the one in use only when it is clearly faster (see `clearly_faster`).
+const SWITCH_MARGIN: Duration = Duration::from_millis(10);
 
 /// One way a client's datagrams reach the host.
 pub(crate) trait Way: Send + Sync + 'static {
@@ -119,6 +125,7 @@ impl Paths {
             inbound: InboundQueue::new(inbound),
             queue,
             stale,
+            epoch: Instant::now(),
             changed: watch::Sender::new(0),
         });
         let endpoint = quinn::Endpoint::new_with_abstract_socket(endpoint_config(), None, mux.clone(), runtime)?;
@@ -130,7 +137,7 @@ impl Paths {
                 shared.probe(id);
             }
         });
-        tokio::spawn(close_when_idle(Arc::downgrade(&shared)));
+        tokio::spawn(tend(Arc::downgrade(&shared)));
         Ok(Paths(shared))
     }
 
@@ -191,6 +198,7 @@ impl Paths {
             refused: false,
             last_sent: now,
             unanswered_since: now,
+            rtts: RoundTrips::default(),
             receiving: receiving.map(|task| task.abort_handle()),
         });
         self.0.probe(id);
@@ -387,6 +395,7 @@ impl Shared {
             let Some(leg) = st.legs.iter_mut().find(|leg| leg.id == id && !leg.probing) else { return };
             leg.probing = true;
             leg.address = address;
+            leg.rtts.clear();
             address
         };
         self.mux.changed.send_modify(|count| *count += 1);
@@ -412,6 +421,9 @@ impl Shared {
                 let found = st.legs.iter_mut().find(|leg| leg.id == id).map(|leg| {
                     (leg.probing, leg.confirmed, leg.refused) = (false, confirmed, refused);
                     (leg.last_sent, leg.unanswered_since) = (now, now);
+                    if confirmed {
+                        leg.rtts.time(began.elapsed());
+                    }
                     (leg.way.kind(), leg.saved, leg.label.clone())
                 });
                 if let Some((kind, _, label)) = &found {
@@ -441,25 +453,32 @@ impl Shared {
     }
 }
 
-/// Closes the ways that cost traffic once no connection has run over the paths for `IDLE`. Handshakes are counted as
-/// well as open connections, since a status check opens and closes one between two looks.
-async fn close_when_idle(shared: Weak<Shared>) {
+/// Echoes every confirmed way while connections run over the paths, so each way's round trip is timed as they go, and
+/// closes the ways that cost traffic once none has run for `IDLE`. Handshakes count as well as open connections, since
+/// a status check opens and closes one between two looks.
+async fn tend(shared: Weak<Shared>) {
     let mut seen = 0;
     let mut idle_since = Instant::now();
     loop {
-        tokio::time::sleep(IDLE_CHECK).await;
+        tokio::time::sleep(ECHO_EVERY).await;
         let Some(shared) = shared.upgrade() else { return };
         let handshakes = shared.endpoint.stats().outgoing_handshakes;
-        if shared.endpoint.open_connections() > 0 || handshakes != seen {
+        let open = shared.endpoint.open_connections() > 0;
+        if open || handshakes != seen {
             seen = handshakes;
             idle_since = Instant::now();
-            continue;
         }
-        if idle_since.elapsed() < IDLE {
-            continue;
+        if open {
+            let datagram = echo(shared.mux.stamp());
+            let ways: Vec<Arc<dyn Way>> =
+                shared.mux.lock().legs.iter().filter(|leg| leg.confirmed).map(|leg| Arc::clone(&leg.way)).collect();
+            ways.iter().for_each(|way| way.send(&datagram));
         }
-        let costly: Vec<u16> = shared.mux.lock().legs.iter().filter(|leg| leg.way.upkeep()).map(|leg| leg.id).collect();
-        costly.into_iter().for_each(|id| shared.mux.remove(id));
+        if idle_since.elapsed() >= IDLE {
+            let costly: Vec<u16> =
+                shared.mux.lock().legs.iter().filter(|leg| leg.way.upkeep()).map(|leg| leg.id).collect();
+            costly.into_iter().for_each(|id| shared.mux.remove(id));
+        }
     }
 }
 
@@ -479,6 +498,8 @@ struct Leg {
     last_sent: Instant,
     /// When the host was last heard over it, or the client began sending after a pause since.
     unanswered_since: Instant,
+    /// The latest round trips over the way, timed by its handshake and its echoes.
+    rtts: RoundTrips,
     receiving: Option<AbortHandle>,
 }
 
@@ -488,6 +509,53 @@ impl Leg {
     fn answers(&self) -> bool {
         self.confirmed && self.unanswered_since.elapsed() < STALE
     }
+}
+
+/// A way's or a flow's latest round trips, oldest first. The shortest is its round trip: a datagram queues behind the
+/// ones before it, so the shortest is the one that queued least.
+#[derive(Default)]
+pub(crate) struct RoundTrips(VecDeque<Duration>);
+
+impl RoundTrips {
+    pub(crate) fn rtt(&self) -> Option<Duration> {
+        self.0.iter().min().copied()
+    }
+
+    /// Adds a round trip, giving the round trip the samples now make.
+    pub(crate) fn time(&mut self, rtt: Duration) -> Duration {
+        if self.0.len() == RTT_SAMPLES {
+            self.0.pop_front();
+        }
+        self.0.push_back(rtt);
+        self.0.iter().copied().fold(rtt, Duration::min)
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Whether `new` is clearly the shorter round trip: a fifth shorter, and by `SWITCH_MARGIN`. Two ways on one line,
+/// timed apart, don't trade places over it.
+pub(crate) fn clearly_faster(new: Duration, old: Duration) -> bool {
+    new * 5 < old * 4 && old - new >= SWITCH_MARGIN
+}
+
+/// The way a datagram takes, of the confirmed ways each with its kind and round trip. The direct kinds are one class
+/// and each other kind its own; the best class wins. Of its ways, one whose round trip is clearly longer than the
+/// fastest one's gives way, and of the rest the lower kind is taken, then `current`.
+fn pick(ways: impl Iterator<Item = (u16, PathKind, Duration)> + Clone, current: Option<u16>) -> Option<u16> {
+    let class = |kind: PathKind| match kind {
+        PathKind::Direct | PathKind::Lan | PathKind::Punched => 0,
+        kind => kind as u8,
+    };
+    let best = ways.clone().map(|(_, kind, _)| class(kind)).min()?;
+    let among = ways.filter(move |&(_, kind, _)| class(kind) == best);
+    let fastest = among.clone().map(|(.., rtt)| rtt).min()?;
+    among
+        .filter(|&(.., rtt)| !clearly_faster(fastest, rtt))
+        .min_by_key(|&(id, kind, _)| (kind as u8, Some(id) != current))
+        .map(|(id, ..)| id)
 }
 
 impl Drop for Leg {
@@ -540,8 +608,8 @@ impl State {
         (self.issued, SocketAddr::new(Ipv6Addr::new(0xfd50, 0x494e, 0, 0, 0, 0, 0, self.issued).into(), PORT))
     }
 
-    /// The way a datagram to `home` takes: the best confirmed one, the one in use among equals, or the one in use
-    /// while none is confirmed. A way in use that stopped answering is confirmed anew.
+    /// The way a datagram to `home` takes: the best confirmed one (see `pick`), or the one in use while none is
+    /// confirmed. A way in use that stopped answering is confirmed anew.
     fn route(&mut self, handshake: bool, stale: &mpsc::UnboundedSender<u16>) -> Option<Arc<dyn Way>> {
         let now = Instant::now();
         let current = self.current;
@@ -554,13 +622,21 @@ impl State {
                 let _ = stale.send(leg.id);
             }
         }
-        let best = (0..self.legs.len())
-            .filter(|&at| self.legs[at].confirmed)
-            .min_by_key(|&at| (self.legs[at].way.kind() as u8, Some(self.legs[at].id) != current))
-            .or_else(|| self.legs.iter().position(|leg| Some(leg.id) == current))?;
+        // Every confirmed way has a round trip: its handshake timed it.
+        let confirmed = self
+            .legs
+            .iter()
+            .filter(|leg| leg.confirmed)
+            .filter_map(|leg| Some((leg.id, leg.way.kind(), leg.rtts.rtt()?)));
+        let id = pick(confirmed, current).or(current)?;
+        let best = self.legs.iter().position(|leg| leg.id == id)?;
         let kind = self.legs[best].way.kind();
         if Some(self.legs[best].id) != current {
-            log::info!("connections go by {} now, {kind:?}", self.legs[best].label);
+            log::info!(
+                "connections go by {} now, {kind:?}, round trip {:?}",
+                self.legs[best].label,
+                self.legs[best].rtts.rtt()
+            );
             self.current = Some(self.legs[best].id);
         }
         if kind != self.kind {
@@ -584,6 +660,8 @@ struct Mux {
     queue: mpsc::Sender<Inbound>,
     /// The ways that stopped answering, to be confirmed anew.
     stale: mpsc::UnboundedSender<u16>,
+    /// What an echo's stamp counts from.
+    epoch: Instant,
     /// Counts the ways that came, went, or began or ended a handshake.
     changed: watch::Sender<u64>,
 }
@@ -599,12 +677,25 @@ impl Mux {
         st
     }
 
+    /// Microseconds since the paths began: an echo's stamp.
+    fn stamp(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
     /// A datagram that came by way `id`, as quinn is to see it. A way being confirmed gets its handshake's datagrams
-    /// at its own address; everything else is the connections', at `home`. None for a way that is gone.
+    /// at its own address; everything else is the connections', at `home`. None for a way that is gone. An echo is
+    /// none too: it times the way it came by.
     fn inbound(&self, id: u16, payload: Bytes) -> Option<Inbound> {
         let mut st = self.lock();
         let home = st.home;
         let leg = st.legs.iter_mut().find(|leg| leg.id == id)?;
+        if let Some(sent) = echoed(&payload) {
+            leg.unanswered_since = Instant::now();
+            if let Some(rtt) = self.stamp().checked_sub(sent) {
+                leg.rtts.time(Duration::from_micros(rtt));
+            }
+            return None;
+        }
         let from = if leg.probing && is_handshake(&payload) {
             leg.address
         } else {
@@ -737,7 +828,8 @@ impl Way for Udp {
 mod tests {
     use super::*;
     use crate::identity::Identity;
-    use crate::tls::{AcceptedKeys, client_config};
+    use crate::tls::{AcceptedKeys, client_config, server_config};
+    use crate::transport::Listener;
 
     #[tokio::test]
     async fn an_address_no_longer_saved_is_taken_out() {
@@ -758,5 +850,34 @@ mod tests {
 
         paths.keep_addresses(&[]);
         assert_eq!(saved(&paths), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_way_is_taken_by_its_round_trip_within_its_class() {
+        let taken = |ways: [(u16, PathKind, u64); 2], current: u16| {
+            let timed = ways.into_iter().map(|(id, kind, rtt)| (id, kind, Duration::from_millis(rtt)));
+            pick(timed, Some(current))
+        };
+        assert_eq!(taken([(1, PathKind::Punched, 60), (2, PathKind::Punched, 30)], 1), Some(2));
+        assert_eq!(taken([(1, PathKind::Punched, 55), (2, PathKind::Punched, 50)], 1), Some(1));
+        assert_eq!(taken([(1, PathKind::Lan, 3), (2, PathKind::Punched, 4)], 2), Some(1));
+        assert_eq!(taken([(1, PathKind::Punched, 15), (2, PathKind::Lan, 40)], 2), Some(1));
+        assert_eq!(taken([(1, PathKind::PeerRelay, 5), (2, PathKind::Punched, 100)], 1), Some(2));
+    }
+
+    #[tokio::test]
+    async fn a_way_is_timed_by_its_echoes() {
+        let (host, client) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let config = server_config(&host, AcceptedKeys::only([client.key()])).unwrap();
+        let mut listener = Listener::bind("127.0.0.1:0".parse().unwrap(), Arc::new(config)).await.unwrap();
+        let paths = Paths::new(client_config(&client, AcceptedKeys::only([host.key()])).unwrap()).unwrap();
+        paths.add_address(listener.local_addr(), "saved".into()).await.unwrap();
+        // The host's side is kept too: dropped, it closes the connection, and echoes run only while one is open.
+        let (accepted, connected) = tokio::join!(listener.accept(), paths.connect());
+        let _connections = (accepted.unwrap(), connected.unwrap());
+
+        // The handshake timed the way once; the first echo, five seconds in, times it again.
+        tokio::time::sleep(ECHO_EVERY + Duration::from_millis(500)).await;
+        assert_eq!(paths.0.mux.lock().legs[0].rtts.0.len(), 2);
     }
 }

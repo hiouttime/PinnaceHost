@@ -16,7 +16,7 @@ use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, UdpPoller};
 use tokio::sync::mpsc;
 
-use super::{Connection, Inbound, InboundQueue, PORT, Writable};
+use super::{Connection, Inbound, InboundQueue, PORT, Writable, echoed};
 
 const INBOUND: usize = 256;
 /// A way back nothing came by for this long is forgotten: every connection over it has ended by then, as a connection
@@ -77,33 +77,43 @@ impl Port {
         self.ways.write().unwrap_or_else(PoisonError::into_inner).remove(&remote);
     }
 
-    /// Hands quinn a datagram that came by `way`, which its sender is answered by from now on.
+    /// Hands quinn a datagram that came by `way`, which its sender is answered by from now on. An echo goes straight
+    /// back instead.
     pub(crate) async fn deliver(&self, way: &Arc<dyn Reply>, datagram: Inbound) {
-        self.learn(way, datagram.from);
-        let _ = self.queue.send(datagram).await;
+        if self.admit(way, &datagram) {
+            let _ = self.queue.send(datagram).await;
+        }
     }
 
     /// `deliver` for a caller that can't wait: a datagram the queue has no room for is dropped, as a full socket
     /// buffer drops one.
     pub(crate) fn deliver_now(&self, way: &Arc<dyn Reply>, datagram: Inbound) {
-        self.learn(way, datagram.from);
-        let _ = self.queue.try_send(datagram);
+        if self.admit(way, &datagram) {
+            let _ = self.queue.try_send(datagram);
+        }
     }
 
-    fn learn(&self, way: &Arc<dyn Reply>, remote: SocketAddr) {
+    /// Whether quinn is handed `datagram`, which came by `way`. An echo isn't: `way` sends it straight back. Anything
+    /// else's sender is answered by `way` from now on.
+    fn admit(&self, way: &Arc<dyn Reply>, datagram: &Inbound) -> bool {
+        if echoed(&datagram.payload).is_some() {
+            way.reply(datagram.from, &datagram.payload);
+            return false;
+        }
         let now = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if let Some(known) = self.ways.read().unwrap_or_else(PoisonError::into_inner).get(&remote)
+        if let Some(known) = self.ways.read().unwrap_or_else(PoisonError::into_inner).get(&datagram.from)
             && std::ptr::addr_eq(Arc::as_ptr(&known.way), Arc::as_ptr(way))
         {
             known.heard.store(now, Ordering::Relaxed);
-            return;
+            return true;
         }
         let mut ways = self.ways.write().unwrap_or_else(PoisonError::into_inner);
         // A way that is new clears away the ones nothing came by lately, so they don't pile up for as long as the
         // host runs.
         let forget = u64::try_from(FORGET.as_millis()).unwrap_or(u64::MAX);
         ways.retain(|_, known| now.saturating_sub(known.heard.load(Ordering::Relaxed)) < forget);
-        ways.insert(remote, Known { way: Arc::clone(way), heard: AtomicU64::new(now) });
+        ways.insert(datagram.from, Known { way: Arc::clone(way), heard: AtomicU64::new(now) });
+        true
     }
 
     pub(super) fn way(&self, remote: SocketAddr) -> Option<Arc<dyn Reply>> {
@@ -148,6 +158,23 @@ impl AsyncUdpSocket for Port {
             .iter_mut()
             .filter(|meta| meta.dst_ip.is_some_and(|address| self.ignores(address)))
             .for_each(|meta| meta.len = 0);
+        // An echo is sent back where it lies, and quinn is not handed it. A coalesced buffer holds several datagrams,
+        // so it is none.
+        meta[..received]
+            .iter_mut()
+            .zip(bufs[..received].iter())
+            .filter(|(meta, buf)| meta.len == meta.stride && echoed(&buf[..meta.len]).is_some())
+            .for_each(|(meta, buf)| {
+                let transmit = Transmit {
+                    destination: meta.addr,
+                    ecn: None,
+                    contents: &buf[..meta.len],
+                    segment_size: None,
+                    src_ip: meta.dst_ip,
+                };
+                let _ = udp.try_send(&transmit);
+                meta.len = 0;
+            });
         Poll::Ready(Ok(received))
     }
 

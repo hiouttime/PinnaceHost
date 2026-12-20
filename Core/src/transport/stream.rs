@@ -93,12 +93,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Handshake<S> {
     }
 }
 
+/// The kernel accepts at most `UNSENT_LIMIT` unsent bytes before it makes the writer wait. Without it a deep send buffer
+/// takes the video in and hides a slow link from `Sender::video_backlog`, so the picture queues behind it. Best effort:
+/// a socket that refuses the option keeps the kernel's default buffer.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn limit_unsent(tcp: &TcpStream) {
+    const UNSENT_LIMIT: u32 = 32 * 1024;
+    let _ = socket2::SockRef::from(tcp).set_tcp_notsent_lowat(UNSENT_LIMIT);
+}
+
+/// Apple has no safe setter for the option in the crates here, and this crate forbids unsafe code, so macOS and iOS
+/// keep the kernel's default unsent buffer.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn limit_unsent(_tcp: &TcpStream) {}
+
 pub(super) async fn tcp_handshake(
     address: SocketAddr,
     config: Arc<rustls::ClientConfig>,
 ) -> Result<Handshake<TcpStream>, Error> {
     let tcp = TcpStream::connect(address).await?;
     tcp.set_nodelay(true)?;
+    limit_unsent(&tcp);
     tls_handshake(tcp, address, config).await
 }
 
@@ -123,6 +138,7 @@ pub(super) async fn serve(listener: TcpListener, config: Arc<rustls::ServerConfi
         if tcp.local_addr().is_ok_and(|local| port.ignores(local.ip())) || tcp.set_nodelay(true).is_err() {
             continue;
         }
+        limit_unsent(&tcp);
         tokio::spawn(take_in(accept_stream(tcp, address, config.clone()), handoff.clone()));
     }
 }

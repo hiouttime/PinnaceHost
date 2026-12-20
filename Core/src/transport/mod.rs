@@ -35,7 +35,7 @@ use crate::wire::{
 pub use ice::{IceAgent, IceServer, Mapping};
 pub(crate) use ice::binding_response;
 pub use paths::{Active, Paths};
-pub(crate) use paths::{Sink, Way};
+pub(crate) use paths::{RoundTrips, Sink, Way, clearly_faster};
 pub(crate) use port::{Port, Reply};
 
 pub const PORT: u16 = 5988;
@@ -44,8 +44,9 @@ pub const QUIC_HEAD_START: Duration = Duration::from_millis(300);
 /// How long a `Listener` gives a client's TLS handshake and preamble (section 6, limits).
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const QUEUE: usize = 64;
-/// A frame from the peer with how long it took to arrive, from its first byte to its last; zero but for video.
-type Received = Result<(Frame, Duration), Error>;
+/// A frame from the peer, with how long it took to arrive, from its first byte to its last (zero but for video), and how
+/// many datagrams the peer sent before it that never arrived (zero but for QUIC's audio).
+type Received = Result<(Frame, Duration, u32), Error>;
 /// The room a reader keeps in its buffer for each read.
 const READ_AHEAD: usize = 64 * 1024;
 /// The largest QUIC datagram either end takes. A connection may move to a way through the Tailnet at any time, where
@@ -236,7 +237,7 @@ impl Connection {
     /// pongs are. A video packet sent in parts comes joined, and on QUIC video comes in `sequence` order. After an
     /// error the connection is done.
     pub async fn recv(&mut self) -> Result<Frame, Error> {
-        self.recv_timed().await.map(|(frame, _)| frame)
+        self.recv_timed().await.map(|(frame, _, _)| frame)
     }
 
     /// `recv`, with how long a video packet took from its first byte to its last: the peer's sending time taken out
@@ -304,6 +305,15 @@ impl Sender {
         match &self.inner.route {
             Route::Stream(_) => None,
             Route::Quic(route) => Some(route.rtt()),
+        }
+    }
+
+    /// The round trip above the path's shortest, which a queue on the path raises, seen here before the peer's reports
+    /// show it. `None` on the stream carrier.
+    pub fn path_queue(&self) -> Option<Duration> {
+        match &self.inner.route {
+            Route::Stream(_) => None,
+            Route::Quic(route) => Some(route.queue()),
         }
     }
 
@@ -487,7 +497,7 @@ async fn read_frames<R: AsyncRead + Unpin>(mut reader: R, sender: &Sender, frame
                 continue;
             }
             let took = if frame.channel == Channel::Video { read_at - began } else { Duration::ZERO };
-            if frames.send(Ok((frame, took))).await.is_err() {
+            if frames.send(Ok((frame, took, 0))).await.is_err() {
                 return Error::Closed;
             }
         }
@@ -720,6 +730,24 @@ where
     writer.write_all(&Frame::bottle(BOTTLE)?.encode()).await?;
     writer.flush().await?;
     Ok(Preamble::Session)
+}
+
+/// Begins an echo. Greased QUIC (RFC 9287) may begin a packet with a zero byte, so an echo is told by all its bytes.
+const ECHO: [u8; 8] = *b"\0pinnace";
+
+/// An echo: a client sends one over a way to time it, and the host sends it back as it came. `stamp` is the client's
+/// clock when it sent it.
+fn echo(stamp: u64) -> [u8; 16] {
+    let mut datagram = [0; 16];
+    datagram[..8].copy_from_slice(&ECHO);
+    datagram[8..].copy_from_slice(&stamp.to_be_bytes());
+    datagram
+}
+
+/// The stamp of an echo; None for any other datagram.
+fn echoed(datagram: &[u8]) -> Option<u64> {
+    let stamp = datagram.strip_prefix(&ECHO)?;
+    Some(u64::from_be_bytes(stamp.try_into().ok()?))
 }
 
 /// A datagram for quinn on a socket made of channels, an ICE pair's or a Tailnet port's: who sent it, and to which of

@@ -15,11 +15,13 @@ use crate::codec::ReceiverReport;
 
 pub const MINIMUM_BITRATE: i64 = 400_000;
 
-/// What a stream starts at while the phone allows `max`: 20 Mbps, or 40 for a phone that allows 60 or more, climbing
-/// from there as the link shows room.
+/// What a stream starts at while the phone allows `max`: 10 Mbps, climbing from there as the link shows room. A start well
+/// under what a link carries keeps the first picture from queueing on a slow one before the first report can cut it.
+/// Until the link is measured, motion without a queue doubles the bitrate each report, so a LAN reaches its ceiling
+/// within about a second.
 #[uniffi::export]
 pub fn initial_bitrate(max: i64) -> i64 {
-    max.min(if max >= 60_000_000 { 40_000_000 } else { 20_000_000 }).max(MINIMUM_BITRATE)
+    max.min(10_000_000).max(MINIMUM_BITRATE)
 }
 
 /// The frame rate to send at `bitrate`, sending at `fps` now: below about 3 Mbps 30 a second, so each picture keeps its
@@ -75,8 +77,10 @@ impl RateControl {
         self.rate().restarted = Instant::now();
     }
 
-    pub fn report(&self, report: ReceiverReport) -> RateStep {
-        self.rate().report(&report, Instant::now())
+    /// The phone's report, and the sender's round trip above the path's shortest (`Connection::path_queue_ms`, `None`
+    /// on the stream carrier), both as the report came.
+    pub fn report(&self, report: ReceiverReport, path_queue_ms: Option<u32>) -> RateStep {
+        self.rate().report(&report, path_queue_ms.map(i64::from), Instant::now())
     }
 }
 
@@ -91,6 +95,8 @@ struct Rate {
     max: i64,
     /// The queue delays of the last two reports that carried video, newest last.
     delays: (i64, i64),
+    /// The sender's round trips above the path's shortest, of the same two reports.
+    queues: (i64, i64),
     /// What the link carries steadily, 70% of its speed, as the last twelve reports that showed it did, about three
     /// seconds of motion.
     links: Vec<i64>,
@@ -107,6 +113,7 @@ impl Rate {
             bitrate: initial_bitrate(max),
             max: max.max(MINIMUM_BITRATE),
             delays: (0, 0),
+            queues: (0, 0),
             links: Vec::new(),
             largest: 0,
             measured: false,
@@ -121,7 +128,7 @@ impl Rate {
         self.change(max.min(self.bitrate.max(initial_bitrate(max))), because, false)
     }
 
-    fn report(&mut self, report: &ReceiverReport, now: Instant) -> RateStep {
+    fn report(&mut self, report: &ReceiverReport, path_queue: Option<i64>, now: Instant) -> RateStep {
         let link = report.capacity.map(|capacity| capacity.0 * 7 / 10);
         if let Some(link) = link {
             self.links.push(link);
@@ -139,16 +146,26 @@ impl Rate {
         let growing = (delay >= 40 && rise >= 5 && self.delays.1 - self.delays.0 >= 5)
             || (delay >= 200 && self.delays.1 >= 200 && rise >= 0);
         self.delays = (self.delays.1, delay);
-        if growing {
+        // The round trip above the path's shortest rises with a queue, before the phone's frames come late behind it.
+        // Only a rise counts: the shortest never resets, so a path settled at a longer round trip after a route change
+        // would otherwise cut again every report.
+        let queued = path_queue.is_some_and(|queue| {
+            let step = queue - self.queues.1;
+            let growing = queue >= 40 && step >= 5 && self.queues.1 - self.queues.0 >= 5;
+            self.queues = (self.queues.1, queue);
+            growing
+        });
+        if growing || queued {
             self.last_cut = Some(now);
             // Frames queued behind one another arrive at the link's own speed, which the bitrate goes straight to. A
             // large frame after a pause can also be held back by TCP starting slowly again and seem slower than the
             // link, so one report never takes more than half. Without a frame large enough to tell, it steps down by a
             // little.
             let because = format!(
-                "a queue: delay {} then {} ms, link {}",
+                "a queue: delay {} then {} ms, round trip {} over its shortest, link {}",
                 self.delays.0,
                 self.delays.1,
+                path_queue.map_or("not shown".into(), |queue| format!("{queue} ms")),
                 link.map_or("not shown".into(), |link| format!("{} kbps", link / 1000))
             );
             let target = link.unwrap_or(self.bitrate).max(self.bitrate / 2).min(self.bitrate * 85 / 100);
@@ -216,11 +233,11 @@ mod tests {
     fn video_flowing_on_a_lan_climbs_to_the_ceiling() {
         let start = Instant::now();
         let mut rate = Rate::new(150_000_000, start);
-        assert_eq!(rate.bitrate, 40_000_000);
+        assert_eq!(rate.bitrate, 10_000_000);
         let mut now = start + Duration::from_secs(2);
-        for _ in 0..2 {
+        for _ in 0..4 {
             now += Duration::from_millis(250);
-            rate.report(&report(1_000_000, 0, None), now);
+            rate.report(&report(1_000_000, 0, None), None, now);
         }
         assert_eq!(rate.bitrate, 150_000_000);
     }
@@ -229,14 +246,15 @@ mod tests {
     fn once_measured_only_a_large_frame_shows_room() {
         let start = Instant::now();
         let mut rate = Rate::new(150_000_000, start);
+        rate.bitrate = 40_000_000;
         let now = start + Duration::from_secs(2);
-        rate.report(&report(100_000, 0, Some(40_000_000)), now);
+        rate.report(&report(100_000, 0, Some(40_000_000)), None, now);
         assert_eq!(rate.bitrate, 28_000_000);
         // A still screen's small frames climb nothing.
-        rate.report(&report(100_000, 0, None), now + Duration::from_millis(250));
+        rate.report(&report(100_000, 0, None), None, now + Duration::from_millis(250));
         assert_eq!(rate.bitrate, 28_000_000);
         rate.largest = 20_000;
-        let step = rate.report(&report(100_000, 0, None), now + Duration::from_millis(500));
+        let step = rate.report(&report(100_000, 0, None), None, now + Duration::from_millis(500));
         assert_eq!((step.bitrate, step.measured), (35_000_000, true));
     }
 
@@ -244,14 +262,15 @@ mod tests {
     fn a_growing_queue_cuts_to_the_link() {
         let start = Instant::now();
         let mut rate = Rate::new(150_000_000, start);
+        rate.bitrate = 40_000_000;
         let now = start + Duration::from_secs(2);
-        rate.report(&report(100_000, 10, None), now);
-        rate.report(&report(100_000, 20, None), now + Duration::from_millis(250));
-        let cut = rate.report(&report(100_000, 60, Some(20_000_000)), now + Duration::from_millis(500));
+        rate.report(&report(100_000, 10, None), None, now);
+        rate.report(&report(100_000, 20, None), None, now + Duration::from_millis(250));
+        let cut = rate.report(&report(100_000, 60, Some(20_000_000)), None, now + Duration::from_millis(500));
         // 70% of the link's 20 Mbps, but never below half of what it was.
         assert_eq!(cut.bitrate, 20_000_000);
         // It holds for two seconds after a cut.
-        let held = rate.report(&report(1_000_000, 60, None), now + Duration::from_secs(1));
+        let held = rate.report(&report(1_000_000, 60, None), None, now + Duration::from_secs(1));
         assert_eq!(held.bitrate, 20_000_000);
     }
 
@@ -261,7 +280,31 @@ mod tests {
         let mut rate = Rate::new(10_000_000, start);
         let now = start + Duration::from_secs(2);
         for step in 0..8 {
-            assert_eq!(rate.report(&report(100_000, 120, None), now + Duration::from_millis(250 * step)).bitrate, 10_000_000);
+            assert_eq!(rate.report(&report(100_000, 120, None), None, now + Duration::from_millis(250 * step)).bitrate, 10_000_000);
+        }
+    }
+
+    #[test]
+    fn a_rising_round_trip_cuts_before_the_phone_reports_a_queue() {
+        let start = Instant::now();
+        let mut rate = Rate::new(150_000_000, start);
+        rate.bitrate = 40_000_000;
+        let now = start + Duration::from_secs(2);
+        rate.report(&report(100_000, 0, None), Some(10), now);
+        rate.report(&report(100_000, 0, None), Some(30), now + Duration::from_millis(250));
+        let cut = rate.report(&report(100_000, 0, None), Some(60), now + Duration::from_millis(500));
+        assert_eq!(cut.bitrate, 34_000_000);
+    }
+
+    #[test]
+    fn a_round_trip_that_stays_long_is_no_queue() {
+        let start = Instant::now();
+        let mut rate = Rate::new(150_000_000, start);
+        rate.bitrate = 40_000_000;
+        let now = start + Duration::from_secs(2);
+        for tick in 0..8 {
+            let step = rate.report(&report(100_000, 0, None), Some(120), now + Duration::from_millis(250 * tick));
+            assert_eq!(step.bitrate, 40_000_000);
         }
     }
 
@@ -270,7 +313,7 @@ mod tests {
         let mut rate = Rate::new(150_000_000, Instant::now());
         assert_eq!(rate.set_max(8_000_000).bitrate, 8_000_000);
         // A higher ceiling lifts it to where a new stream starts.
-        assert_eq!(rate.set_max(80_000_000).bitrate, 40_000_000);
+        assert_eq!(rate.set_max(80_000_000).bitrate, 10_000_000);
         assert_eq!(frame_rate(30, 1_000_000, 60), 30);
         assert_eq!(frame_rate(30, 2_800_000, 60), 30);
         assert_eq!(frame_rate(60, 2_800_000, 60), 60);

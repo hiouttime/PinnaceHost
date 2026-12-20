@@ -122,6 +122,14 @@ fn transport(peer: Peer) -> Arc<TransportConfig> {
     }
 }
 
+/// Bytes the connection may hold accepted but not yet acknowledged. At 40 Mbps over a 300 ms path the bandwidth-delay
+/// product is 1.5 MB; 2 MiB covers it, and a full window is what makes `Sender::video_backlog` report a slow link.
+const SEND_WINDOW: u64 = 2 * 1024 * 1024;
+
+/// Datagrams the connection may hold unsent. Audio is AAC-ELD at 128 kbps, about 160 bytes every 10 ms, so this is a
+/// quarter second of sound. When it is full the oldest datagram goes, which is the one that would play late.
+const DATAGRAM_BUFFER: usize = 4 * 1024;
+
 /// The transport of the end that hears from `peer`. It allows the peer no stream the protocol doesn't have: a client
 /// its one control stream and its camera's video streams, a host its video streams and no bidirectional one. It paces with BBR: a relayed path from
 /// mainland China to Cloudflare loses a few percent of packets at 200 ms or more each way, which Cubic takes for
@@ -138,6 +146,8 @@ fn build_transport(peer: Peer) -> Arc<TransportConfig> {
     transport.max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(DEAD_AFTER.as_millis() as u32))));
     transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
     transport.send_fairness(false);
+    transport.send_window(SEND_WINDOW);
+    transport.datagram_send_buffer_size(DATAGRAM_BUFFER);
     let mut acks = AckFrequencyConfig::default();
     acks.ack_eliciting_threshold(VarInt::from_u32(9)).max_ack_delay(Some(Duration::from_millis(10)));
     transport.ack_frequency_config(Some(acks));
@@ -263,6 +273,11 @@ impl Route {
 
     pub(super) fn rtt(&self) -> Duration {
         self.connection.rtt()
+    }
+
+    /// The round trip over the path's shortest so far, which a queue at a bottleneck on the path raises.
+    pub(super) fn queue(&self) -> Duration {
+        self.connection.rtt().saturating_sub(self.connection.min_rtt())
     }
 
     async fn send_control(&self, frame: Frame) -> Result<(), Error> {
@@ -397,8 +412,8 @@ async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Receive
             Ok(ready) => ready,
             Err(error) => return fail(&connection, &frames, Error::Wire(error)).await,
         };
-        for received in ready {
-            if frames.send(Ok(received)).await.is_err() {
+        for (frame, took) in ready {
+            if frames.send(Ok((frame, took, 0))).await.is_err() {
                 return;
             }
         }
@@ -478,7 +493,8 @@ impl VideoOrder {
 }
 
 /// Passes on the datagrams of the one channel the peer sends them on, in order, dropping any older than one already
-/// passed on. A datagram on any other channel is a protocol error.
+/// passed on, and counting the sequence numbers skipped before each as lost. A datagram on any other channel is a
+/// protocol error.
 async fn read_datagrams(connection: quinn::Connection, frames: mpsc::Sender<Received>, link: Arc<Link>) {
     let taken = match link.peer {
         Peer::Client => Channel::Input,
@@ -494,11 +510,13 @@ async fn read_datagrams(connection: quinn::Connection, frames: mpsc::Sender<Rece
             Err(error) => return fail(&connection, &frames, Error::Wire(error)).await,
         };
         link.received.touch();
-        if last.is_some_and(|previous| !is_newer(datagram.sequence, previous)) {
-            continue;
-        }
+        let lost = match last {
+            Some(previous) if !is_newer(datagram.sequence, previous) => continue,
+            Some(previous) => datagram.sequence.wrapping_sub(previous).wrapping_sub(1),
+            None => 0,
+        };
         last = Some(datagram.sequence);
-        if frames.send(Ok((datagram.into_frame(), Duration::ZERO))).await.is_err() {
+        if frames.send(Ok((datagram.into_frame(), Duration::ZERO, lost))).await.is_err() {
             return;
         }
     }
