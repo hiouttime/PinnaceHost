@@ -10,7 +10,7 @@ enum CodexDesktop {
   static var isRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty }
 
   /// Settings' Archived chats item, in the languages it was seen in; the page has no deep link of its own.
-  private static let archivedChatsTitles: Set = ["Archived chats", "已归档的聊天"]
+  private static let archivedChatsTitles: Set = ["Archived chats", "已归档的聊天"] // l10n: not interface text
 
   /// Has the app archive the thread, which unloads it and frees its writer lock about a second later. The app archives
   /// the thread its window shows on its hidden Archive chat shortcut, ⌘⇧A, so this opens the thread first and checks the

@@ -14,7 +14,8 @@ Swift sources (outside Tests):
   - Every generated symbol used, `.Table.key`, is a key of that table, called with arguments exactly when its
     English value has placeholders, so a typo shows up here and not only in Xcode.
 A line that is meant to hold such text, as keywords matched against an app's own words, ends with
-`// l10n: not interface text`.
+`// l10n: not interface text`. A file of made-up content, such as a debug build's sample data, has the line
+`// l10n: no interface text in this file`, and its literals may hold any language; its other rules still hold.
 
 Runs on Linux and macOS with the system Python; exits 1 when anything fails.
 """
@@ -36,6 +37,7 @@ PLURAL_FORMS = {
 }
 DEFAULT_ROOTS = ["Mac/PinnaceHost", "Mac/PinnaceCamera", "Mac/PinnaceHostKit", "Apple"]
 EXEMPT = "// l10n: not interface text"
+FILE_EXEMPT = "// l10n: no interface text in this file"
 
 KEY = re.compile(r"^[a-z][A-Za-z0-9]*$")
 # %%, or %[N$][(name)][flags][width][.precision][length]type
@@ -146,14 +148,16 @@ def check_symbols(line: str, at: str, tables: dict[str, dict[str, bool]], proble
 
 
 def check_swift(path: pathlib.Path, tables: dict[str, dict[str, bool]], problems: list[str]) -> None:
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    sample_text = FILE_EXEMPT in (line.strip() for line in lines)
+    for number, line in enumerate(lines, 1):
         if line.rstrip().endswith(EXEMPT):
             continue
         if line.lstrip().startswith(("//", "*")):
             continue
         code = line
         for literal in STRING_LITERAL.findall(code):
-            if CJK.search(literal):
+            if CJK.search(literal) and not sample_text:
                 problems.append(f"{path}:{number}: interface text in a literal: {literal}")
                 break
         if UI_LITERAL.search(code):

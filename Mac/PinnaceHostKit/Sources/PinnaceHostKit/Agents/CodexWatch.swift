@@ -269,7 +269,7 @@ final class ThreadWatch {
   }
 }
 
-private let waitingForInput = "等待输入"
+private let waitingForInput = String(localized: .HostKit.codexWaitingForInput)
 
 /// The notification fields Pinnace reads. A notification carries only some of them. `status` and `error` are strings
 /// in the MCP notifications, so they decode leniently.

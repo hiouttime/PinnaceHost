@@ -189,7 +189,7 @@ struct ClaudeTranscript {
     case "ExitPlanMode":
       return AgentItem(id: id, kind: .plan, state: .running, text: input["plan"]?.text ?? "")
     case "AskUserQuestion":
-      return AgentItem(id: id, kind: .tool, state: .running, text: "提问")
+      return AgentItem(id: id, kind: .tool, state: .running, text: String(localized: .HostKit.claudeAskUserQuestion))
     case "Task":
       return AgentItem(id: id, kind: .tool, state: .running, text: input["description"]?.text ?? name)
     default:
