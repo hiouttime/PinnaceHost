@@ -722,7 +722,7 @@ final class HostModel {
         let installed = await self?.agents.installedProviders() ?? []
         return HostInfo(
           computerName: LocalMac.name, platform: .macos,
-          version: self?.updater.currentVersion ?? "0",
+          version: HostUpdater.currentVersion,
           features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera],
           agentProviders: installed,
           controller: operating?.key == key ? nil : operating?.name,

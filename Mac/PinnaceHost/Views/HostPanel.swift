@@ -694,7 +694,7 @@ struct HostPanel: View {
 
   private var footer: some View {
     HStack(spacing: 8) {
-      Text(verbatim: "v\(updater.currentVersion)")
+      Text(verbatim: "v\(HostUpdater.currentVersion)")
         .font(.system(size: 11, design: .monospaced))
         .foregroundStyle(.secondary)
       updateStatus

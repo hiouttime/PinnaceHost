@@ -68,6 +68,11 @@ never will, capture or collect your screen or what you do. Audit every line, or 
 Requires a Mac running macOS 15 or later, Apple silicon or Intel. An Intel Mac streams SDR 4:2:0 HEVC (without HDR or
 4:4:4 chroma).
 
+Releases come in two channels. A `vX.Y.Z` release is stable. A `vX.Y.Z-beta.N` release is a test build, marked as a
+pre-release. Each build updates itself only within its own channel: a test build installs newer test builds, and a
+stable build installs newer stable releases. There is no switch, so to change channel, install a DMG from the other
+channel by hand.
+
 ## Getting started
 
 The first time Pinnace Host opens, its setup window walks through three steps:

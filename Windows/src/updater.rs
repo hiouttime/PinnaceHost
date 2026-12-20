@@ -1,6 +1,7 @@
-//! Keeping the host up to date, as the Mac host's `HostUpdater`: GitHub Releases' feed names the newest release, whose
-//! Windows build takes this program's place and starts in its stead. It looks every hour and installs by itself once
-//! nothing has been busy for `IDLE_FOR`, unless that is turned off; the panel, or an approved phone, may ask at once.
+//! Keeping the host up to date, as the Mac host's `HostUpdater`: GitHub Releases' feed names the newest release of this
+//! build's channel, test builds or releases, whose Windows build takes this program's place and starts in its stead. It
+//! looks every hour and installs by itself once nothing has been busy for `IDLE_FOR`, unless that is turned off; the
+//! panel, or an approved phone, may ask at once.
 //!
 //! A release has a build for this PC as `PinnaceHost-<version>-windows-<arch>.exe`; one without, as a Mac-only release,
 //! is no update here. What is downloaded must say it is that version (`--version`) before it replaces this program,
@@ -279,23 +280,33 @@ pub fn clean_up() {
     }
 }
 
-/// The newest release, when it is newer than this host and has a build for this PC.
+/// The newest release of this build's channel, when it is newer than this host and has a build for this PC. A test
+/// build, whose version has a pre-release suffix (`0.1.9-beta.1`), takes only test builds, and a release only releases:
+/// a PC stays on the channel of the build it was installed from.
 fn newest() -> anyhow::Result<Option<String>> {
     let mut feed = Vec::new();
     let status = fetch("GET", FEED, true, &mut feed)?;
     anyhow::ensure!(status == 200, "the releases feed answered {status}");
     let feed = String::from_utf8_lossy(&feed);
-    let version = feed
+    let current = env!("CARGO_PKG_VERSION");
+    let Some(version) = feed
         .split("<entry>")
-        .nth(1)
-        .and_then(|entry| entry.split("/releases/tag/").nth(1))
-        .and_then(|tag| tag.split('"').next())
-        .map(|tag| tag.trim_start_matches('v').to_owned())
-        .ok_or_else(|| anyhow::anyhow!("no release in the feed"))?;
-    let numbers = |version: &str| version.split('.').map(|part| part.parse().unwrap_or(0)).collect::<Vec<u64>>();
-    if numbers(&version) <= numbers(env!("CARGO_PKG_VERSION")) {
+        .skip(1)
+        .filter_map(|entry| entry.split("/releases/tag/").nth(1))
+        .filter_map(|tag| tag.split('"').next())
+        .map(|tag| tag.trim_start_matches('v'))
+        .find(|version| version.contains('-') == current.contains('-'))
+    else {
+        return Ok(None);
+    };
+    // Every run of digits in turn, so `0.1.9-beta.10` comes after `0.1.9-beta.9`.
+    let numbers = |version: &str| {
+        version.split(|c: char| !c.is_ascii_digit()).filter_map(|part| part.parse().ok()).collect::<Vec<u64>>()
+    };
+    if numbers(version) <= numbers(current) {
         return Ok(None);
     }
+    let version = version.to_owned();
     match fetch("HEAD", &build(&version), false, &mut std::io::sink())? {
         200 | 302 => Ok(Some(version)),
         404 => {

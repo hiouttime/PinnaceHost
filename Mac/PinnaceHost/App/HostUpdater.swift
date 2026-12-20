@@ -49,7 +49,8 @@ final class HostUpdater {
   private static let checkInterval = Duration.seconds(3600)
   private static let quietBeforeAutoInstall = Duration.seconds(30)
 
-  let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+  nonisolated static let currentVersion =
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
   private(set) var phase = Phase.idle
   var automaticallyUpdates = UserDefaults.standard.object(forKey: HostUpdater.autoUpdateDefaultsKey) as? Bool ?? true {
     didSet {
@@ -172,7 +173,7 @@ final class HostUpdater {
   }
 
   private func isNewer(_ candidate: String) -> Bool {
-    candidate.compare(currentVersion, options: .numeric) == .orderedDescending
+    candidate.compare(Self.currentVersion, options: .numeric) == .orderedDescending
   }
 
   /// Waits until the host has been continuously idle for `quietBeforeAutoInstall` before installing automatically, so
@@ -200,7 +201,9 @@ final class HostUpdater {
     }
   }
 
-  /// Reads the newest published tag from GitHub's Atom feed and builds the DMG URL `Mac/scripts/package.sh` publishes.
+  /// Reads the newest published tag of this build's channel from GitHub's Atom feed, newest first, and builds the URL of
+  /// the DMG `Mac/scripts/package.sh` makes. A test build, whose version has a pre-release suffix (`0.1.9-beta.1`), takes
+  /// only test builds, and a release only releases: a Mac stays on the channel of the DMG it was installed from.
   @concurrent private static func fetchLatest() async throws -> Release? {
     let feedURL = URL(string: releasesURL.absoluteString + ".atom")!
     let request = URLRequest(url: feedURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
@@ -208,10 +211,11 @@ final class HostUpdater {
     guard (response as? HTTPURLResponse)?.statusCode == 200,
           let xml = String(data: data, encoding: .utf8)
     else { throw URLError(.badServerResponse) }
-    guard let entry = xml.range(of: "<entry>"),
-          let range = xml[entry.upperBound...].range(of: "/releases/tag/")
-    else { return nil }
-    let tag = String(xml[range.upperBound...].prefix { $0 != "\"" })
+    let testBuild = currentVersion.contains("-")
+    let tags = xml.components(separatedBy: "<entry>").dropFirst().compactMap { entry in
+      entry.range(of: "/releases/tag/").map { String(entry[$0.upperBound...].prefix { $0 != "\"" }) }
+    }
+    guard let tag = tags.first(where: { $0.contains("-") == testBuild }) else { return nil }
     let version = String(tag.dropFirst(tag.hasPrefix("v") ? 1 : 0))
     let dmgURL = releasesURL.appending(path: "download").appending(path: tag).appending(path: "PinnaceHost-\(version).dmg")
     return Release(version: version, dmgURL: dmgURL)
