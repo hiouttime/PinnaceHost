@@ -7,37 +7,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pinnace records the Mac’s sound to play it on your phone."
+            "value" : "Pinnace records the Mac’s sound to play it on your device."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pinnace 需要录制 Mac 的声音，以便把它传到手机上。"
+            "value" : "Pinnace 需要录制 Mac 的声音，以便把它传到你的设备上。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pinnace 需要錄製 Mac 的聲音，以便把它傳到手機上。"
+            "value" : "Pinnace 需要錄製 Mac 的聲音，以便把它傳到你的裝置上。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pinnace は Mac のサウンドを録音して、スマートフォンで再生します。"
+            "value" : "Pinnace は Mac のサウンドを録音して、お使いのデバイスで再生します。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pinnace записывает звук Mac, чтобы воспроизводить его на телефоне."
+            "value" : "Pinnace записывает звук Mac, чтобы воспроизводить его на вашем устройстве."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pinnace, Mac’in sesini telefonunuzda çalmak için kaydeder."
+            "value" : "Pinnace, Mac’in sesini cihazınızda çalmak için kaydeder."
           }
         }
       }

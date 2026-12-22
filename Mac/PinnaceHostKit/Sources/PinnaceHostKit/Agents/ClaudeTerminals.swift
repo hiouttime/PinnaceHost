@@ -1,16 +1,26 @@
 import Darwin
 import Foundation
+import PinnaceProtocol
 
 /// The `claude` processes Pinnace runs, each on a pseudo-terminal the Host holds. The screen is never read: a thread's
 /// items come from its transcript, and the terminal takes only the phone's prompts and Esc.
 actor ClaudeTerminals {
   private var terminals: [String: Terminal] = [:]
+  /// The held sessions no client watches any more.
+  private var unwatched: Set<String> = []
 
-  var ids: Set<String> { Set(terminals.keys) }
+  /// The `claude` process of each session the Host holds. It is the process in the session's registry entry: `zsh`
+  /// replaces itself with `claude`.
+  var pids: [String: pid_t] { terminals.mapValues(\.pid) }
+
+  /// The folder a held session's `claude` runs in, and the permission mode it was started in (nil when none was asked).
+  func launch(of id: String) -> (folder: String, mode: PermissionMode?)? {
+    terminals[id].map { ($0.folder, $0.mode) }
+  }
 
   /// Runs `zsh -l` in `folder` with `claudeArguments`, which replaces itself with `claude`. The terminal is kept under
   /// `id` until its process exits. `posix_spawn` rather than `forkpty`, which is unsafe in a multithreaded process.
-  func spawn(_ id: String, folder: String, claudeArguments: [String]) throws {
+  func spawn(_ id: String, folder: String, mode: PermissionMode?, claudeArguments: [String]) throws -> pid_t {
     guard terminals[id] == nil else { throw AgentError.actionFailed("Claude is already running this session") }
     let master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
     guard master >= 0, grantpt(master) == 0, unlockpt(master) == 0 else {
@@ -35,7 +45,14 @@ actor ClaudeTerminals {
     var attributes: posix_spawnattr_t? = nil
     posix_spawnattr_init(&attributes)
     defer { posix_spawnattr_destroy(&attributes) }
-    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+    // A child keeps the spawning thread's blocked signals (a Swift concurrency thread blocks them) and the Host's ignored
+    // SIGTERM (`PinnaceHostApp`), and then wouldn't exit when asked (`stop`).
+    var signals = sigset_t()
+    sigfillset(&signals)
+    posix_spawnattr_setsigdefault(&attributes, &signals)
+    sigemptyset(&signals)
+    posix_spawnattr_setsigmask(&attributes, &signals)
+    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
 
     let argv = (["/bin/zsh", "-l", "-c", "exec claude \"$@\"", "zsh"] + claudeArguments).map { strdup($0) } + [nil]
     let environment = [
@@ -54,7 +71,8 @@ actor ClaudeTerminals {
     }
 
     // The reader owns `master`; writes go through a duplicate, so the two never race over one descriptor.
-    terminals[id] = Terminal(pid: pid, writer: fcntl(master, F_DUPFD_CLOEXEC, 0))
+    terminals[id] = Terminal(pid: pid, writer: fcntl(master, F_DUPFD_CLOEXEC, 0), folder: folder, mode: mode)
+    unwatched.remove(id)
     DispatchQueue.global().async { Self.drain(master) }
     let child = pid
     DispatchQueue.global().async { [self] in
@@ -62,7 +80,16 @@ actor ClaudeTerminals {
       waitpid(child, &status, 0)
       Task { await self.exited(id, child) }
     }
+    return pid
   }
+
+  /// Notes whether any client watches a held session; one nobody watches is given back (`ClaudePlugin.keep`).
+  func setWatched(_ id: String, _ watched: Bool) {
+    unwatched.remove(id)
+    if !watched, terminals[id] != nil { unwatched.insert(id) }
+  }
+
+  func isWatched(_ id: String) -> Bool { !unwatched.contains(id) }
 
   /// Types `text` into the session's terminal, as keys pressed one after another.
   func type(_ text: String, into id: String) throws {
@@ -75,10 +102,10 @@ actor ClaudeTerminals {
     }
   }
 
-  /// Kills the process; its terminal is forgotten when the process is reaped.
+  /// Asks the process to exit; its terminal is forgotten when the process is reaped.
   func stop(_ id: String) {
     guard let terminal = terminals[id] else { return }
-    kill(terminal.pid, SIGKILL)
+    kill(terminal.pid, SIGTERM)
   }
 
   /// Claude writes to its terminal all the time, so its output is read and dropped to keep it from filling. The reader
@@ -93,10 +120,13 @@ actor ClaudeTerminals {
     guard let terminal = terminals[id], terminal.pid == pid else { return }
     close(terminal.writer)
     terminals[id] = nil
+    unwatched.remove(id)
   }
 }
 
 private struct Terminal {
   let pid: pid_t
   let writer: Int32
+  let folder: String
+  let mode: PermissionMode?
 }

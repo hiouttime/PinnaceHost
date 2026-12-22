@@ -6,6 +6,6 @@
 	<key>PinnaceCloudflareClientID</key>
 	<string>$(PINNACE_CLOUDFLARE_CLIENT_ID)</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Pinnace records the Mac’s sound to play it on your phone.</string>
+	<string>Pinnace records the Mac’s sound to play it on your device.</string>
 </dict>
 </plist>

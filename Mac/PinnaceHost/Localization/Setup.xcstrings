@@ -386,37 +386,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Once it’s installed, apps on the Mac can use your iPhone as “Pinnace Camera”; the iPhone turns its camera on only while they use it."
+            "value" : "Once it’s installed, apps on the Mac can use your iPhone or iPad as “Pinnace Camera”; it turns its camera on only while they use it."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "安装后，Mac 上的应用可以把 iPhone 当作「Pinnace Camera」使用；只有它们在使用时，iPhone 才会开启摄像头。"
+            "value" : "安装后，Mac 上的应用可以把 iPhone 或 iPad 当作「Pinnace Camera」使用；只有它们在使用时，设备才会开启摄像头。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "安裝後，Mac 上的 App 可以把 iPhone 當作「Pinnace Camera」使用；只有它們在使用時，iPhone 才會開啟相機。"
+            "value" : "安裝後，Mac 上的 App 可以把 iPhone 或 iPad 當作「Pinnace Camera」使用；只有它們在使用時，裝置才會開啟相機。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "インストールすると、Mac 上の App が iPhone を「Pinnace Camera」として使用できます。iPhone のカメラは、App が使用しているときだけオンになります。"
+            "value" : "インストールすると、Mac 上の App が iPhone や iPad を「Pinnace Camera」として使用できます。カメラは、App が使用しているときだけオンになります。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "После установки приложения на Mac смогут использовать iPhone как «Pinnace Camera»; камера iPhone включается, только пока они её используют."
+            "value" : "После установки приложения на Mac смогут использовать iPhone или iPad как «Pinnace Camera»; камера включается, только пока они её используют."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yüklendikten sonra Mac’teki uygulamalar iPhone’unuzu “Pinnace Camera” olarak kullanabilir; iPhone kamerayı yalnızca onlar kullanırken açar."
+            "value" : "Yüklendikten sonra Mac’teki uygulamalar iPhone’unuzu veya iPad’inizi “Pinnace Camera” olarak kullanabilir; cihaz kamerayı yalnızca onlar kullanırken açar."
           }
         }
       }
@@ -428,37 +428,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apps on the Mac can use your iPhone’s camera."
+            "value" : "Apps on the Mac can use your iPhone’s or iPad’s camera."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上的应用可以使用 iPhone 的摄像头。"
+            "value" : "Mac 上的应用可以使用 iPhone 或 iPad 的摄像头。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上的 App 可以使用 iPhone 的相機。"
+            "value" : "Mac 上的 App 可以使用 iPhone 或 iPad 的相機。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上の App で iPhone のカメラを使用できます。"
+            "value" : "Mac 上の App で iPhone や iPad のカメラを使用できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Приложения на Mac могут использовать камеру iPhone."
+            "value" : "Приложения на Mac могут использовать камеру iPhone или iPad."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac’teki uygulamalar iPhone’unuzun kamerasını kullanabilir."
+            "value" : "Mac’teki uygulamalar iPhone’unuzun veya iPad’inizin kamerasını kullanabilir."
           }
         }
       }
@@ -548,43 +548,43 @@
       }
     },
     "clientsDetail" : {
-      "comment" : "Description under the last setup page's title.",
+      "comment" : "Description under the last setup page's title. The device is the one the person connects from: a phone, tablet or another computer.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Install Pinnace on your phone to connect to this Mac anytime."
+            "value" : "Install Pinnace on your device to connect to this Mac anytime."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在手机上安装 Pinnace 客户端，即可随时连接这台设备。"
+            "value" : "在你的设备上安装 Pinnace 客户端，即可随时连接这台设备。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在手機上安裝 Pinnace，即可隨時連線這台 Mac。"
+            "value" : "在你的裝置上安裝 Pinnace，即可隨時連線這台 Mac。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スマートフォンに Pinnace をインストールすると、いつでもこの Mac に接続できます。"
+            "value" : "お使いのデバイスに Pinnace をインストールすると、いつでもこの Mac に接続できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Установите Pinnace на телефон, чтобы подключаться к этому Mac в любое время."
+            "value" : "Установите Pinnace на своё устройство, чтобы подключаться к этому Mac в любое время."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bu Mac’e istediğiniz zaman bağlanmak için telefonunuza Pinnace’i yükleyin."
+            "value" : "Bu Mac’e istediğiniz zaman bağlanmak için cihazınıza Pinnace’i yükleyin."
           }
         }
       }
@@ -632,7 +632,7 @@
       }
     },
     "clientsTitle" : {
-      "comment" : "Large title of the last setup page, for adding the first phone.",
+      "comment" : "Large title of the last setup page, for adding the first device that connects to this Mac.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -806,37 +806,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Scan the QR code with your phone, or visit **pinnace.app** in a browser."
+            "value" : "Scan the QR code with your device, or visit **pinnace.app** in a browser."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "用手机扫描二维码，或在浏览器中访问 **pinnace.app**。"
+            "value" : "用你的设备扫描二维码，或在浏览器中访问 **pinnace.app**。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "用手機掃描 QR 碼，或在瀏覽器中前往 **pinnace.app**。"
+            "value" : "用你的裝置掃描 QR 碼，或在瀏覽器中前往 **pinnace.app**。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スマートフォンで QR コードをスキャンするか、ブラウザで **pinnace.app** にアクセスしてください。"
+            "value" : "お使いのデバイスで QR コードをスキャンするか、ブラウザで **pinnace.app** にアクセスしてください。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Отсканируйте QR-код телефоном или откройте **pinnace.app** в браузере."
+            "value" : "Отсканируйте QR-код своим устройством или откройте **pinnace.app** в браузере."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "QR kodunu telefonunuzla tarayın veya tarayıcıda **pinnace.app** adresini ziyaret edin."
+            "value" : "QR kodunu cihazınızla tarayın veya tarayıcıda **pinnace.app** adresini ziyaret edin."
           }
         }
       }
@@ -1472,7 +1472,7 @@
       }
     },
     "manualGuide" : {
-      "comment" : "How to add a device by hand, under the devices on the setup page. “Add Device” and “Enter Details Manually” are buttons in the phone app; “Add New Device” is the button above on this page. The placeholder is the address to type.",
+      "comment" : "How to add a device by hand, under the devices on the setup page. “Add Device” and “Enter Details Manually” are buttons in the client app; “Add New Device” is the button above on this page. The placeholder is the address to type.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {

@@ -361,24 +361,23 @@ nonisolated final class RelaySession: @unchecked Sendable {
     case .admitted:
       break
     }
-    if case .requestPairing = request { return pairAnyway() }
-    if case .beginSession(let options, let role) = request { return beginSession(options, role: role) }
-    if case .bridgeDevice(let advert) = request {
+    // Every case is named, so a request added to the protocol doesn't build until it is given a place here.
+    switch request {
+    case .requestPairing:
+      pairAnyway()
+    case .beginSession(let options, let role):
+      beginSession(options, role: role)
+    case .bridgeDevice(let advert):
       // The phone sends one each time it renames its advert; only the first asks for the bridge, which the server then
       // hands over on this queue, after the advert is kept.
       if bridgeAdvert == nil { onBridgeWanted() }
       bridgeAdvert = advert
       bridge?.advert = advert
-      return
-    }
-    if case .fetchPreview = request {
+    case .fetchPreview:
       Task { [weak self] in
         let jpeg = await ScreenPreview.capture()
         self?.queue.async { [weak self] in self?.sendBlob(.preview(jpeg: jpeg)) }
       }
-      return
-    }
-    switch request {
     case .resizeDisplay(let display):
       // Taken up by the `displayResized` the resize leads to.
       streamer?.clientScale = display.scale
@@ -394,7 +393,12 @@ nonisolated final class RelaySession: @unchecked Sendable {
     case .leave:
       leftDeliberately = true
       stop()
-    default:
+    case .requestCode, .passkeyCommit, .passkeyReveal, .authenticate:
+      // Admission's, which `phases()` has already refused once the client is in.
+      violation(request)
+    case .takeControl, .leaveTextInput, .fetchMenuBar, .fetchMenu, .pressMenuItem, .fetchTouchBar, .touchBarItem,
+      .fetchLauncher, .openApp, .showWindow, .closeWindow, .unlock, .fetchThreads, .startThread, .thread, .fetchModels,
+      .setPasteboard:
       let reply = Reply(
         control: { [weak self] in self?.sendAdmitted($0) },
         blob: { [weak self] in self?.sendAdmitted($0) }

@@ -194,8 +194,9 @@ actor ClaudeHooks {
       )
     case "Write", "Edit", "MultiEdit":
       return AgentRequest(
-        id: id, kind: .edit, itemId: nil, text: "", detail: nil, targets: input["file_path"]?.text.map { [$0] } ?? [],
-        rule: nil, decisions: approvals, questions: [], deadline: nil
+        id: id, kind: .edit, itemId: nil, text: proposedChange(input), detail: nil,
+        targets: input["file_path"]?.text.map { [$0] } ?? [], rule: nil, decisions: approvals, questions: [],
+        deadline: nil
       )
     case "AskUserQuestion":
       let questions = askedQuestions(input)
@@ -225,12 +226,29 @@ actor ClaudeHooks {
         text: question["question"]?.text ?? "",
         options: options.map { option in
           let label = option["label"]?.text ?? ""
-          return AgentChoice(label: label, value: label, detail: option["description"]?.text, preview: nil)
+          return AgentChoice(
+            label: label, value: label, detail: option["description"]?.text, preview: option["preview"]?.text
+          )
         },
         multiple: question["multiSelect"]?.flag ?? false, other: true, secret: false, required: true,
         preset: nil, min: nil, max: nil, detail: nil
       )
     }
+  }
+
+  /// The file, then the lines an edit takes out and puts in, so the person sees what they allow. The change has no line
+  /// numbers yet. Only the start of a long one is kept.
+  private func proposedChange(_ input: JSON) -> String {
+    func marked(_ text: String?, _ sign: String) -> [String] {
+      guard let text, !text.isEmpty else { return [] }
+      return text.split(separator: "\n", omittingEmptySubsequences: false).map { sign + $0 }
+    }
+    let edits = input["edits"]?.list ?? [input]
+    let lines = edits.flatMap { marked($0["old_string"]?.text, "-") + marked(($0["new_string"] ?? $0["content"])?.text, "+") }
+    let change = ([input["file_path"]?.text ?? ""] + lines).joined(separator: "\n")
+    let limit = 8 * 1024
+    guard change.utf8.count > limit else { return change }
+    return String(decoding: change.utf8.prefix(limit), as: UTF8.self) + "\n…"
   }
 
   private static let noDecision = Data("{}".utf8)

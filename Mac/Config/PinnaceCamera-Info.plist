@@ -13,6 +13,6 @@
 		<string>$(TeamIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	</dict>
 	<key>NSSystemExtensionUsageDescription</key>
-	<string>Pinnace uses it to offer your iPhone’s camera to apps on the Mac.</string>
+	<string>Pinnace uses it to offer your iPhone’s or iPad’s camera to apps on the Mac.</string>
 </dict>
 </plist>
