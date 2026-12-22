@@ -59,6 +59,7 @@ version = "0.61"
 features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
+    "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct3D",
@@ -100,6 +101,7 @@ features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]
 

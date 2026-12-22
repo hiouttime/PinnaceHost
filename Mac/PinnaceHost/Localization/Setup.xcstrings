@@ -338,7 +338,7 @@
       }
     },
     "cameraFailed" : {
-      "comment" : "Camera extension row: installing it failed.",
+      "comment" : "Camera extension or microphone driver row: installing it failed.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -375,48 +375,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Yüklenemedi. Tekrar deneyebilirsiniz."
-          }
-        }
-      }
-    },
-    "cameraFooter" : {
-      "comment" : "Note under the camera extension on the setup page. The quoted name is the camera's name as Mac apps list it.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Once it’s installed, apps on the Mac can use your iPhone or iPad as “Pinnace Camera”; it turns its camera on only while they use it."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安装后，Mac 上的应用可以把 iPhone 或 iPad 当作「Pinnace Camera」使用；只有它们在使用时，设备才会开启摄像头。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安裝後，Mac 上的 App 可以把 iPhone 或 iPad 當作「Pinnace Camera」使用；只有它們在使用時，裝置才會開啟相機。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "インストールすると、Mac 上の App が iPhone や iPad を「Pinnace Camera」として使用できます。カメラは、App が使用しているときだけオンになります。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "После установки приложения на Mac смогут использовать iPhone или iPad как «Pinnace Camera»; камера включается, только пока они её используют."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yüklendikten sonra Mac’teki uygulamalar iPhone’unuzu veya iPad’inizi “Pinnace Camera” olarak kullanabilir; cihaz kamerayı yalnızca onlar kullanırken açar."
           }
         }
       }
@@ -1513,6 +1471,132 @@
         }
       }
     },
+    "microphone" : {
+      "comment" : "Row title of the optional microphone driver on the setup page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Microphone"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "麦克风"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "麥克風"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "マイク"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Микрофон"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mikrofon"
+          }
+        }
+      }
+    },
+    "microphoneInstalled" : {
+      "comment" : "Microphone driver row: it is installed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apps on the Mac can use your iPhone’s or iPad’s microphone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 上的应用可以使用 iPhone 或 iPad 的麦克风。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 上的 App 可以使用 iPhone 或 iPad 的麥克風。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 上の App で iPhone や iPad のマイクを使用できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приложения на Mac могут использовать микрофон iPhone или iPad."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac’teki uygulamalar iPhone’unuzun veya iPad’inizin mikrofonunu kullanabilir."
+          }
+        }
+      }
+    },
+    "microphoneNotInstalled" : {
+      "comment" : "Microphone driver row: what installing it involves. Core Audio restarts, so the Mac's sound stops for a moment.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs an audio driver, installed with an administrator’s password. The Mac’s sound stops for a moment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要安装一个音频驱动，要输入管理员密码。安装时 Mac 的声音会中断片刻。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要安裝一個音訊驅動程式，要輸入管理者密碼。安裝時 Mac 的聲音會中斷片刻。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オーディオドライバのインストールが必要で、管理者パスワードを入力します。インストール中、Mac の音が一瞬途切れます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нужен аудиодрайвер, он устанавливается с паролем администратора. Звук на Mac ненадолго пропадёт."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yönetici parolasıyla yüklenen bir ses sürücüsü gerekir. Mac’in sesi bir an kesilir."
+          }
+        }
+      }
+    },
     "needsRelaunch" : {
       "comment" : "Under a permission on the setup page: it was given but takes effect only after the app reopens.",
       "extractionState" : "manual",
@@ -1887,6 +1971,48 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "İsteğe Bağlı"
+          }
+        }
+      }
+    },
+    "optionalFooter" : {
+      "comment" : "Note under the optional camera extension and microphone driver on the setup page. The quoted names are the camera's and microphone's names as Mac apps list them.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Once they’re installed, apps on the Mac can use your iPhone or iPad as “Pinnace Camera” and “Pinnace Microphone”; the device turns each on only while they use it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装后，Mac 上的应用可以把 iPhone 或 iPad 当作「Pinnace Camera」和「Pinnace Microphone」使用；只有它们在使用时，设备才会开启摄像头或麦克风。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安裝後，Mac 上的 App 可以把 iPhone 或 iPad 當作「Pinnace Camera」和「Pinnace Microphone」使用；只有它們在使用時，裝置才會開啟相機或麥克風。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インストールすると、Mac 上の App が iPhone や iPad を「Pinnace Camera」と「Pinnace Microphone」として使用できます。カメラとマイクは、App が使用しているときだけオンになります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "После установки приложения на Mac смогут использовать iPhone или iPad как «Pinnace Camera» и «Pinnace Microphone»; устройство включает камеру или микрофон, только пока они их используют."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yüklendikten sonra Mac’teki uygulamalar iPhone’unuzu veya iPad’inizi “Pinnace Camera” ve “Pinnace Microphone” olarak kullanabilir; cihaz her birini yalnızca onlar kullanırken açar."
           }
         }
       }

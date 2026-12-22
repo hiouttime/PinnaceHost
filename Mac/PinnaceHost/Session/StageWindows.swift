@@ -42,6 +42,9 @@ final class StageWindows {
   /// Kept until another window is shown or the phone turns, so the stage doesn't shrink and grow again with each of
   /// its app's layouts.
   private var extraRoom = CGSize.zero
+  /// Room a focused auxiliary panel takes on the stage while it is up: an open panel is at least 829 pt wide, more than a
+  /// phone held upright, and would leave its buttons off the edge.
+  private var panelRoom = CGSize.zero
   /// Title-bar buttons of the placed standard window, relative to its top-left corner.
   private var placedButtons: AppLauncher.WindowButtons?
   /// Title-bar buttons of a focused auxiliary window (such as Quick Look), relative to its top-left corner.
@@ -123,6 +126,7 @@ final class StageWindows {
     settling?.cancel()
     settling = nil
     extraRoom = .zero
+    panelRoom = .zero
   }
 
   /// The stage took a new size at its own scale again, which the shown window and any focused auxiliary panel follow.
@@ -180,6 +184,7 @@ final class StageWindows {
         kept.append(previous)
       }
       extraRoom = .zero
+      panelRoom = .zero
       let placed = try await body({ [self] id in
         await makeRoom(for: id)
         return stage.windowArea
@@ -327,7 +332,6 @@ final class StageWindows {
 
   private func syncButtons(focus: AppLauncher.FocusedWindow? = nil, wait: Bool = false) async {
     guard let placed = placement, launching == 0, let stage = stage(), !stage.desktop else { return }
-    let area = stage.area
     let current: AppLauncher.FocusedWindow? = if let focus { focus } else {
       await launcher.focusedWindow(of: placed.processIdentifier)
     }
@@ -335,9 +339,7 @@ final class StageWindows {
     guard placement?.windowID == placed.windowID, launching == 0 else { return }
     placedButtons = buttons
     if let current, current.kind == .auxiliary, current.id != placed.windowID {
-      if let frame = current.frame, !area.insetBy(dx: -2, dy: -2).contains(frame) {
-        await launcher.fitAuxiliary(window: current.id, of: placed.processIdentifier, in: area)
-      }
+      await fitPanel(current.id, of: placed.processIdentifier)
       if let overlay = await launcher.windowButtons(of: current.id), placement?.windowID == placed.windowID {
         auxiliary = (current.id, overlay)
         watchAuxiliary(current.id)
@@ -346,8 +348,36 @@ final class StageWindows {
       }
     } else {
       clearAuxiliary()
+      await releasePanelRoom()
     }
     placeButtons()
+  }
+
+  /// Brings an auxiliary panel that is off the stage, or larger than it, into the stage's area. One its app won't let be
+  /// that small, as an open panel on a phone held upright, gets the stage more points while it is up, the shown window
+  /// filled to them behind it, as a window that needs more room gets them; `releasePanelRoom()` gives them back.
+  private func fitPanel(_ id: CGWindowID, of processIdentifier: pid_t) async {
+    guard let stage = stage() else { return }
+    let fits = { (size: CGSize) in size.width <= stage.area.width + 1 && size.height <= stage.area.height + 1 }
+    let grow = { [self] (size: CGSize) in
+      panelRoom = CGSize(width: max(panelRoom.width, size.width), height: max(panelRoom.height, size.height))
+      await fitPlacedWindow()
+    }
+    // The window server knows the smallest size before the panel is moved; an app may keep it larger still, which shows
+    // once the panel was fitted.
+    if let minimum = WindowServer.minimumSize(of: id), !fits(minimum) { await grow(minimum) }
+    guard let frame = WindowServer.frame(of: id), !stage.area.insetBy(dx: -2, dy: -2).contains(frame) else { return }
+    await launcher.fitAuxiliary(window: id, of: processIdentifier, in: stage.area)
+    guard let kept = WindowServer.frame(of: id)?.size, !fits(kept) else { return }
+    await grow(kept)
+    await launcher.fitAuxiliary(window: id, of: processIdentifier, in: stage.area)
+  }
+
+  /// Gives back the points an auxiliary panel took, once it closed or the shown window has focus again.
+  private func releasePanelRoom() async {
+    guard panelRoom != .zero else { return }
+    panelRoom = .zero
+    await fitPlacedWindow()
   }
 
   private func watchAuxiliary(_ id: CGWindowID) {
@@ -366,6 +396,7 @@ final class StageWindows {
           }
         case .closed(id), .orderedOut(id):
           clearAuxiliary()
+          await releasePanelRoom()
           placeButtons()
           return
         default:
@@ -377,11 +408,15 @@ final class StageWindows {
 
   /// Gives the stage's area the points window `id` needs, and no more: the phone's own size, or the smallest the window's
   /// app lets it be when that is larger, as Music's 980 pt wide window on a phone held upright, which then shows all of
-  /// it, smaller. A window that fits the phone gets the phone's size back from the one before.
+  /// it, smaller. A window that fits the phone gets the phone's size back from the one before. An auxiliary panel that
+  /// is up keeps the room it took.
   private func makeRoom(for id: CGWindowID, notify: Bool = true) async {
     guard let stage = stage() else { return }
     let minimum = WindowServer.minimumSize(of: id) ?? .zero
-    let needed = CGSize(width: max(minimum.width, extraRoom.width), height: max(minimum.height, extraRoom.height))
+    let needed = CGSize(
+      width: max(minimum.width, extraRoom.width, panelRoom.width),
+      height: max(minimum.height, extraRoom.height, panelRoom.height)
+    )
     guard await stage.fit(needed) else { return }
     log.info("Window \(id) needs at least \(Int(needed.width))x\(Int(needed.height)) pt; display points scaled \(stage.pointScale)")
     if notify { onDisplayChanged() }

@@ -79,6 +79,18 @@ fn every_case_has_a_vector() {
         })
         .collect();
     assert_eq!(tunnels.len(), 3, "vectors: an example of every tunnel message");
+    let files: BTreeSet<_> = files()
+        .iter()
+        .map(|message| match message {
+            FileMessage::Offer { .. } => 0,
+            FileMessage::Data { .. } => 1,
+            FileMessage::End { .. } => 2,
+            FileMessage::Cancel { .. } => 3,
+            FileMessage::Took { .. } => 4,
+            FileMessage::Kept { .. } => 5,
+        })
+        .collect();
+    assert_eq!(files.len(), 6, "vectors: an example of every file message");
 }
 
 #[test]
@@ -116,6 +128,11 @@ fn payloads_round_trip() {
         let payload = hex_field(entry, "payload");
         let message = decode_tunnel(payload.clone()).unwrap_or_else(|| panic!("vectors: tunnel {payload:02x?}"));
         assert_eq!(message.encode(), payload, "vectors: tunnel {message:?} re-encodes differently");
+    }
+    for entry in entries(&vectors, "files") {
+        let payload = hex_field(entry, "payload");
+        let message = decode_file(payload.clone()).unwrap_or_else(|| panic!("vectors: file {payload:02x?}"));
+        assert_eq!(message.encode(), payload, "vectors: file {message:?} re-encodes differently");
     }
     for entry in entries(&vectors, "videoPackets") {
         let header = &hex_field(entry, "payload")[..VIDEO_HEADER_LEN];
@@ -200,6 +217,7 @@ fn make() -> Value {
         "inputs": payloads(inputs().iter().map(InputEvent::encode).collect()),
         "blobs": payloads(blobs().iter().map(Blob::encode).collect()),
         "tunnels": payloads(tunnels().iter().map(TunnelMessage::encode).collect()),
+        "files": payloads(files().iter().map(FileMessage::encode).collect()),
         "videoPackets": payloads(video_packets().to_vec()),
         "identities": [{ "point": POINT, "key": key_for_point(&hex::decode(POINT).unwrap()).unwrap() }],
         "pairing": { "secret": hex::encode(&secret), "codes": codes, "commitments": commitments },
@@ -234,6 +252,7 @@ fn frames() -> Vec<(&'static str, Frame)> {
         ("report", frame(Channel::Report, report().encode())),
         ("videoPart", frame(Channel::VideoPart, vec![0x5A; 6])),
         ("tunnel", frame(Channel::Tunnel, tunnels()[0].encode())),
+        ("file", frame(Channel::File, files()[0].encode())),
         ("bottle", frame(Channel::Bottle, wire::BOTTLE.as_bytes().to_vec())),
     ]
 }
@@ -335,7 +354,8 @@ fn requests() -> Vec<ControlRequest> {
             ControlRequest::Unlock { password: "pw".into(), target: UnlockTarget::Screen },
             ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Prompt },
         ])
-        .chain(failures.map(|reason| ControlRequest::CaptureFailed { reason }))
+        .chain(failures.map(|reason| ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason }))
+        .chain([ControlRequest::CaptureFailed { source: CaptureSource::Microphone, reason: CaptureFailure::Busy }])
         .chain([
             ControlRequest::FetchThreads { provider: None },
             ControlRequest::FetchThreads { provider: Some("codex".into()) },
@@ -440,6 +460,8 @@ fn responses() -> Vec<ControlResponse> {
                     HostFeature::Unlock,
                     HostFeature::Audio,
                     HostFeature::Camera,
+                    HostFeature::Files,
+                    HostFeature::Microphone,
                 ],
                 agent_providers: vec![],
                 controller: Some("iPad".into()),
@@ -580,8 +602,9 @@ fn responses() -> Vec<ControlResponse> {
     .chain([
         ControlResponse::CaptureWanted {
             camera: Some(CameraWant { size: size(1280, 720), fps: 30, codecs: vec![VideoCodec::Hevc, VideoCodec::H264] }),
+            microphone: false,
         },
-        ControlResponse::CaptureWanted { camera: None },
+        ControlResponse::CaptureWanted { camera: None, microphone: true },
         ControlResponse::RequestCameraKeyframe {},
         ControlResponse::CloseButton { rect: Some(rect(0.025, 0.015, 0.09, 0.02)) },
         ControlResponse::CloseButton { rect: None },
@@ -902,6 +925,17 @@ fn tunnels() -> Vec<TunnelMessage> {
         TunnelMessage::Open { stream: 1, port: 62078 },
         TunnelMessage::Data { stream: 1, bytes: b"<?xml".to_vec() },
         TunnelMessage::Close { stream: 1 },
+    ]
+}
+
+fn files() -> Vec<FileMessage> {
+    vec![
+        FileMessage::Offer { transfer: 1, size: 1024, name: "a.txt".into() },
+        FileMessage::Data { transfer: 1, bytes: b"pair".to_vec() },
+        FileMessage::End { transfer: 1 },
+        FileMessage::Cancel { transfer: 2 },
+        FileMessage::Took { transfer: 1, bytes: 65536 },
+        FileMessage::Kept { transfer: 1, name: "a 2.txt".into() },
     ]
 }
 

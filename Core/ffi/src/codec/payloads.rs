@@ -1,7 +1,7 @@
-//! The binary payloads: input events (section 8), attachments (section 8), video packets (section 7) and receiver
-//! reports (section 5.3). Each has one encoding, and decoding refuses anything else.
+//! The binary payloads: input events (section 8), attachments (section 8), video packets (section 7), receiver
+//! reports (section 5.3), and the tunnel's and files' steps (section 8). Each has one encoding, and decoding refuses anything else.
 
-use pinnace_core::wire::{MAX_TUNNEL_DATA, REPORT_LEN};
+use pinnace_core::wire::{MAX_FILE_DATA, MAX_TUNNEL_DATA, REPORT_LEN};
 
 /// Where a scroll falls in a trackpad-style gesture. Apps scroll smoothly and rubber-band only with phased events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -322,6 +322,68 @@ impl TunnelMessage {
     }
 }
 
+/// The longest name a file goes by on the file channel, in bytes of UTF-8: as long as a file's name may be on macOS.
+pub const MAX_FILE_NAME: usize = 255;
+
+/// One step of a file one end sends the other on the file channel (section 8): `[transfer: u32][op: u8][body]`. The
+/// sender numbers its transfers; offer, data and end come from it, took and kept from the receiver, cancel from either.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FileMessage {
+    /// A file of `size` bytes called `name` begins. Body `[size: u64][name]`.
+    Offer { transfer: u32, size: u64, name: String },
+    /// The file's next bytes, 1 to `MAX_FILE_DATA` of them.
+    Data { transfer: u32, bytes: Vec<u8> },
+    /// The sender sent all the offer's bytes. Empty body.
+    End { transfer: u32 },
+    /// Either end drops the transfer. Empty body.
+    Cancel { transfer: u32 },
+    /// The receiver has taken `bytes` of the file. Body `[bytes: u64]`.
+    Took { transfer: u32, bytes: u64 },
+    /// The receiver kept the file under `name`. Body `[name]`.
+    Kept { transfer: u32, name: String },
+}
+
+#[uniffi::export]
+impl FileMessage {
+    pub fn encode(&self) -> Vec<u8> {
+        let (transfer, op, body) = match self {
+            FileMessage::Offer { transfer, size, name } => (*transfer, 1, [&size.to_be_bytes()[..], name.as_bytes()].concat()),
+            FileMessage::Data { transfer, bytes } => (*transfer, 2, bytes.clone()),
+            FileMessage::End { transfer } => (*transfer, 3, Vec::new()),
+            FileMessage::Cancel { transfer } => (*transfer, 4, Vec::new()),
+            FileMessage::Took { transfer, bytes } => (*transfer, 5, bytes.to_be_bytes().to_vec()),
+            FileMessage::Kept { transfer, name } => (*transfer, 6, name.as_bytes().to_vec()),
+        };
+        [&transfer.to_be_bytes()[..], &[op], &body].concat()
+    }
+}
+
+impl FileMessage {
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let [a, b, c, d, op, body @ ..] = bytes else { return None };
+        let transfer = u32::from_be_bytes([*a, *b, *c, *d]);
+        match (op, body) {
+            (1, body) if body.len() > 8 => {
+                let (size, name) = body.split_at(8);
+                Some(FileMessage::Offer { transfer, size: u64::from_be_bytes(size.try_into().ok()?), name: file_name(name)? })
+            }
+            (2, body) if (1..=MAX_FILE_DATA).contains(&body.len()) => Some(FileMessage::Data { transfer, bytes: body.to_vec() }),
+            (3, []) => Some(FileMessage::End { transfer }),
+            (4, []) => Some(FileMessage::Cancel { transfer }),
+            (5, body) => Some(FileMessage::Took { transfer, bytes: u64::from_be_bytes(body.try_into().ok()?) }),
+            (6, name) => Some(FileMessage::Kept { transfer, name: file_name(name)? }),
+            _ => None,
+        }
+    }
+}
+
+/// A name as section 8 allows one: 1 to `MAX_FILE_NAME` bytes of UTF-8, no `/` or NUL, and neither `.` nor `..`.
+fn file_name(bytes: &[u8]) -> Option<String> {
+    let name = std::str::from_utf8(bytes).ok()?;
+    let allowed = (1..=MAX_FILE_NAME).contains(&bytes.len()) && !name.contains(['/', '\0']) && name != "." && name != "..";
+    allowed.then(|| name.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,6 +523,45 @@ mod tests {
         for message in [open, data, close] {
             assert_eq!(TunnelMessage::decode(&message.encode()), Some(message));
         }
+    }
+
+    #[test]
+    fn file_layout() {
+        let offer = FileMessage::Offer { transfer: 1, size: 1024, name: "a.txt".into() };
+        assert_eq!(offer.encode(), vec![0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 4, 0, b'a', b'.', b't', b'x', b't']);
+        let took = FileMessage::Took { transfer: 1, bytes: 65536 };
+        assert_eq!(took.encode(), vec![0, 0, 0, 1, 5, 0, 0, 0, 0, 0, 1, 0, 0]);
+        let messages = [
+            offer,
+            FileMessage::Data { transfer: 1, bytes: b"pair".to_vec() },
+            FileMessage::End { transfer: 1 },
+            FileMessage::Cancel { transfer: 2 },
+            took,
+            FileMessage::Kept { transfer: 1, name: "a 2.txt".into() },
+        ];
+        for message in messages {
+            assert_eq!(FileMessage::decode(&message.encode()), Some(message));
+        }
+    }
+
+    #[test]
+    fn file_refuses_bad_payloads() {
+        let offer = |name: &[u8]| [&[0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 9][..], name].concat();
+        assert_eq!(FileMessage::decode(&offer(b"")), None);
+        assert_eq!(FileMessage::decode(&offer(b"a/b")), None);
+        assert_eq!(FileMessage::decode(&offer(b"a\0b")), None);
+        assert_eq!(FileMessage::decode(&offer(b".")), None);
+        assert_eq!(FileMessage::decode(&offer(b"..")), None);
+        assert_eq!(FileMessage::decode(&offer(&[0xFF])), None);
+        assert_eq!(FileMessage::decode(&offer(&[b'a'; MAX_FILE_NAME + 1])), None);
+        assert!(FileMessage::decode(&offer(&[b'a'; MAX_FILE_NAME])).is_some());
+        assert!(FileMessage::decode(&offer(b"..a")).is_some());
+        assert_eq!(FileMessage::decode(&[0, 0, 0, 1, 2]), None);
+        assert_eq!(FileMessage::decode(&[0, 0, 0, 1, 3, 0]), None);
+        assert_eq!(FileMessage::decode(&[0, 0, 0, 1, 5, 0, 0, 0]), None);
+        assert_eq!(FileMessage::decode(&[0, 0, 0, 1, 7]), None);
+        let oversize = [&[0, 0, 0, 1, 2][..], &vec![0; MAX_FILE_DATA + 1]].concat();
+        assert_eq!(FileMessage::decode(&oversize), None);
     }
 
     #[test]

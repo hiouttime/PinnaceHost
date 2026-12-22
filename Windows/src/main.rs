@@ -27,6 +27,7 @@ mod input_desktop;
 mod install;
 mod launcher;
 mod menus;
+mod microphone;
 mod preview;
 mod server;
 mod service;

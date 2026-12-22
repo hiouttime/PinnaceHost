@@ -455,7 +455,14 @@ impl Actor {
             Channel::Audio => self.listener.audio(frame.payload, frame.lost),
             Channel::Blob => self.blob(frame.payload),
             Channel::Tunnel => self.tunnel(frame.payload),
-            Channel::Ping | Channel::Pong | Channel::Bottle | Channel::Input | Channel::Report | Channel::VideoPart => {}
+            // This client sends no files, so a host's took and kept are for no transfer of its.
+            Channel::Ping
+            | Channel::Pong
+            | Channel::Bottle
+            | Channel::Input
+            | Channel::Report
+            | Channel::VideoPart
+            | Channel::File => {}
         }
     }
 

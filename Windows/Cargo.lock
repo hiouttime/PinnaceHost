@@ -4315,13 +4315,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinnace-host-common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "log",
+ "opus-rs",
+ "pinnace-ffi",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "pinnace-host-windows"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "env_logger",
- "hex",
  "if-addrs",
  "jpeg-encoder",
  "log",
@@ -4330,12 +4344,12 @@ dependencies = [
  "opus-rs",
  "pinnace-core",
  "pinnace-ffi",
+ "pinnace-host-common",
  "png 0.17.16",
  "qrcode",
  "rand 0.9.5",
  "raw-window-handle",
  "ring",
- "serde",
  "serde_json",
  "slint",
  "slint-build",

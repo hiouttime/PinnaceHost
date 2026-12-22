@@ -222,7 +222,8 @@ fn start(
         link: link.clone(),
         control: Mutex::new(control),
         pong,
-        sequence: AtomicU32::new(0),
+        audio_sequence: AtomicU32::new(0),
+        input_sequence: AtomicU32::new(0),
         buttons: AtomicU16::new(NO_BUTTONS),
         keyframes: watch::Sender::new(0),
     };
@@ -244,8 +245,9 @@ pub(super) struct Route {
     control: Mutex<SendStream>,
     /// The one pong waiting for the control stream.
     pong: watch::Sender<Option<Frame>>,
-    /// Counts the datagrams sent. An end sends them on one channel only: a host audio, a client input.
-    sequence: AtomicU32,
+    /// Count the datagrams sent on each channel: audio from either end, input from a client.
+    audio_sequence: AtomicU32,
+    input_sequence: AtomicU32,
     /// The buttons of the last pointer event sent, `NO_BUTTONS` before the first.
     buttons: AtomicU16,
     /// Counts keyframes sent; a video stream still open when it moves on is reset.
@@ -304,7 +306,8 @@ impl Route {
     }
 
     fn send_datagram(&self, frame: Frame) -> Result<(), Error> {
-        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
+        let counter = if frame.channel == Channel::Input { &self.input_sequence } else { &self.audio_sequence };
+        let sequence = counter.fetch_add(1, Ordering::Relaxed);
         let bytes = Datagram { channel: frame.channel, sequence, payload: frame.payload }.encode();
         if bytes.len() > self.datagram_limit() {
             return Err(Error::DatagramTooLarge(bytes.len()));
@@ -492,30 +495,32 @@ impl VideoOrder {
     }
 }
 
-/// Passes on the datagrams of the one channel the peer sends them on, in order, dropping any older than one already
-/// passed on, and counting the sequence numbers skipped before each as lost. A datagram on any other channel is a
-/// protocol error.
+/// Passes on the datagrams of the channels the peer sends them on, audio from either end and input from a client, each
+/// channel in order, dropping any older than one already passed on there, and counting the sequence numbers skipped
+/// before each as lost. A datagram on any other channel is a protocol error.
 async fn read_datagrams(connection: quinn::Connection, frames: mpsc::Sender<Received>, link: Arc<Link>) {
-    let taken = match link.peer {
-        Peer::Client => Channel::Input,
-        Peer::Host => Channel::Audio,
-    };
-    let mut last = None;
+    let mut last_audio = None;
+    let mut last_input = None;
     while let Ok(bytes) = connection.read_datagram().await {
         let datagram = match Datagram::decode(bytes) {
-            Ok(datagram) if datagram.channel == taken => datagram,
+            Ok(datagram)
+                if datagram.channel == Channel::Audio || (datagram.channel == Channel::Input && link.peer == Peer::Client) =>
+            {
+                datagram
+            }
             Ok(datagram) => {
                 return fail(&connection, &frames, Error::Wire(wire::Error::UnexpectedChannel(datagram.channel))).await;
             }
             Err(error) => return fail(&connection, &frames, Error::Wire(error)).await,
         };
         link.received.touch();
-        let lost = match last {
+        let last = if datagram.channel == Channel::Input { &mut last_input } else { &mut last_audio };
+        let lost = match *last {
             Some(previous) if !is_newer(datagram.sequence, previous) => continue,
             Some(previous) => datagram.sequence.wrapping_sub(previous).wrapping_sub(1),
             None => 0,
         };
-        last = Some(datagram.sequence);
+        *last = Some(datagram.sequence);
         if frames.send(Ok((datagram.into_frame(), Duration::ZERO, lost))).await.is_err() {
             return;
         }

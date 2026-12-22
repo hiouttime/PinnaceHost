@@ -121,8 +121,8 @@ pub enum ControlRequest {
     /// the password in place of Touch ID), once the host has checked it. Answered with `screenLock` without a user for
     /// the screen, with the prompt going away (`authPrompt` without text) for the prompt, or with `unlockFailed`.
     Unlock { password: String, target: UnlockTarget },
-    /// The client isn't sending what `captureWanted` asks for.
-    CaptureFailed { reason: CaptureFailure },
+    /// The client isn't sending what `captureWanted` asks for from `source`.
+    CaptureFailed { source: CaptureSource, reason: CaptureFailure },
     /// Lists the threads of `provider`, or of every provider when it is nil, answered with `threads`.
     FetchThreads {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -366,11 +366,13 @@ pub enum ControlResponse {
     },
     /// `unlock` didn't type its password, so the screen or the prompt is as it was.
     UnlockFailed { reason: UnlockFailure },
-    /// What the host wants from the phone's camera now, nil when nothing; sent again whenever it changes. The phone
-    /// sends its camera's pictures on `video` meanwhile, or answers with `captureFailed`.
+    /// What the host wants from the phone's camera now, nil when nothing, and whether it wants its microphone; sent
+    /// again whenever it changes. The phone sends its camera's pictures on `video` and its microphone's sound on
+    /// `audio` meanwhile, or answers with `captureFailed`.
     CaptureWanted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         camera: Option<CameraWant>,
+        microphone: bool,
     },
     /// The host couldn't decode the camera's pictures and waits for a keyframe.
     RequestCameraKeyframe {},
@@ -536,18 +538,25 @@ pub enum Failure {
     RequestGone {},
 }
 
-/// Why the client sends nothing of what `captureWanted` asks.
+/// What of the client's `captureFailed` is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum CaptureSource {
+    Camera,
+    Microphone,
+}
+
+/// Why the client sends nothing of what `captureWanted` asks of a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
 pub enum CaptureFailure {
-    /// The person didn't let the app use the camera.
+    /// The person didn't let the app use it.
     Denied,
-    /// The app is in the background, where it can't capture.
+    /// The app is in the background, where it can't start capturing.
     Background,
-    /// Another app holds the camera.
+    /// Another app holds it, as a phone call holds the microphone.
     Busy,
     /// The device is too hot to capture.
     Thermal,
-    /// The person turned the camera off in the app.
+    /// The person turned it off in the app.
     Off,
 }
 
@@ -602,6 +611,10 @@ pub enum HostFeature {
     Audio,
     /// The Mac has the phone's camera among its own, and may send `captureWanted`.
     Camera,
+    /// The host takes files a client sends on the file channel (section 8).
+    Files,
+    /// The Mac has the phone's microphone among its inputs, and may ask for it with `captureWanted`.
+    Microphone,
 }
 
 /// A video codec a session may use, as `SessionOptions.videoCodecs` lists them and `sessionReady` names the one chosen.
@@ -1502,11 +1515,11 @@ mod tests {
             ControlRequest::CloseWindow { id: None },
             ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Screen },
             ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Prompt },
-            ControlRequest::CaptureFailed { reason: CaptureFailure::Denied },
-            ControlRequest::CaptureFailed { reason: CaptureFailure::Background },
-            ControlRequest::CaptureFailed { reason: CaptureFailure::Busy },
-            ControlRequest::CaptureFailed { reason: CaptureFailure::Thermal },
-            ControlRequest::CaptureFailed { reason: CaptureFailure::Off },
+            ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason: CaptureFailure::Denied },
+            ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason: CaptureFailure::Background },
+            ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason: CaptureFailure::Busy },
+            ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason: CaptureFailure::Thermal },
+            ControlRequest::CaptureFailed { source: CaptureSource::Microphone, reason: CaptureFailure::Off },
             ControlRequest::FetchThreads { provider: None },
             ControlRequest::FetchThreads { provider: Some("codex".into()) },
             ControlRequest::StartThread { provider: "codex".into(), cwd: None },
@@ -1690,8 +1703,10 @@ mod tests {
                     fps: 30,
                     codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
                 }),
+                microphone: false,
             },
-            ControlResponse::CaptureWanted { camera: None },
+            ControlResponse::CaptureWanted { camera: None, microphone: true },
+            ControlResponse::CaptureWanted { camera: None, microphone: false },
             ControlResponse::RequestCameraKeyframe {},
             ControlResponse::Menu {
                 source: MenuSource::Dock { path: "/Applications/Safari.app".into() },

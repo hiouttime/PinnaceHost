@@ -40,6 +40,10 @@ private let vectorsFile = URL(filePath: #filePath)
     let bytes = try #require(Data(hex: tunnel.payload))
     #expect(decodeTunnel(payload: bytes)?.encode() == bytes, "tunnel \(tunnel.payload)")
   }
+  for file in vectors.files {
+    let bytes = try #require(Data(hex: file.payload))
+    #expect(decodeFile(payload: bytes)?.encode() == bytes, "file \(file.payload)")
+  }
   for packet in vectors.videoPackets {
     let bytes = try #require(Data(hex: packet.payload))
     #expect(VideoPacket(bytes)?.encode() == bytes, "video packet \(packet.payload)")
@@ -107,6 +111,7 @@ private struct Vectors: Decodable {
   var inputs: [Payload]
   var blobs: [Payload]
   var tunnels: [Payload]
+  var files: [Payload]
   var videoPackets: [Payload]
   var identities: [Identity]
   var pairing: PairingVectors

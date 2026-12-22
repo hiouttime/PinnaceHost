@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Merged into the generated Info.plist. coreaudiod finds the driver's factory function through these keys: the
+	     type is kAudioServerPlugInTypeUUID, the factory is PinnaceMic_Create in PinnaceMic.c. -->
+	<key>CFPlugInFactories</key>
+	<dict>
+		<key>09227A44-9FDC-4548-976F-CA735304F558</key>
+		<string>PinnaceMic_Create</string>
+	</dict>
+	<key>CFPlugInTypes</key>
+	<dict>
+		<key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>
+		<array>
+			<string>09227A44-9FDC-4548-976F-CA735304F558</string>
+		</array>
+	</dict>
+</dict>
+</plist>
