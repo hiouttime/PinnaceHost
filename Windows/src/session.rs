@@ -8,14 +8,12 @@ use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
-    AudioCodec, AuthenticationFailure, Blob, ClientInfo, CodeRejection, ControlRequest, ControlResponse, Controller,
-    DisplayMode, Failure, HostFeature, HostInfo, HostPlatform, InputEvent, Integer, MacUser, MenuSource, PasskeyRole, ROUNDS,
-    RelayPhase as Phase, SessionOptions, SessionRole, UnlockFailure, UnlockTarget, VideoCodec, decode_input,
-    decode_receiver_report, decode_request, device_name, passkey_bit, passkey_commitment, passkey_opens,
+    AudioCodec, AuthenticationFailure, Blob, ControlRequest, ControlResponse, Controller, DisplayMode, Failure,
+    HostFeature, HostInfo, HostPlatform, InputEvent, MacUser, MenuSource, RelayPhase as Phase, SessionOptions,
+    SessionRole, UnlockFailure, UnlockTarget, VideoCodec, decode_input, decode_receiver_report, decode_request,
 };
-use pinnace_ffi::trust::CodeAttempt;
 use pinnace_ffi::{Connection, Frame};
-use rand::RngCore;
+use pinnace_host_common::{ADMISSION_TIMEOUT, Admission, CLOSING_TIMEOUT, Step, request_name, unserved};
 use tokio::sync::{mpsc, watch};
 
 use crate::audio::Audio;
@@ -24,47 +22,12 @@ use crate::desk::{self, Desk};
 use crate::input::Injector;
 use crate::server::Host;
 use crate::stream::{self, Streamer};
-use crate::trust::Standing;
 use crate::hub::{Joined, Told};
-
-/// How long a host waits for the phone to be let in.
-const ADMISSION_TIMEOUT: Duration = Duration::from_secs(300);
-/// How long a refusal that closes the connection gets to go out before the host closes it anyway.
-const CLOSING_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How far the phone is in being let in. Nothing but the next step of pairing is heard before `Admitted`, and
-/// `Checking` hears nothing while the host decides what comes next: a request then is a violation.
-#[derive(Debug, Clone)]
-enum Admission {
-    Checking,
-    /// `pairingRequired` went out; waiting for `requestCode`.
-    PairingOffered,
-    /// `enterCode` or `codeRejected` went out; waiting for the first `passkeyCommit` of an attempt.
-    AwaitingCode,
-    /// In `round` of an attempt at `code`, with the phone's commitment and the host's nonce once they exist.
-    Passkey { code: String, round: u8, phone_commitment: Option<Vec<u8>>, host_nonce: Option<Vec<u8>> },
-    /// `passwordRequired` went out after the typed code passed; waiting for `authenticate`.
-    AwaitingPassword { paired: bool },
-    /// The password is being checked.
-    Finishing,
-    Admitted,
-}
-
-/// The request's case, for the log: never its fields, as an `authenticate` carries a password, which is not even
-/// formatted.
-fn name(request: &ControlRequest) -> String {
-    match request {
-        ControlRequest::Authenticate { .. } => return "Authenticate".to_owned(),
-        ControlRequest::Unlock { .. } => return "Unlock".to_owned(),
-        _ => {}
-    }
-    let described = format!("{request:?}");
-    described.split([' ', '(', '{']).next().unwrap_or_default().to_owned()
-}
 
 /// What finished off the session's own threads, back on its task.
 enum Event {
-    Admitted { failure: Option<AuthenticationFailure>, paired: bool },
+    /// The password check admission started came back.
+    Checked(Option<AuthenticationFailure>),
     /// The stage every session shows, and the video codec chosen for it: `None` when the phone offers none this PC
     /// encodes.
     StageReady { joined: Result<Joined, String>, video: Option<VideoCodec>, options: SessionOptions },
@@ -85,8 +48,7 @@ struct Session {
     host: Arc<Host>,
     connection: Arc<Connection>,
     peer_key: String,
-    /// The client's address, which pairing refusals are counted by.
-    source: String,
+    /// The phone's way through pairing up to `hello`, which the shared host walks it.
     admission: Admission,
     session_started: bool,
     /// Set once `sessionReady` is sent: the client reads the handshake strictly in order.
@@ -161,13 +123,22 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
         events.clone(),
     ));
 
+    let peer_key = connection.peer_key();
+    log::info!(
+        "Client {id} connected from {} over {:?}, key {}",
+        connection.peer_ip(),
+        connection.carrier(),
+        &peer_key[..12.min(peer_key.len())]
+    );
+    let mut pairing_open = host.trust.subscribe_open();
+    let (admission, step) =
+        Admission::begin(Arc::clone(&host.trust), id, host.key.clone(), peer_key.clone(), connection.peer_ip());
     let mut session = Session {
         id,
-        peer_key: connection.peer_key(),
-        source: connection.peer_ip(),
+        peer_key,
         host: Arc::clone(&host),
         connection,
-        admission: Admission::Checking,
+        admission,
         session_started: false,
         session_ready: false,
         closing_since: None,
@@ -194,16 +165,9 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
         held_stage: None,
         held_controller: None,
     };
-    log::info!(
-        "Client {id} connected from {} over {:?}, key {}",
-        session.source,
-        session.connection.carrier(),
-        &session.peer_key[..12.min(session.peer_key.len())]
-    );
 
-    let mut pairing_open = host.trust.subscribe_open();
     let mut deadlines = tokio::time::interval(Duration::from_secs(1));
-    session.greet();
+    session.take(step);
     while !session.stopped {
         tokio::select! {
             frame = frames.recv() => match frame {
@@ -226,7 +190,7 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
     session.stop();
     receiving.abort();
     sending.abort();
-    host.finished(id);
+    host.connections.finished(id);
 }
 
 /// Hands queued frames to the core one at a time, replies and pictures before video, so a reply never waits behind the
@@ -260,11 +224,11 @@ async fn send_frames(
 impl Session {
     /// The phase the connection is in (section 6).
     fn phase(&self) -> Phase {
-        match self.admission {
-            Admission::Admitted if self.session_ready => Phase::Session,
-            Admission::Admitted if self.session_started => Phase::Starting,
-            Admission::Admitted => Phase::Admitted,
-            _ => Phase::Admission,
+        match (self.admission.admitted(), self.session_ready, self.session_started) {
+            (false, _, _) => Phase::Admission,
+            (true, true, _) => Phase::Session,
+            (true, false, true) => Phase::Starting,
+            (true, false, false) => Phase::Admitted,
         }
     }
 
@@ -320,7 +284,7 @@ impl Session {
     /// A request the phase or the order of the exchange doesn't allow: the connection ends. Only the case's name is
     /// logged, since an `authenticate` carries a password.
     fn violation(&mut self, request: &ControlRequest) {
-        log::error!("Protocol violation from client {}: {} in {:?}", self.id, name(request), self.phase());
+        log::error!("Protocol violation from client {}: {} in {:?}", self.id, request_name(request), self.phase());
         self.stopped = true;
     }
 
@@ -332,42 +296,12 @@ impl Session {
         if !request.phases().contains(&self.phase()) {
             return self.violation(&request);
         }
-        match self.admission.clone() {
-            Admission::Checking | Admission::Finishing => return self.violation(&request),
-            Admission::PairingOffered => {
-                return match request {
-                    ControlRequest::RequestCode { client } if device_name(client.name.clone()) == client.name => {
-                        self.offer_code(&client)
-                    }
-                    other => self.violation(&other),
-                };
-            }
-            Admission::AwaitingCode => {
-                return match request {
-                    ControlRequest::PasskeyCommit { round: Integer(0), commitment } => {
-                        self.begin_code_attempt(commitment)
-                    }
-                    other => self.violation(&other),
-                };
-            }
-            Admission::Passkey { code, round, phone_commitment, host_nonce } => {
-                return self.passkey_round(request, code, round, phone_commitment, host_nonce);
-            }
-            Admission::AwaitingPassword { paired } => {
-                return match request {
-                    ControlRequest::Authenticate { password, client }
-                        if device_name(client.name.clone()) == client.name =>
-                    {
-                        self.admit(password, client, paired)
-                    }
-                    ControlRequest::RequestPairing {} if !paired => self.pair_anyway(),
-                    other => self.violation(&other),
-                };
-            }
-            Admission::Admitted => {}
+        // Pairing up to `hello`, and a phone that no longer knows this PC's key asking to pair again.
+        if !self.admission.admitted() || matches!(request, ControlRequest::RequestPairing {}) {
+            let step = self.admission.handle(request);
+            return self.take(step);
         }
         match request {
-            ControlRequest::RequestPairing {} => self.pair_anyway(),
             ControlRequest::BeginSession { options, role } => self.begin_session(options, role),
             ControlRequest::FetchPreview {} => {
                 let events = self.events.clone();
@@ -466,64 +400,45 @@ impl Session {
             ControlRequest::CaptureFailed { reason } => log::info!("Client {} can't send its camera: {reason:?}", self.id),
             // A host with no relay for a phone's developer tools ignores it (section 8).
             ControlRequest::BridgeDevice(_) => {}
-            other => self.unsupported(other),
-        }
-    }
-
-    /// A request for something this host doesn't serve yet. A client doesn't ask for what `hello` doesn't list, but
-    /// one that does still hears an answer rather than waiting for one.
-    fn unsupported(&mut self, request: ControlRequest) {
-        log::info!("Client {} asked for {}, which this host doesn't serve yet", self.id, name(&request));
-        let not_here = || Failure::Other { detail: "not on Windows".into() };
-        let reply = match request {
-            // A PC has no Touch Bar.
-            ControlRequest::FetchTouchBar {} => Some(ControlResponse::TouchBar { pid: 0, items: vec![] }),
-            ControlRequest::TouchBarItem { .. } => Some(ControlResponse::TouchBarFailed { failure: not_here() }),
-            // The taskbar's jump lists aren't read yet.
-            ControlRequest::FetchMenu { source: MenuSource::Dock { .. } }
-            | ControlRequest::PressMenuItem { source: MenuSource::Dock { .. }, .. } => {
-                Some(ControlResponse::MenuFailed { failure: Failure::NotInDock {} })
+            // No Touch Bar, taskbar jump lists or agent provider yet: a client doesn't ask for what `hello` doesn't list,
+            // but one that does still hears an answer rather than waiting for one.
+            other => {
+                log::info!("Client {} asked for {}, which this host doesn't serve yet", self.id, request_name(&other));
+                if let Some(reply) = unserved(other) {
+                    self.send_control(reply, false);
+                }
             }
-            // No agent provider runs on Windows yet, and none is offered in `hello`.
-            ControlRequest::FetchThreads { .. } => Some(ControlResponse::Threads { threads: vec![] }),
-            ControlRequest::Thread { provider, id, .. } => Some(ControlResponse::ThreadError {
-                failure: Failure::UnknownProvider { provider: provider.clone() },
-                provider,
-                id: Some(id),
-            }),
-            ControlRequest::StartThread { provider, .. } | ControlRequest::FetchModels { provider } => {
-                Some(ControlResponse::ThreadError {
-                    failure: Failure::UnknownProvider { provider: provider.clone() },
-                    provider,
-                    id: None,
-                })
-            }
-            _ => None,
-        };
-        if let Some(reply) = reply {
-            self.send_control(reply, false);
         }
     }
 
     // MARK: Admission
 
-    fn greet(&mut self) {
-        match self.host.trust.standing(&self.peer_key) {
-            Standing::Approved => self.let_in(),
-            // Turned away before pairing starts, so nothing shows at the PC and no password is heard.
-            Standing::Unknown if !self.host.trust.is_pairing_open() => {
-                self.refuse(ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::PairingClosed })
+    /// Does what admission says to.
+    fn take(&mut self, step: Step) {
+        match step {
+            Step::Send(response) => self.send_control(response, false),
+            Step::AskPassword(reveal) => {
+                self.send_control(reveal, false);
+                let user = self.user();
+                self.send_control(ControlResponse::PasswordRequired { user }, false);
             }
-            Standing::Unknown => self.offer_pairing(),
+            Step::Check(checking) => {
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let _ = events.send(Event::Checked(checking.await));
+                });
+            }
+            Step::Refuse(reason) => self.refuse(ControlResponse::AuthenticationFailed { reason }),
+            Step::LetIn => self.let_in(),
+            Step::Violation => self.stopped = true,
         }
     }
 
     /// Says `hello`: from here on the phone may send the longer requests of a session, and no longer counts as a
     /// connection the host hasn't let in.
     fn let_in(&mut self) {
-        self.admission = Admission::Admitted;
         self.connection.admit();
-        self.host.admitted(self.id, &self.peer_key);
+        self.host.connections.admitted(self.id, &self.peer_key);
         let info = HostInfo {
             computer_name: self.host.computer_name.clone(),
             platform: HostPlatform::Windows,
@@ -537,32 +452,11 @@ impl Session {
         self.send_control(ControlResponse::Hello { host: info }, false);
     }
 
-    fn offer_pairing(&mut self) {
-        self.admission = Admission::PairingOffered;
-        self.send_control(ControlResponse::PairingRequired {}, false);
-    }
-
-    /// A phone that doesn't know this PC's key yet asks to pair though the PC knows it, which needs the window too.
-    fn pair_anyway(&mut self) {
-        if self.host.trust.is_pairing_open() {
-            self.offer_pairing();
-        } else {
-            self.refuse(ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::PairingClosed });
-        }
-    }
-
     /// Ends a pairing still going in this connection, since its window closed. A phone whose password is being checked
     /// already finishes.
     fn pairing_window_closed(&mut self) {
-        match self.admission {
-            Admission::PairingOffered
-            | Admission::AwaitingCode
-            | Admission::Passkey { .. }
-            | Admission::AwaitingPassword { paired: true } => {
-                self.admission = Admission::Checking;
-                self.refuse(ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::PairingClosed });
-            }
-            _ => {}
+        if let Some(step) = self.admission.window_closed() {
+            self.take(step);
         }
     }
 
@@ -588,168 +482,6 @@ impl Session {
                 }
             }
         });
-    }
-
-    /// Asks for the login password, naming whose it is.
-    fn ask_password(&mut self, paired: bool) {
-        self.admission = Admission::AwaitingPassword { paired };
-        let user = self.user();
-        self.send_control(ControlResponse::PasswordRequired { user }, false);
-    }
-
-    /// The client asked to pair: the host shows the code to type.
-    fn offer_code(&mut self, client: &ClientInfo) {
-        log::info!("Client {} typing a code as {} from {}", self.id, client.name, self.source);
-        match self.host.trust.request_code(client) {
-            Some(failure) => self.refuse(ControlResponse::AuthenticationFailed { reason: failure }),
-            None => {
-                self.admission = Admission::AwaitingCode;
-                self.send_control(ControlResponse::EnterCode {}, false);
-            }
-        }
-    }
-
-    /// Round 0 of an attempt: the host picks the code to check, which the attempt uses up, and commits to its first
-    /// bit.
-    fn begin_code_attempt(&mut self, phone_commitment: Vec<u8>) {
-        match self.host.trust.begin_code_attempt(self.id) {
-            CodeAttempt::Check { code } => self.commit(code, 0, phone_commitment),
-            CodeAttempt::TooSoon => {
-                self.admission = Admission::AwaitingCode;
-                self.send_control(ControlResponse::CodeRejected { reason: CodeRejection::TooSoon }, false);
-            }
-            CodeAttempt::Closed => {
-                self.admission = Admission::Checking;
-                self.refuse(ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::PairingClosed });
-            }
-            CodeAttempt::Exhausted => {
-                self.admission = Admission::Checking;
-                self.refuse(ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::CodesUsedUp });
-            }
-        }
-    }
-
-    fn commit(&mut self, code: String, round: u8, phone_commitment: Vec<u8>) {
-        let Some(bit) = passkey_bit(round, code.clone()) else {
-            return self.fail_code_attempt(&format!("no bit for round {round}"));
-        };
-        let mut nonce = vec![0u8; pinnace_ffi::codec::NONCE_LEN];
-        rand::rng().fill_bytes(&mut nonce);
-        let commitment = passkey_commitment(
-            PasskeyRole::Host,
-            self.host.key.clone(),
-            self.peer_key.clone(),
-            round,
-            nonce.clone(),
-            bit,
-        );
-        self.admission = Admission::Passkey {
-            code,
-            round,
-            phone_commitment: Some(phone_commitment),
-            host_nonce: Some(nonce),
-        };
-        self.send_control(ControlResponse::PasskeyCommit { round: Integer(round.into()), commitment }, false);
-    }
-
-    /// One step of the passkey rounds: the phone's commitment for `round`, or its reveal, which the host checks before
-    /// it reveals its own. A reveal that doesn't open its commitment is a wrong code; anything out of order is a
-    /// violation.
-    fn passkey_round(
-        &mut self,
-        request: ControlRequest,
-        code: String,
-        round: u8,
-        phone_commitment: Option<Vec<u8>>,
-        host_nonce: Option<Vec<u8>>,
-    ) {
-        match request {
-            ControlRequest::PasskeyCommit { round: Integer(asked), commitment }
-                if asked == i64::from(round) && phone_commitment.is_none() =>
-            {
-                self.commit(code, round, commitment)
-            }
-            ControlRequest::PasskeyReveal { round: Integer(asked), nonce }
-                if asked == i64::from(round) && phone_commitment.is_some() =>
-            {
-                let (Some(phone_commitment), Some(host_nonce), Some(bit)) =
-                    (phone_commitment, host_nonce, passkey_bit(round, code.clone()))
-                else {
-                    return self.fail_code_attempt("a round without its commitments");
-                };
-                let opens = passkey_opens(
-                    phone_commitment,
-                    PasskeyRole::Phone,
-                    self.host.key.clone(),
-                    self.peer_key.clone(),
-                    round,
-                    nonce,
-                    bit,
-                );
-                if !opens {
-                    return self.fail_code_attempt(&format!("the phone's commitment for round {round} didn't open"));
-                }
-                let reveal = ControlResponse::PasskeyReveal { round: Integer(round.into()), nonce: host_nonce };
-                if round + 1 < ROUNDS {
-                    self.send_control(reveal, false);
-                    self.admission =
-                        Admission::Passkey { code, round: round + 1, phone_commitment: None, host_nonce: None };
-                    return;
-                }
-                // The last reveal goes out only if this is still the attempt the host is running: one that ran out of
-                // time was counted as failed, and its code may not let anyone in.
-                if !self.host.trust.code_attempt_passed(self.id) {
-                    self.admission = Admission::Checking;
-                    return self.refuse(ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::Denied });
-                }
-                log::info!("Client {} typed the right code", self.id);
-                self.send_control(reveal, false);
-                self.ask_password(true);
-            }
-            other => self.violation(&other),
-        }
-    }
-
-    /// The attempt didn't pass: its code is used up, and the phone may try the next one, unless that was the last.
-    fn fail_code_attempt(&mut self, why: &str) {
-        log::info!("Client {} failed its code attempt: {why}", self.id);
-        if self.host.trust.code_attempt_failed(self.id) {
-            self.admission = Admission::Checking;
-            return self.refuse(ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::CodesUsedUp });
-        }
-        self.admission = Admission::AwaitingCode;
-        self.send_control(ControlResponse::CodeRejected { reason: CodeRejection::Wrong }, false);
-    }
-
-    /// Checks the password the client gave, and lets it in, asks again after a wrong one, or closes the connection.
-    fn admit(&mut self, password: String, client: ClientInfo, paired: bool) {
-        self.admission = Admission::Finishing;
-        log::info!("Client {} gave the password as {} from {}", self.id, client.name, self.source);
-        let (trust, key, events) = (Arc::clone(&self.host.trust), self.peer_key.clone(), self.events.clone());
-        tokio::spawn(async move {
-            let failure = trust.admit(&key, &client, password, paired).await;
-            let _ = events.send(Event::Admitted { failure, paired });
-        });
-    }
-
-    fn on_admitted(&mut self, failure: Option<AuthenticationFailure>, paired: bool) {
-        match failure {
-            None => {
-                log::info!("Client {} is paired", self.id);
-                self.let_in();
-            }
-            Some(AuthenticationFailure::WrongPassword) => {
-                self.admission = Admission::AwaitingPassword { paired };
-                self.send_control(ControlResponse::PasswordRejected {}, false);
-            }
-            Some(failure) => {
-                if paired {
-                    self.host.trust.password_abandoned();
-                }
-                self.admission = Admission::Checking;
-                self.refuse(ControlResponse::AuthenticationFailed { reason: failure });
-            }
-        }
     }
 
     // MARK: Session
@@ -889,7 +621,10 @@ impl Session {
             return;
         }
         match event {
-            Event::Admitted { failure, paired } => self.on_admitted(failure, paired),
+            Event::Checked(failure) => {
+                let step = self.admission.checked(failure);
+                self.take(step);
+            }
             Event::StageReady { joined: Ok(joined), video: Some(codec), options } => {
                 self.start_session(joined, codec, options)
             }
@@ -1106,14 +841,7 @@ impl Session {
 
     fn stop(&mut self) {
         self.stopped = true;
-        // An attempt at the code given up halfway uses its code up like a wrong one.
-        if let Admission::Passkey { round, .. } = self.admission {
-            log::info!("Client {} went away in round {round} of its code attempt", self.id);
-            self.host.trust.code_attempt_failed(self.id);
-        }
-        if let Admission::AwaitingPassword { paired: true } = self.admission {
-            self.host.trust.password_abandoned();
-        }
+        self.admission.gone();
         if let Some(streamer) = self.streamer.take() {
             streamer.stop();
         }
@@ -1144,19 +872,4 @@ fn features() -> Vec<HostFeature> {
         features.push(HostFeature::Unlock);
     }
     features
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_leave_out_the_fields() {
-        let request = ControlRequest::Authenticate {
-            password: "hunter2".into(),
-            client: ClientInfo { name: "iPhone".into(), kind: pinnace_ffi::codec::DeviceKind::Iphone },
-        };
-        assert_eq!(name(&request), "Authenticate");
-        assert_eq!(name(&ControlRequest::TakeControl {}), "TakeControl");
-    }
 }

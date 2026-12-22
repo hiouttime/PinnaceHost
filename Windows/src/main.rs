@@ -22,7 +22,6 @@ mod encode;
 mod hardware;
 mod hub;
 mod i18n;
-mod identity;
 mod input;
 mod input_desktop;
 mod install;
@@ -37,7 +36,6 @@ mod system;
 mod remote;
 mod tailnet;
 mod taskbar;
-mod trust;
 mod ui;
 mod updater;
 mod vdisplay;
@@ -46,11 +44,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use pinnace_ffi::Listener;
+use pinnace_host_common::{Trust, load_identity};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
 use crate::server::Host;
-use crate::trust::Trust;
 
 const DEFAULT_PORT: u16 = 5988;
 
@@ -317,16 +315,17 @@ fn first_instance(wait: Duration) -> bool {
 
 /// Loads this PC's key and paired devices, and starts listening, advertising and the pairing window's clock.
 async fn start(options: &Options) -> anyhow::Result<Started> {
-    let identity = identity::load_or_create()?;
+    let identity = load_identity(&system::Sealed)?;
     let key = identity.key();
-    let trust = match options.test_password.clone() {
+    let password = match options.test_password.clone() {
         Some(password) => {
             let _ = TEST_PASSWORD.set(password);
             log::warn!("Test run: devices pair with the test password, not this PC's");
-            Trust::load(is_test_password)
+            system::PasswordCheck(is_test_password)
         }
-        None => Trust::load(system::is_login_password),
+        None => system::PasswordCheck(system::is_login_password),
     };
+    let trust = Trust::load(Arc::new(system::Sealed), Arc::new(password));
     let computer_name = system::computer_name();
     let host = Host::new(key.clone(), Arc::clone(&trust), computer_name.clone(), system::user_name());
     clipboard::watch({
@@ -407,18 +406,24 @@ async fn console(started: Started, port: u16) -> anyhow::Result<()> {
                     println!("No paired devices. Type p to add one.");
                 }
                 for device in approved {
-                    println!("  {} ({})  {}", device.shown_name(), trust::kind_name(device.kind), &device.key[..16]);
+                    println!("  {} ({})  {}", device.shown_name(), ui::kind_name(device.kind), &device.key[..16]);
                 }
             }
+            // The shared host takes back one key at a time; the console takes its start.
             (Some("r"), Some(prefix)) if prefix.len() >= 4 => {
-                if trust.remove(prefix) {
+                let removed = trust
+                    .approved()
+                    .into_iter()
+                    .filter(|device| device.key.starts_with(prefix) && trust.remove(&device.key))
+                    .count();
+                if removed > 0 {
                     println!("Removed. It has to pair again to connect.");
                 } else {
                     println!("No paired device's key starts with {prefix}.");
                 }
             }
             (Some("s"), _) => {
-                let connected = host.connected();
+                let connected = host.connections.connected();
                 if connected.is_empty() {
                     println!("Nothing is connected.");
                 }

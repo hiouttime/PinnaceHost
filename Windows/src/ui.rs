@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use pinnace_ffi::cloudflare::{CloudflareRemote, RemotePhase};
 use pinnace_ffi::nat::NatKind;
 use pinnace_ffi::trust::{PairingWindow, pairing_code_interval};
+use pinnace_host_common::Trust;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{
@@ -53,7 +54,6 @@ use windows::core::{HRESULT, HSTRING, PCWSTR, w};
 
 use crate::advertise;
 use crate::i18n::{T, t, tf};
-use crate::trust::Trust;
 use crate::updater::{Phase, Updater};
 
 mod logo;
@@ -195,7 +195,7 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
     let ui = made?;
     let tray = tray(&panel.computer_name)?;
     // Opened to pair (`--pair`), it shows the code.
-    if panel.trust.is_pairing_open() {
+    if panel.trust.window().is_some() {
         ui.set_tab(1);
     }
 
@@ -407,7 +407,7 @@ fn wire(host: &Host, words: &Words, app: &App) {
     host.on_toggle_pairing(|| {
         act(|app| {
             let trust = &app.panel.trust;
-            if trust.is_pairing_open() {
+            if trust.window().is_some() {
                 return trust.close_pairing_window();
             }
             trust.open_pairing_window();
@@ -653,7 +653,7 @@ fn device_rows(trust: &Trust) -> Vec<Device> {
         .map(|device| Device {
             key: device.key.as_str().into(),
             name: device.shown_name().into(),
-            kind: crate::trust::kind_name(device.kind).into(),
+            kind: kind_name(device.kind).into(),
             glyph: match device.kind {
                 kind if kind == DeviceKind::Ipad as u8 => "\u{E70A}",
                 kind if kind == DeviceKind::Mac as u8 => "\u{E7F8}",
@@ -663,6 +663,21 @@ fn device_rows(trust: &Trust) -> Vec<Device> {
             .into(),
         })
         .collect()
+}
+
+/// What a paired device is, by its `DeviceKind`'s number, as the panel and the console list it.
+pub fn kind_name(kind: u8) -> &'static str {
+    use pinnace_ffi::codec::DeviceKind;
+    match kind {
+        k if k == DeviceKind::Iphone as u8 => "iPhone",
+        k if k == DeviceKind::Ipad as u8 => "iPad",
+        k if k == DeviceKind::Duo as u8 => "Duo",
+        k if k == DeviceKind::Android as u8 => "Android",
+        k if k == DeviceKind::Harmony as u8 => "HarmonyOS",
+        k if k == DeviceKind::Mac as u8 => "Mac",
+        k if k == DeviceKind::Pc as u8 => "PC",
+        _ => "device",
+    }
 }
 
 /// Settings' rows: the virtual display, and the system service, which reaches the lock screen and UAC prompts.

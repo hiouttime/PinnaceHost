@@ -19,10 +19,11 @@ probe = []
 # The protocol, transport and codec, the same code the Mac host and the phone run.
 pinnace-ffi = { path = "../Core/ffi" }
 pinnace-core = { path = "../Core" }
+# Trust, pairing and admission, the device key and the limits on connections, the same as the Android host's.
+pinnace-host-common = { path = "../Core/host" }
 anyhow = "1"
-# Implementing the core's host traits that have async methods (remote.rs).
+# Implementing the core's host traits that have async methods (remote.rs, system.rs).
 async-trait = "0.1"
-hex = "0.4"
 jpeg-encoder = "0.7"
 log = "0.4"
 env_logger = "0.11"
@@ -33,10 +34,7 @@ openh264 = "0.9"
 # Opus in Rust, for the PC's sound: no C toolchain or CMake to build it.
 opus-rs = "0.1"
 png = "0.17"
-rand = "0.9"
 ring = "0.17"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "io-util"] }
 # The tray icon's panel and the welcome guide (ui/), as the Mac host's popover and setup window, drawn by Skia. The
 # panel's winit window is reached for placing it by the tray (ui.rs).
@@ -104,6 +102,10 @@ features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[dev-dependencies]
+# The end-to-end test's passkey nonces, as a phone makes them (e2e.rs).
+rand = "0.9"
 
 [build-dependencies]
 serde_json = "1"

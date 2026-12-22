@@ -15,12 +15,26 @@ use pinnace_ffi::codec::{
     decode_response, decode_video_header, passkey_bit, passkey_commitment, passkey_opens,
 };
 use pinnace_ffi::{Connection, Frame, Identity, Listener, PathGroup};
+use pinnace_host_common::{Trust, Vault};
 use rand::RngCore;
 
 use crate::server::Host;
-use crate::trust::Trust;
+use crate::system::PasswordCheck;
 
 const PASSWORD: &str = "correct horse battery staple";
+
+/// Keeps nothing, so a test run pairs nothing for good.
+struct Nowhere;
+
+impl Vault for Nowhere {
+    fn read(&self, _: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn write(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// A connection as a phone makes one, over a group of ways to the host that holds just this address.
 struct Connected {
@@ -86,7 +100,7 @@ async fn reply(connection: &Connection) -> ControlResponse {
 async fn start_host() -> (Arc<Host>, Arc<Trust>, String, u16) {
     let identity = Identity::generate().unwrap();
     let key = identity.key();
-    let trust = Trust::in_memory(|password| password == PASSWORD);
+    let trust = Trust::load(Arc::new(Nowhere), Arc::new(PasswordCheck(|password| password == PASSWORD)));
     let host = Host::new(key.clone(), Arc::clone(&trust), "Test PC".into(), "tester".into());
     let listener = Listener::bind(identity, 0).await.unwrap();
     let port = listener.port();

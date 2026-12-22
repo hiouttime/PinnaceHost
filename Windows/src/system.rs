@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use pinnace_ffi::trust::LoginPassword;
+use pinnace_host_common::Vault;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -211,6 +213,20 @@ pub fn write_sealed(name: &str, data: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The data directory as the shared host keeps its files there, the device key and the paired devices, sealed to this
+/// user as the rest are.
+pub struct Sealed;
+
+impl Vault for Sealed {
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        read_sealed(name)
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        write_sealed(name, bytes).map_err(std::io::Error::other)
+    }
+}
+
 fn wide_to_string(buffer: &[u16]) -> String {
     let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
     String::from_utf16_lossy(&buffer[..end])
@@ -361,6 +377,18 @@ fn open_as_console_user(target: &str) -> windows::core::Result<()> {
 /// Slow (it asks the security subsystem), so it runs off the async threads.
 pub fn is_login_password(password: &str) -> bool {
     !password.is_empty() && logon(password).is_ok()
+}
+
+/// The password devices pair and unlock with, as the shared host asks for it: the Windows account's
+/// (`is_login_password`), or a test run's, checked off the async threads as it blocks.
+pub struct PasswordCheck(pub fn(&str) -> bool);
+
+#[async_trait::async_trait]
+impl LoginPassword for PasswordCheck {
+    async fn is_right(&self, password: String) -> bool {
+        let check = self.0;
+        tokio::task::spawn_blocking(move || check(&password)).await.unwrap_or(false)
+    }
 }
 
 /// Signs the signed-in user in with `password` as the sign-in screen would, and signs out again.

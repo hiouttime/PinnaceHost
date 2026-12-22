@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use pinnace_core::wire::UpdateStage;
+use pinnace_host_common::Trust;
 use ring::signature::{ED25519, UnparsedPublicKey};
 use windows::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
@@ -29,7 +30,6 @@ use windows::core::{HSTRING, PCWSTR, w};
 use crate::hub::Hub;
 use crate::i18n::{T, t, tf};
 use crate::service::IN_BACKGROUND;
-use crate::trust::Trust;
 
 /// The releases, on github.com.
 const FEED: &str = "/hiouttime/PinnaceHost/releases.atom";
@@ -204,7 +204,7 @@ impl Updater {
 
     /// Whether restarting now would cut off a phone other than the one with `except`, or one pairing.
     fn busy(&self, except: Option<&str>) -> bool {
-        self.hub.busy(except) || self.trust.is_pairing_open()
+        self.hub.busy(except) || self.trust.window().is_some()
     }
 
     /// Starts installing `version`, unless an update is being installed already.

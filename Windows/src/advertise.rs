@@ -8,8 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mdns_sd::{ServiceDaemon, ServiceInfo};
-
-use crate::trust::Trust;
+use pinnace_host_common::Trust;
 
 const SERVICE: &str = "_pinnace._tcp.local.";
 

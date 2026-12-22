@@ -50,37 +50,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Install Pinnace on your phone to connect to this PC anytime."
+            "value" : "Install Pinnace on your device to connect to this PC anytime."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在手机上安装 Pinnace 客户端，即可随时连接这台电脑。"
+            "value" : "在你的设备上安装 Pinnace 客户端，即可随时连接这台电脑。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在手機上安裝 Pinnace，即可隨時連線這台電腦。"
+            "value" : "在你的裝置上安裝 Pinnace，即可隨時連線這台電腦。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スマートフォンに Pinnace をインストールすると、いつでもこの PC に接続できます。"
+            "value" : "お使いのデバイスに Pinnace をインストールすると、いつでもこの PC に接続できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Установите Pinnace на телефон, чтобы подключаться к этому ПК в любое время."
+            "value" : "Установите Pinnace на своё устройство, чтобы подключаться к этому ПК в любое время."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bu PC’ye istediğiniz zaman bağlanmak için telefonunuza Pinnace’i yükleyin."
+            "value" : "Bu PC’ye istediğiniz zaman bağlanmak için cihazınıza Pinnace’i yükleyin."
           }
         }
       }
@@ -632,7 +632,7 @@
       }
     },
     "manualGuide" : {
-      "comment" : "How to add a device by hand, under the devices in the welcome guide. “Add Device” and “Enter Details Manually” are buttons in the phone app; “Add New Device” is the button above. The placeholder is the address to type.",
+      "comment" : "How to add a device by hand, under the devices in the welcome guide. “Add Device” and “Enter Details Manually” are buttons in the client app; “Add New Device” is the button above. The placeholder is the address to type.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -1100,37 +1100,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not installed: the lock screen and administrator prompts can’t be seen or used from the phone"
+            "value" : "Not installed: the lock screen and administrator prompts can’t be seen or used from your device"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未安装：手机看不到也操作不了锁屏和管理员确认框"
+            "value" : "未安装：客户端看不到也操作不了锁屏和管理员确认框"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未安裝：手機看不到也操作不了鎖定畫面和系統管理員確認框"
+            "value" : "未安裝：裝置看不到也操作不了鎖定畫面和系統管理員確認框"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未インストール：ロック画面と管理者の確認画面はスマートフォンから見ることも操作することもできません"
+            "value" : "未インストール：ロック画面と管理者の確認画面はデバイスから見ることも操作することもできません"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не установлена: экран блокировки и запросы администратора не видны и недоступны с телефона"
+            "value" : "Не установлена: экран блокировки и запросы администратора не видны и недоступны с вашего устройства"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yüklü değil: kilit ekranı ve yönetici onayları telefondan görülemez ve kullanılamaz"
+            "value" : "Yüklü değil: kilit ekranı ve yönetici onayları cihazınızdan görülemez ve kullanılamaz"
           }
         }
       }
