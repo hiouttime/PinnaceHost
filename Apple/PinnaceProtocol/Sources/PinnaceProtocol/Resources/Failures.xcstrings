@@ -50,37 +50,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$(app)@ isn't installed on the Mac."
+            "value" : "%1$(app)@ isn't installed on the remote device."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上未安装 %1$(app)@"
+            "value" : "远程设备上未安装 %1$(app)@"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上未安裝 %1$(app)@"
+            "value" : "遠端裝置上未安裝 %1$(app)@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac に %1$(app)@ がインストールされていません。"
+            "value" : "リモートデバイスに %1$(app)@ がインストールされていません。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Приложение %1$(app)@ не установлено на Mac."
+            "value" : "Приложение %1$(app)@ не установлено на удалённом устройстве."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$(app)@ Mac'te yüklü değil."
+            "value" : "%1$(app)@ uzak cihazda yüklü değil."
           }
         }
       }
@@ -464,43 +464,43 @@
       }
     },
     "other" : {
-      "comment" : "Why the Mac couldn't do what was asked, for any other reason. detail: the Mac's or a plugin's own words.",
+      "comment" : "Why the remote device couldn't do what was asked, for any other reason. detail: the device's or a plugin's own words.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The Mac couldn't do this: %1$(detail)@"
+            "value" : "The remote device couldn't do this: %1$(detail)@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 无法完成操作：%1$(detail)@"
+            "value" : "远程设备无法完成操作：%1$(detail)@"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 無法完成操作：%1$(detail)@"
+            "value" : "遠端裝置無法完成操作：%1$(detail)@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac でこの操作を完了できませんでした：%1$(detail)@"
+            "value" : "リモートデバイスでこの操作を完了できませんでした：%1$(detail)@"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac не удалось выполнить действие: %1$(detail)@"
+            "value" : "Удалённому устройству не удалось выполнить действие: %1$(detail)@"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac bu işlemi yapamadı: %1$(detail)@"
+            "value" : "Uzak cihaz bu işlemi yapamadı: %1$(detail)@"
           }
         }
       }
@@ -512,37 +512,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This conversation can only be continued on the Mac."
+            "value" : "This conversation can only be continued on the remote device."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这个对话只能在 Mac 上继续。"
+            "value" : "这个对话只能在远程设备上继续。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "這個對話只能在 Mac 上繼續。"
+            "value" : "這個對話只能在遠端裝置上繼續。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この会話は Mac でのみ続けられます。"
+            "value" : "この会話はリモートデバイスでのみ続けられます。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Этот диалог можно продолжить только на Mac."
+            "value" : "Этот диалог можно продолжить только на удалённом устройстве."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bu konuşma yalnızca Mac'te sürdürülebilir."
+            "value" : "Bu konuşma yalnızca uzak cihazda sürdürülebilir."
           }
         }
       }
@@ -590,43 +590,43 @@
       }
     },
     "screenLocked" : {
-      "comment" : "Why an action wasn't done: the Mac's screen is locked.",
+      "comment" : "Why an action wasn't done: the remote device's screen is locked.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The Mac's screen is locked. Unlock it, then try again."
+            "value" : "The remote device's screen is locked. Unlock it, then try again."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 屏幕当前已锁定，请解锁后再发送操作"
+            "value" : "远程设备屏幕当前已锁定，请解锁后再发送操作"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 螢幕目前已鎖定，請解鎖後再傳送操作"
+            "value" : "遠端裝置螢幕目前已鎖定，請解鎖後再傳送操作"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac の画面がロックされています。ロックを解除してからもう一度お試しください。"
+            "value" : "リモートデバイスの画面がロックされています。ロックを解除してからもう一度お試しください。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Экран Mac заблокирован. Разблокируйте его и повторите попытку."
+            "value" : "Экран удалённого устройства заблокирован. Разблокируйте его и повторите попытку."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac'in ekranı kilitli. Kilidi açıp tekrar deneyin."
+            "value" : "Uzak cihazın ekranı kilitli. Kilidi açıp tekrar deneyin."
           }
         }
       }
@@ -1052,43 +1052,43 @@
       }
     },
     "threadNotFound" : {
-      "comment" : "Why an agent thread (a coding agent's conversation) can't be shown: its file is gone from the Mac.",
+      "comment" : "Why an agent thread (a coding agent's conversation) can't be shown: its file is gone from the remote device.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This conversation's file isn't on the Mac anymore."
+            "value" : "This conversation's file isn't on the remote device anymore."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "找不到对应的本地会话文件"
+            "value" : "远程设备上找不到对应的会话文件"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "找不到對應的本機對話檔案"
+            "value" : "遠端裝置上找不到對應的對話檔案"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上にこの会話のファイルが見つかりません。"
+            "value" : "リモートデバイス上にこの会話のファイルが見つかりません。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Файл этого диалога не найден на Mac."
+            "value" : "Файл этого диалога не найден на удалённом устройстве."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bu konuşmanın dosyası Mac'te bulunamadı."
+            "value" : "Bu konuşmanın dosyası uzak cihazda bulunamadı."
           }
         }
       }
@@ -1178,43 +1178,43 @@
       }
     },
     "virtualDisplay" : {
-      "comment" : "Why a session or window can't be shown: the Mac couldn't make the virtual display for the phone, or it is gone.",
+      "comment" : "Why a session or window can't be shown: the remote device couldn't make the virtual display for this device, or it is gone.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The Mac couldn't set up a virtual display for this device."
+            "value" : "The remote device couldn't set up a virtual display for this device."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法为这台设备创建虚拟显示器"
+            "value" : "远程设备无法为本机创建虚拟显示器"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法為這台裝置建立虛擬顯示器"
+            "value" : "遠端裝置無法為本機建立虛擬顯示器"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac でこのデバイス用の仮想ディスプレイを用意できませんでした。"
+            "value" : "リモートデバイスでこのデバイス用の仮想ディスプレイを用意できませんでした。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac не удалось создать виртуальный дисплей для этого устройства."
+            "value" : "Удалённому устройству не удалось создать виртуальный дисплей для этого устройства."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac bu cihaz için sanal ekran oluşturamadı."
+            "value" : "Uzak cihaz bu cihaz için sanal ekran oluşturamadı."
           }
         }
       }

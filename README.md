@@ -182,8 +182,9 @@ report and blob channels, plus a `version = 0` bootstrap stream for signed remot
 Every message and payload is encoded and decoded by one shared implementation — the codec in the Rust core
 (`Core/ffi/src/codec`), called via UniFFI — except for video packet NAL units, which each end parses directly without
 extra copies (section 7 of the spec). [`Protocol/vectors/v1.json`](Protocol/vectors/v1.json) holds canonical examples
-of every wire form, written via `PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheEncodersWrite` and
-verified by both Swift and Rust test suites. [`Core/README.md`](Core/README.md) documents the Rust core.
+of every wire form and of every message case, written by the Rust codec
+(`PINNACE_WRITE_VECTORS=1 cargo test -p pinnace-ffi --test vectors vectors_file_is_what_the_encoders_write` in `Core`)
+and verified by both Swift and Rust test suites. [`Core/README.md`](Core/README.md) documents the Rust core.
 
 ### Camera extension
 
@@ -259,8 +260,8 @@ Every virtual display reuses one of four fixed serial numbers so ColorSync never
 Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first; in short:
 
 - Open an [issue](https://github.com/hiouttime/PinnaceHost/issues) before a large change so we can align on the design.
-- Any wire protocol change starts in `Protocol/v1.md`, with `Protocol/vectors/v1.json` and both Rust and Swift sides
-  updated in the same pull request.
+- Any wire protocol change starts in `Protocol/v1.md`, with the examples in `Core/ffi/tests/vectors.rs`, the
+  regenerated `Protocol/vectors/v1.json` and both Rust and Swift sides updated in the same pull request.
 - Run all three test suites above before opening a pull request.
 
 ## Contributors

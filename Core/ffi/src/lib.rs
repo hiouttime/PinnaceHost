@@ -4,6 +4,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod client;
 pub mod cloudflare;
 pub mod codec;
 pub mod nat;

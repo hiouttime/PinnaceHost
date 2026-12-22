@@ -1,0 +1,374 @@
+//! This device's ways to one host, which every session, status check and agent connects over: the host's saved addresses,
+//! the Tailnet, and ways from afar that the mailboxes lead to. The core confirms each way by a handshake of its own, sends over
+//! the best one confirmed, and moves the connections along when a better one is confirmed or the one in use stops answering
+//! (`Host/Protocol/v1.md`, section 9). A connection never ends because the way to the host changed.
+//!
+//! What is here is the looking. The saved addresses and the Tailnet are looked at for every connection. Ways from afar are
+//! looked for only while a connection asks, only after a quarter second, and only while nothing as good as a punched hole
+//! has answered.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use tokio::task::{JoinHandle, JoinSet};
+
+use super::afar::{self, OnStage};
+use super::mailbox::Mailbox;
+use super::{AfarStage, ClientError, PathChoice, Route, rank};
+use crate::{ActivePath, Connection, Identity, PathGroup, PathKind, RUNTIME, SavedAddress, Tailnet, UpdateStream, on_runtime};
+
+/// A look from afar waits this long first: a way nearby that answers in the meantime makes it unneeded.
+const AFAR_AFTER: Duration = Duration::from_millis(250);
+/// How often `reach` checks whether its looks are still under way.
+const REACH_POLL: Duration = Duration::from_millis(200);
+
+/// This device's ways to one host, and the looks that find them.
+#[derive(uniffi::Object)]
+pub struct HostPaths(Arc<Inner>);
+
+/// Where a host is looked for.
+#[derive(Clone, uniffi::Record)]
+pub struct PathSources {
+    #[uniffi(default = [])]
+    pub addresses: Vec<SavedAddress>,
+    #[uniffi(default = None)]
+    pub tailscale: Option<TailscaleSource>,
+    /// The mailboxes ICE offers go through, to a host known by the host key.
+    #[uniffi(default = [])]
+    pub mailboxes: Vec<Arc<Mailbox>>,
+    /// Automatic tries every way. Punched and relayed try only from afar, with that kind of candidate. Tailnet tries only the Tailnet.
+    pub choice: PathChoice,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct TailscaleSource {
+    pub node: Arc<Tailnet>,
+    /// The host's address on the tailnet, where one is saved.
+    pub ip: Option<String>,
+}
+
+/// How far the look from afar has come, and through which channels: the mailboxes it uses, or the one that answered
+/// once it is checking paths.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AfarProgress {
+    pub stage: AfarStage,
+    pub channels: Vec<String>,
+}
+
+struct Inner {
+    group: Arc<PathGroup>,
+    client_key: String,
+    /// The key the host has to present; `None` while pairing, when any host will do.
+    host_key: Option<String>,
+    /// The start of the host's key, which tells one host's lines in the log from another's.
+    name: String,
+    state: Mutex<State>,
+}
+
+struct State {
+    sources: PathSources,
+    /// The look nearby under way; `None` once it has ended.
+    near: Option<JoinHandle<()>>,
+    /// The look from afar under way; `None` once it has ended.
+    afar: Option<JoinHandle<()>>,
+    /// Counts the looks from afar, so one that was stopped doesn't clear away the one begun after it.
+    afar_run: u64,
+    /// The connections that want ways from afar looked for.
+    holders: u32,
+    stage: Option<(AfarStage, Vec<String>)>,
+    /// How far each attempt of the last look from afar came.
+    reached: HashMap<PathChoice, AfarStage>,
+    /// The last look from afar found no mailbox that knows the host.
+    unknown_afar: bool,
+}
+
+/// Holds a look from afar for as long as it lives, so the connections waiting for one keep it going.
+#[derive(uniffi::Object)]
+pub struct AfarHold(Arc<Inner>);
+
+impl Drop for AfarHold {
+    fn drop(&mut self) {
+        self.0.release_afar();
+    }
+}
+
+#[uniffi::export]
+impl HostPaths {
+    #[uniffi::constructor]
+    pub fn new(identity: Arc<Identity>, host_key: Option<String>, sources: PathSources) -> Result<Arc<Self>, ClientError> {
+        let group = PathGroup::new(identity.clone(), host_key.clone().map(|key| vec![key]))?;
+        let name = host_key.as_deref().map_or_else(|| "pairing".to_owned(), |key| key.chars().take(6).collect());
+        Ok(Arc::new(Self(Arc::new(Inner {
+            group,
+            client_key: identity.key(),
+            host_key,
+            name,
+            state: Mutex::new(State {
+                sources,
+                near: None,
+                afar: None,
+                afar_run: 0,
+                holders: 0,
+                stage: None,
+                reached: HashMap::new(),
+                unknown_afar: false,
+            }),
+        }))))
+    }
+
+    /// The key this device presents to hosts.
+    pub fn client_key(&self) -> String {
+        self.0.client_key.clone()
+    }
+
+    /// Holds a look from afar until the returned hold is dropped, for a connection that outlives the looks it asked for,
+    /// as an update does while its host restarts.
+    pub fn afar_hold(&self) -> Arc<AfarHold> {
+        Arc::new(self.hold_afar())
+    }
+
+    /// Where the host is looked for from the next look on.
+    pub fn sources(&self) -> PathSources {
+        self.0.state().sources.clone()
+    }
+
+    pub fn set_sources(&self, sources: PathSources) {
+        self.0.state().sources = sources;
+    }
+
+    /// The way the connections go by now; a way to a saved address is named for its host, any other for the channel that
+    /// found it. `None` before the host answered over any way.
+    pub fn route(&self) -> Option<Route> {
+        let label = self.0.group.active()?.label;
+        let saved = self.0.state().sources.addresses.iter().find(|address| address.host == label).cloned();
+        Some(match saved {
+            Some(address) => Route::Address { address },
+            None => Route::Channel { label },
+        })
+    }
+
+    /// How far the look from afar has come, while one is under way.
+    pub fn afar_stage(&self) -> Option<AfarProgress> {
+        self.0.state().stage.clone().map(|(stage, channels)| AfarProgress { stage, channels })
+    }
+
+    /// How far each attempt of the last look from afar came. One that isn't there wasn't made: no mailbox knew the host,
+    /// or none gave servers of its kind.
+    pub fn afar_reached(&self) -> HashMap<PathChoice, AfarStage> {
+        self.0.state().reached.clone()
+    }
+
+    /// Looks for the host from afar as well, for up to `within_ms`, and gives the best kind of way it answered over; `None`
+    /// when it answered over none. For testing whether a host can be reached, without a connection.
+    pub async fn reach(&self, within_ms: u32) -> Option<PathKind> {
+        on_runtime(async {
+            let _hold = self.0.hold_afar();
+            self.0.search(true);
+            let deadline = Instant::now() + Duration::from_millis(u64::from(within_ms));
+            while self.0.is_searching() && Instant::now() < deadline {
+                tokio::time::sleep(REACH_POLL).await;
+            }
+            self.0.group.best()
+        })
+        .await
+    }
+
+    /// A connection to the host, once it answers over a way: the first found carries it, and it moves to better ones from
+    /// there. Fails once every look has ended without one.
+    pub async fn connect(&self, finds_afar: bool) -> Result<Arc<Connection>, ClientError> {
+        on_runtime(async {
+            let start = Instant::now();
+            self.0.await_way(finds_afar).await?;
+            let connection = self.0.group.connect().await.inspect_err(|error| {
+                log::error!("{}: connecting failed in {} ms: {error}", self.0.name, start.elapsed().as_millis());
+            })?;
+            log::info!("{}: connected in {} ms", self.0.name, start.elapsed().as_millis());
+            Ok(connection)
+        })
+        .await
+    }
+
+    /// Opens a `version = 0` bootstrap update stream to the host over the best confirmed way.
+    pub async fn update(&self) -> Result<Arc<UpdateStream>, ClientError> {
+        on_runtime(async {
+            self.0.await_way(true).await?;
+            Ok(self.0.group.update().await?)
+        })
+        .await
+    }
+
+    /// The phone's network changed, or the host restarted: from where it is now no way is known to reach the host, so every
+    /// one is confirmed anew, the one in use carrying the connections meanwhile, and the host is looked for again.
+    pub fn network_changed(&self) {
+        self.0.network_changed();
+    }
+}
+
+/// What the relay reads of its paths, and the looks it asks for.
+impl HostPaths {
+    pub(super) fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    pub(super) fn best(&self) -> Option<PathKind> {
+        self.0.group.best()
+    }
+
+    pub(super) fn active(&self) -> Option<ActivePath> {
+        self.0.group.active()
+    }
+
+    pub(super) fn search(&self, from_afar: bool) {
+        self.0.search(from_afar);
+    }
+
+    pub(super) fn hold_afar(&self) -> AfarHold {
+        self.0.hold_afar()
+    }
+}
+
+impl Inner {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts a connection that wants ways from afar looked for, until the returned hold is dropped.
+    fn hold_afar(self: &Arc<Self>) -> AfarHold {
+        self.state().holders += 1;
+        AfarHold(self.clone())
+    }
+
+    /// A look from afar stops with the last connection that wanted it: left running, it would go on polling the mailboxes
+    /// and punching for up to a minute after nobody waits for it.
+    fn release_afar(&self) {
+        let mut state = self.state();
+        state.holders -= 1;
+        if state.holders > 0 {
+            return;
+        }
+        if let Some(afar) = state.afar.take() {
+            afar.abort();
+        }
+        state.stage = None;
+    }
+
+    fn is_searching(&self) -> bool {
+        let state = self.state();
+        state.near.is_some() || state.afar.is_some()
+    }
+
+    /// Looks for the host at its addresses and on the Tailnet, and from afar too when `from_afar`. A look already under way is
+    /// left to finish.
+    fn search(self: &Arc<Self>, from_afar: bool) {
+        let _entered = RUNTIME.enter();
+        let mut state = self.state();
+        let sources = state.sources.clone();
+        if state.near.is_none() {
+            log::info!("{}: looking nearby at {} addresses", self.name, sources.addresses.len());
+            // `refresh` lets a way that carried nothing lately count again once the host answers over it.
+            self.group.refresh();
+            state.near = Some(tokio::spawn(look_near(self.clone(), sources.clone())));
+        }
+        if !from_afar || state.afar.is_some() {
+            return;
+        }
+        log::info!("{}: looking from afar", self.name);
+        state.afar_run += 1;
+        state.reached.clear();
+        let run = state.afar_run;
+        state.afar = Some(tokio::spawn(look_afar(self.clone(), sources, run)));
+    }
+
+    fn network_changed(self: &Arc<Self>) {
+        self.group.network_changed();
+        let from_afar = self.state().holders > 0;
+        self.search(from_afar);
+    }
+
+    /// Waits until a way answers, or fails once every look has ended without one. Asked in half-second turns, so the end
+    /// of the looks is noticed between them.
+    async fn await_way(self: &Arc<Self>, finds_afar: bool) -> Result<(), ClientError> {
+        let sources = self.state().sources.clone();
+        if sources.addresses.is_empty()
+            && sources.tailscale.is_none()
+            && (self.host_key.is_none() || sources.mailboxes.is_empty())
+        {
+            return Err(ClientError::NoAddresses);
+        }
+        self.search(finds_afar);
+        while !self.group.confirmed(500).await {
+            if self.is_searching() || self.group.best().is_some() {
+                continue;
+            }
+            log::error!("{}: no way answered", self.name);
+            if self.group.refused_key() {
+                return Err(ClientError::HostKeyChanged);
+            }
+            return Err(if self.state().unknown_afar { ClientError::NoRemoteAccess } else { ClientError::Unreachable });
+        }
+        Ok(())
+    }
+
+    fn record_stage(&self, run: u64, attempt: PathChoice, stage: AfarStage, channels: Vec<String>) {
+        let mut state = self.state();
+        if state.afar_run != run {
+            return;
+        }
+        state.reached.insert(attempt, stage);
+        // Two attempts tell their stages at once; the card says the furthest.
+        if state.stage.as_ref().is_none_or(|(current, _)| stage >= *current) {
+            state.stage = Some((stage, channels));
+        }
+    }
+}
+
+/// Looks at the host's saved addresses (for the automatic choice) and on the Tailnet, then settles.
+async fn look_near(inner: Arc<Inner>, sources: PathSources) {
+    // Drops the ways to addresses no longer saved.
+    inner.group.keep_addresses(sources.addresses.clone());
+    let mut looks = JoinSet::new();
+    if sources.choice == PathChoice::Automatic {
+        for address in sources.addresses.clone() {
+            let group = inner.group.clone();
+            looks.spawn(async move {
+                let _ = group.add_address(address.host, address.port).await;
+            });
+        }
+    }
+    if let Some(tailscale) = sources.tailscale.as_ref().filter(|_| sources.choice.includes(PathChoice::Tailnet)) {
+        let (node, ip) = (tailscale.node.clone(), tailscale.ip.clone());
+        let (group, host_key) = (inner.group.clone(), inner.host_key.clone());
+        looks.spawn(async move {
+            node.join(group, host_key, ip, "Tailscale".to_owned()).await;
+        });
+    }
+    looks.join_all().await;
+    inner.group.settled().await;
+    inner.state().near = None;
+}
+
+/// Looks for the host from afar: the mailboxes are asked for its ways in, and the first answer's path is joined.
+async fn look_afar(inner: Arc<Inner>, sources: PathSources, run: u64) {
+    tokio::time::sleep(AFAR_AFTER).await;
+    let best = rank(inner.group.best());
+    // A hole is punched until something as good as one answers; a relay is asked for only while nothing answers at all.
+    let punch = (sources.choice.includes(PathChoice::Punched) && best > rank(Some(PathKind::Punched)))
+        .then_some(sources.choice);
+    let relay = (sources.choice.includes(PathChoice::Relayed) && best == u8::MAX).then_some(PathChoice::Relayed);
+    let attempts: Vec<PathChoice> = [punch, relay].into_iter().flatten().collect();
+    let host_key = inner.host_key.as_ref().filter(|_| !attempts.is_empty() && !sources.mailboxes.is_empty());
+    if let Some(host_key) = host_key {
+        let stage_inner = inner.clone();
+        let on_stage: OnStage =
+            Arc::new(move |attempt, stage, channels| stage_inner.record_stage(run, attempt, stage, channels));
+        let known =
+            afar::join(inner.group.clone(), host_key, &inner.client_key, &sources.mailboxes, &attempts, on_stage).await;
+        inner.state().unknown_afar = !known;
+    }
+    let mut state = inner.state();
+    if state.afar_run == run {
+        state.afar = None;
+        state.stage = None;
+    }
+}

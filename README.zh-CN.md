@@ -123,7 +123,7 @@ PINNACE_CLOUDFLARE_CLIENT_ID = …
 
 [`Protocol/v1.md`](Protocol/v1.md) 是客户端与 Mac 之间的权威线上协议规范：当代码实现与规范不一致时，以规范为准。控制消息采用 CBOR 编码，与视频、音频、输入、接收报告及二进制块（Blob）通道并列，另设 `version = 0` 引导流用于已授权设备的远程签名更新。
 
-除视频包中的 NAL 单元由两端原地解析以避免逐字节拷贝外（见规范第 7 节），所有消息与载荷均由 Rust 核心中的同一套编解码器（`Core/ffi/src/codec`，经 UniFFI 暴露）完成编解码。[`Protocol/vectors/v1.json`](Protocol/vectors/v1.json) 保存了每种线上格式的基准向量，由 `PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheEncodersWrite` 生成，并由 Swift 包和 Rust 核心共同读取校验。Rust 核心详情见 [`Core/README.md`](Core/README.md)。
+除视频包中的 NAL 单元由两端原地解析以避免逐字节拷贝外（见规范第 7 节），所有消息与载荷均由 Rust 核心中的同一套编解码器（`Core/ffi/src/codec`，经 UniFFI 暴露）完成编解码。[`Protocol/vectors/v1.json`](Protocol/vectors/v1.json) 保存了每种线上格式、每个消息分支的基准向量，由 Rust 编解码器生成（在 `Core` 下运行 `PINNACE_WRITE_VECTORS=1 cargo test -p pinnace-ffi --test vectors vectors_file_is_what_the_encoders_write`），并由 Swift 包和 Rust 核心共同读取校验。Rust 核心详情见 [`Core/README.md`](Core/README.md)。
 
 ### 摄像头扩展
 

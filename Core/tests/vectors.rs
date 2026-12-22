@@ -1,7 +1,6 @@
 //! Checks this crate's part of the protocol, the frames and device keys, against the shared vectors in
-//! `Protocol/vectors/v1.json`. Messages, input, blobs, video packets and pairing are the apps' to encode, and their
-//! Swift tests check them against the same file. The file is required: a missing file fails the test rather than
-//! skipping it.
+//! `Protocol/vectors/v1.json`. `pinnace-ffi`'s vectors test writes the file and checks the messages, payloads, video
+//! packets and pairing in it. The file is required: a missing file fails the test rather than skipping it.
 
 use pinnace_core::identity::key_for_point;
 use pinnace_core::wire::{self, Channel, Frame, FrameDecoder, Peer};
@@ -52,6 +51,7 @@ fn channel(name: &str) -> Channel {
         "pong" => Channel::Pong,
         "report" => Channel::Report,
         "videoPart" => Channel::VideoPart,
+        "tunnel" => Channel::Tunnel,
         "bottle" => Channel::Bottle,
         other => panic!("vectors: unknown channel `{other}`"),
     }

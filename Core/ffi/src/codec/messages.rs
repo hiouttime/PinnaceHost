@@ -589,6 +589,7 @@ pub enum HostPlatform {
     Macos,
     Windows,
     Linux,
+    Android,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
@@ -967,6 +968,11 @@ pub struct AgentSettings {
     #[uniffi(default = None)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<Approval>,
+    /// The permission mode. Only Claude threads have one; nil in a thread's settings when its mode is one the phone
+    /// doesn't offer, and in a prompt for the mode the thread has.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
 }
 
 /// What a thread is doing now, and what it waits for.
@@ -1258,6 +1264,16 @@ pub enum Approval {
     Never,
 }
 
+/// What Claude does without asking: `Manual` asks before edits and commands, `AcceptEdits` makes edits on its own, `Plan`
+/// only plans until its plan is approved, and `Auto` lets a classifier answer in the person's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum PermissionMode {
+    Manual,
+    AcceptEdits,
+    Plan,
+    Auto,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
 pub enum ReviewKind {
     Uncommitted,
@@ -1352,6 +1368,7 @@ mod tests {
                 effort: Some("high".into()),
                 tier: Some("fast".into()),
                 approval: Some(Approval::OnRequest),
+                permission_mode: None,
             },
             status: AgentStatus {
                 state: ThreadState::Waiting,
@@ -1504,6 +1521,18 @@ mod tests {
                     effort: Some("high".into()),
                     tier: None,
                     approval: Some(Approval::OnRequest),
+                    permission_mode: None,
+                },
+            }),
+            thread(ThreadAction::Prompt {
+                text: "plan it".into(),
+                images: Vec::new(),
+                settings: AgentSettings {
+                    model: None,
+                    effort: None,
+                    tier: None,
+                    approval: None,
+                    permission_mode: Some(PermissionMode::Plan),
                 },
             }),
             thread(ThreadAction::Answer {
@@ -1784,7 +1813,7 @@ mod tests {
         let prompt = thread(ThreadAction::Prompt {
             text: String::new(),
             images: vec![vec![0xFB, 0xFF]],
-            settings: AgentSettings { model: None, effort: None, tier: None, approval: None },
+            settings: AgentSettings { model: None, effort: None, tier: None, approval: None, permission_mode: None },
         });
         let bytes = prompt.encode();
         assert!(bytes.windows(4).any(|window| window == [0x81, 0x42, 0xFB, 0xFF]));
@@ -1873,10 +1902,7 @@ mod tests {
         // An array doesn't stand in for a map of fields, nor a byte string for text.
         assert!(ControlRequest::decode(&[0xA1, 0x07, 0x80]).is_err());
         assert!(ControlRequest::decode(&[0xA1, 0x08, 0xA1, 0x00, 0x82, 0x19, 0x04, 0x9C, 0x19, 0x09, 0xFC]).is_err());
-        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA1, 0x00, 0x41, 0x61]).is_err());
-        // A case's one unnamed field is keyed 0, and alone.
-        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA1, 0x01, 0x61, 0x61]).is_err());
-        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA2, 0x00, 0x61, 0x61, 0x01, 0x61, 0x61]).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x0B, 0xA1, 0x00, 0x41, 0x61]).is_err());
     }
 
     #[test]

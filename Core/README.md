@@ -36,8 +36,10 @@ cargo clippy --all-targets
 - `src/transport/tests.rs` runs both carriers, `PathGroup` migration, and `version = 0` update streams over loopback
   sockets with real TLS and pinned keys.
 - `tests/vectors.rs` checks frames and device keys against the shared vectors in `../Protocol/vectors/v1.json`, and
-  `ffi/tests/vectors.rs` checks the rest of the file against the codec. The file is required: the tests fail if it is
-  missing.
+  `ffi/tests/vectors.rs` writes the file from its examples, one for every message case, and checks the rest of it
+  against the codec. Regenerate it after a deliberate protocol change with
+  `PINNACE_WRITE_VECTORS=1 cargo test -p pinnace-ffi --test vectors vectors_file_is_what_the_encoders_write`. The file is
+  required: the tests fail if it is missing.
 
 ## Bindings
 

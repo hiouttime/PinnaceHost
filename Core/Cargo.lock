@@ -1060,6 +1060,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
+name = "opus-rs"
+version = "0.1.42"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bafbcaf2ed381cdf68ced4ed8d16517de90ffd7424e36f0b9e45d67fbe30b1f9"
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1162,6 +1168,22 @@ dependencies = [
  "tokio",
  "unicode-segmentation",
  "uniffi",
+]
+
+[[package]]
+name = "pinnace-host-common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "hex",
+ "log",
+ "opus-rs",
+ "pinnace-ffi",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

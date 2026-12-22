@@ -5,8 +5,12 @@ import PinnaceCore
 // Rust core's.
 
 extension HostPlatform {
-  /// How a phone shows a host on this platform.
+  /// How a client shows a host on this platform.
   public var deviceKind: DeviceKind {
-    self == .macos ? .mac : .pc
+    switch self {
+    case .macos: .mac
+    case .android: .android
+    case .windows, .linux: .pc
+    }
   }
 }

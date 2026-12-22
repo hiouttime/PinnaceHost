@@ -50,7 +50,7 @@ nix = { version = "0.26.4", default-features = false, features = ["net", "resour
 if-addrs = "0.15"
 
 [workspace]
-members = ["ffi"]
+members = ["ffi", "host"]
 
 [patch.crates-io]
 # nix 0.26 uses libc::sockaddr_ctl on iOS, which libc only defines on macOS; see vendor/nix. The patch changes Apple

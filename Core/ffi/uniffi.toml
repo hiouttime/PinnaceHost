@@ -13,3 +13,21 @@ type_name = "CGRect"
 imports = ["CoreGraphics"]
 lift = "{}.rect"
 lower = "WireRect({})"
+
+# The Android client's Kotlin, where Integer is an Int too and CgRect stays a WireRect.
+[bindings.kotlin]
+android = true
+
+[bindings.kotlin.custom_types.Integer]
+type_name = "Int"
+lift = "{}.toInt()"
+lower = "{}.toLong()"
+
+# Kotlin's objects are AutoCloseable, and their close() frees the Rust object, so the interface's own close is shutdown.
+[bindings.kotlin.rename]
+"Connection.close" = "shutdown"
+"Listener.close" = "shutdown"
+"PairingGate.close" = "shutdown"
+"RelayClient.close" = "shutdown"
+"Tailnet.close" = "shutdown"
+"UpdateStream.close" = "shutdown"

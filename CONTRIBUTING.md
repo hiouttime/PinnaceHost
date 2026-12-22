@@ -36,14 +36,14 @@ report in a public issue. Email [hello@pinnace.app](mailto:hello@pinnace.app) in
 
 ### Protocol changes
 
-[`Protocol/v1.md`](Protocol/v1.md) is the source of truth for what goes between phone and Mac. A change to the wire
+[`Protocol/v1.md`](Protocol/v1.md) is the source of truth for what goes between client and host. A change to the wire
 format updates, in the same pull request:
 
 - the spec;
-- the Swift implementation in `Apple/PinnaceProtocol`;
-- the test vectors, regenerated with
-  `PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheEncodersWrite`;
-- the Rust core in `Core/`, so `cargo test` passes against the new vectors.
+- the Rust codec in `Core/` (`ffi/src/codec`, `src/wire.rs`), with the Swift and Kotlin bindings regenerated;
+- the examples in `Core/ffi/tests/vectors.rs`, one for every new case, and the test vectors regenerated from them with
+  `PINNACE_WRITE_VECTORS=1 cargo test -p pinnace-ffi --test vectors vectors_file_is_what_the_encoders_write` in `Core/`;
+- whatever in `Apple/PinnaceProtocol` wraps the change, so `cargo test` and `swift test` both pass against the new vectors.
 
 ### Text and languages
 
