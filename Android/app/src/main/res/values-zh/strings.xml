@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="keyboard">Pinnace 远程输入</string>
+
+    <string name="status_checking">正在检查…</string>
+    <string name="status_running">运行正常</string>
+    <string name="status_stopped">未运行</string>
+    <string name="starting">正在启动…</string>
+    <string name="started">服务端已启动</string>
+    <string name="start_failed">服务端没有启动</string>
+    <string name="stop">停止</string>
+
+    <string name="shizuku">Shizuku</string>
+    <string name="shizuku_ready">Shizuku 正以 shell 身份运行，服务端直接通过它启动，不用配对。</string>
+    <string name="shizuku_start">用 Shizuku 启动</string>
+    <string name="shizuku_root">Shizuku 正以 root 身份运行。Pinnace 不使用 root，请用下面的无线调试启动。</string>
+    <string name="shizuku_stopped">Shizuku 已安装但没有运行。启动它后回到这里，服务端就能直接通过它启动，不用配对。</string>
+    <string name="shizuku_open">打开 Shizuku</string>
+
+    <string name="wireless_debugging">无线调试</string>
+    <string name="wireless_text">Pinnace 通过无线调试启动服务端，只需配对一次：在 开发者选项 › 无线调试 里（需连接 Wi‑Fi）点「使用配对码配对设备」，然后在 Pinnace 的通知里输入配对码。</string>
+    <string name="wireless_pair">配对</string>
+    <string name="wireless_pair_again">重新配对</string>
+    <string name="wireless_start">启动</string>
+    <string name="developer_options_off">请先打开开发者选项：在「关于手机」里连续点七次「版本号」。</string>
+    <string name="about_phone">关于手机</string>
+    <string name="permissions_needed">Pinnace 需要通知权限（显示和输入配对码）和附近设备权限（找到本机的无线调试，并让你的设备找到本机）。</string>
+
+    <string name="searching_pairing">等待配对码</string>
+    <string name="searching_pairing_text">在无线调试里点「使用配对码配对设备」。</string>
+    <string name="pairing_found">输入配对码</string>
+    <string name="enter_code_text">设置里显示的六位数字</string>
+    <string name="enter_code">输入配对码</string>
+    <string name="pairing_code">配对码</string>
+    <string name="pairing">正在配对…</string>
+    <string name="wrong_code">配对码不对</string>
+    <string name="wrong_code_text">再点一次「使用配对码配对设备」，输入新的配对码。</string>
+    <string name="wrong_code_again_text">核对设置里显示的六位数字，再输入一次。</string>
+    <string name="pairing_failed">配对失败</string>
+    <string name="turn_on">请打开无线调试</string>
+    <string name="turn_on_text">服务端通过无线调试启动。请连接 Wi‑Fi，在开发者选项里打开无线调试，然后再启动一次。</string>
+    <string name="developer_options">开发者选项</string>
+    <string name="discovery_failed">无法搜索无线调试</string>
+    <string name="timed_out">配对已停止</string>
+    <string name="timed_out_text">等待太久，请在 Pinnace 里重新开始。</string>
+
+    <string name="devices">设备</string>
+    <string name="no_devices">暂无设备</string>
+    <string name="no_devices_text">点「添加新设备」，在客户端输入配对码，再输入本机的锁屏密码。</string>
+    <string name="add_new_device">添加新设备</string>
+    <string name="pairing_channel">添加设备</string>
+    <string name="closes_in">%1$s 后关闭</string>
+    <string name="enter_code_on_device">在客户端输入配对码</string>
+    <string name="typing">「%1$s」正在输入…</string>
+    <string name="enter_password">在客户端输入本机锁屏密码</string>
+    <string name="enter_password_on">在「%1$s」上输入本机锁屏密码</string>
+    <string name="cancel">取消</string>
+    <string name="connected">已连接</string>
+    <string name="added_on">添加于 %1$s</string>
+    <string name="more">更多选项</string>
+    <string name="rename">重命名</string>
+    <string name="device_name">名称</string>
+    <string name="save">保存</string>
+    <string name="remove">移除</string>
+    <string name="remove_title">移除「%1$s」？</string>
+    <string name="remove_text">移除后，它需要重新配对才能连接这台设备。</string>
+</resources>

@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Android host in one app: the host itself, a native executable run as the shell user; the platform child it
+     starts from this APK; Pinnace's input method, which the host switches the device to for a session; and the screen
+     that starts the host, through Shizuku or over the device's own wireless debugging, and manages it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The app reaches adbd and the host on loopback. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Wireless debugging's code goes in, and a device's pairing code shows, in notifications from short foreground
+         services. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Finding wireless debugging and advertising the host by mDNS; Android 17 puts both behind this. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- Shizuku's server hands its binder only to apps that ask for this. -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+    <queries>
+        <!-- The system only switches to input methods the caller can see, and it gives the device's own back. -->
+        <intent>
+            <action android:name="android.view.InputMethod" />
+        </intent>
+        <package android:name="moe.shizuku.privileged.api" />
+    </queries>
+
+    <application
+        android:name=".App"
+        android:label="@string/name"
+        android:icon="@mipmap/icon"
+        android:allowBackup="false"
+        android:theme="@style/Theme.Pinnace">
+        <activity
+            android:name=".Home"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".WirelessDebugging"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+        <service
+            android:name=".PairingService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+        <!-- Only Shizuku's server, which holds INTERACT_ACROSS_USERS_FULL, may hand over a binder. -->
+        <provider
+            android:name=".ShizukuProvider"
+            android:authorities="com.pinnace.host.shizuku"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <!-- Direct boot aware, so it still types into a password bouncer before the first unlock. The device's own
+             keyboard stays down, and text in any script reaches the app as committed text. -->
+        <service
+            android:name=".RemoteKeyboard"
+            android:label="@string/keyboard"
+            android:permission="android.permission.BIND_INPUT_METHOD"
+            android:exported="true"
+            android:directBootAware="true">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/method" />
+        </service>
+        <!-- Only the shell and the system hold INJECT_EVENTS, so no app can hand the input method a host of its own. -->
+        <receiver
+            android:name=".HostLink"
+            android:exported="true"
+            android:directBootAware="true"
+            android:permission="android.permission.INJECT_EVENTS" />
+    </application>
+</manifest>

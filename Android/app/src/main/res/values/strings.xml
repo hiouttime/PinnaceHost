@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Pinnace</string>
+    <string name="keyboard">Pinnace remote input</string>
+
+    <string name="status_checking">Checking…</string>
+    <string name="status_running">Running</string>
+    <string name="status_stopped">Not running</string>
+    <string name="starting">Starting…</string>
+    <string name="started">The host is running</string>
+    <string name="start_failed">The host did not start</string>
+    <string name="stop">Stop</string>
+
+    <string name="shizuku">Shizuku</string>
+    <string name="shizuku_ready">Shizuku runs as the shell user, so the host starts through it, with no pairing.</string>
+    <string name="shizuku_start">Start with Shizuku</string>
+    <string name="shizuku_root">Shizuku runs as root. Pinnace does not use root: start over wireless debugging below.</string>
+    <string name="shizuku_stopped">Shizuku is installed but not running. Start it and come back: the host then starts through it, with no pairing.</string>
+    <string name="shizuku_open">Open Shizuku</string>
+
+    <string name="wireless_debugging">Wireless debugging</string>
+    <string name="wireless_text">Pinnace starts the host over wireless debugging. Pair once: in Developer options › Wireless debugging (on Wi‑Fi), tap Pair device with pairing code, and enter the code in Pinnace\'s notification.</string>
+    <string name="wireless_pair">Pair</string>
+    <string name="wireless_pair_again">Pair again</string>
+    <string name="wireless_start">Start</string>
+    <string name="developer_options_off">Turn on Developer options first: in About phone, tap Build number seven times.</string>
+    <string name="about_phone">About phone</string>
+    <string name="permissions_needed">Pinnace needs notifications, where codes show and go in, and nearby devices, to find wireless debugging and to be found by your devices.</string>
+
+    <string name="searching_pairing">Waiting for the pairing code</string>
+    <string name="searching_pairing_text">In Wireless debugging, tap Pair device with pairing code.</string>
+    <string name="pairing_found">Enter the pairing code</string>
+    <string name="enter_code_text">The six digits Settings shows</string>
+    <string name="enter_code">Enter code</string>
+    <string name="pairing_code">Pairing code</string>
+    <string name="pairing">Pairing…</string>
+    <string name="wrong_code">Wrong pairing code</string>
+    <string name="wrong_code_text">Tap Pair device with pairing code again and enter the new code.</string>
+    <string name="wrong_code_again_text">Check the six digits Settings shows and enter them again.</string>
+    <string name="pairing_failed">Pairing failed</string>
+    <string name="turn_on">Turn on wireless debugging</string>
+    <string name="turn_on_text">The host starts over wireless debugging. Turn it on in Developer options, on Wi‑Fi, and start again.</string>
+    <string name="developer_options">Developer options</string>
+    <string name="discovery_failed">Could not look for wireless debugging</string>
+    <string name="timed_out">Pairing stopped</string>
+    <string name="timed_out_text">It waited too long. Start again from Pinnace.</string>
+
+    <string name="devices">Devices</string>
+    <string name="no_devices">No devices</string>
+    <string name="no_devices_text">Tap Add New Device, enter the code on your device, then this device\'s lock screen password.</string>
+    <string name="add_new_device">Add New Device</string>
+    <string name="pairing_channel">Adding devices</string>
+    <string name="closes_in">Closes in %1$s</string>
+    <string name="enter_code_on_device">Enter the pairing code on your device.</string>
+    <string name="typing">“%1$s” is typing…</string>
+    <string name="enter_password">Enter this device’s lock screen password on your device.</string>
+    <string name="enter_password_on">Enter this device’s lock screen password on “%1$s”.</string>
+    <string name="cancel">Cancel</string>
+    <string name="connected">Connected</string>
+    <string name="added_on">Added %1$s</string>
+    <string name="more">More options</string>
+    <string name="rename">Rename</string>
+    <string name="device_name">Name</string>
+    <string name="save">Save</string>
+    <string name="remove">Remove</string>
+    <string name="remove_title">Remove “%1$s”?</string>
+    <string name="remove_text">It has to pair again to connect to this device.</string>
+</resources>

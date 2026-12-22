@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose draws the screen, edge to edge; this is the window behind it until then. -->
+    <style name="Theme.Pinnace" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

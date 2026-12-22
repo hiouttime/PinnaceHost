@@ -1,0 +1,44 @@
+[package]
+name = "pinnace-host-android"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Pinnace Host for Android: the remote desktop server on an Android device, run from adb's shell without root"
+publish = false
+
+[[bin]]
+name = "pinnace-android"
+path = "src/main.rs"
+
+[dependencies]
+# The protocol, transport and codec, the same code the Mac and Windows hosts and the phone run.
+pinnace-ffi = { path = "../../Core/ffi" }
+pinnace-core = { path = "../../Core" }
+# Trust, pairing and admission, the same as the Windows host's.
+pinnace-host-common = { path = "../../Core/host" }
+anyhow = "1"
+# Implementing the core's login-password trait, which is async.
+async-trait = "0.1"
+log = "0.4"
+env_logger = "0.11"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process"] }
+# Wireless debugging from the device itself (`adb`): TLS with the app's RSA key, BoringSSL's SPAKE2 over edwards25519,
+# and adb's public key format. All of these are in the core's dependencies already.
+base64 = "0.22"
+curve25519-dalek = { version = "4.1.3", default-features = false }
+num-bigint = "0.4.8"
+rcgen = { version = "0.14.10", default-features = false, features = ["ring"] }
+ring = "0.17.14"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+
+# The same patches as the core's workspace (see ../../Core/Cargo.toml): this crate is a workspace of its own, so they
+# are repeated here, where they apply.
+[patch.crates-io]
+nix = { path = "../../Core/vendor/nix" }
+webrtc-ice = { path = "../../Core/vendor/webrtc-ice" }
+
+[profile.release]
+debug = "line-tables-only"
