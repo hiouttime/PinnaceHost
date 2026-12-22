@@ -12,8 +12,8 @@ use tokio::task::JoinHandle;
 use super::paths::{AfarHold, AfarProgress, HostPaths};
 use super::{AfarStage, ClientError, NetworkLink, NetworkSnapshot, NetworkStatus, Route, StreamSample, network_link, rank};
 use crate::codec::{
-    Blob, ControlRequest, ControlResponse, InputEvent, Integer, ReceiverReport, RelayPhase, TunnelMessage, VIDEO_HEADER_LEN,
-    VideoHeader, decode_blob, decode_response, decode_tunnel,
+    Blob, ControlRequest, ControlResponse, FileMessage, InputEvent, Integer, ReceiverReport, RelayPhase, TunnelMessage,
+    VIDEO_HEADER_LEN, VideoHeader, decode_blob, decode_file, decode_response, decode_tunnel,
 };
 use crate::{Carrier, Channel, Connection, Frame, PathKind, RUNTIME};
 
@@ -43,6 +43,8 @@ pub trait RelayListener: Send + Sync {
     fn link(&self, link: NetworkLink);
     fn afar_stage(&self, stage: AfarStage, channels: Vec<String>);
     fn tunnel(&self, message: TunnelMessage);
+    /// The host's took, kept or cancel for a file this device sends.
+    fn file(&self, message: FileMessage);
     /// The relay has ended, for the reason given. Nothing more comes after.
     fn ended(&self, error: ClientError);
 }
@@ -74,6 +76,8 @@ enum Command {
     Request(ControlRequest),
     Input(InputEvent),
     Video(Vec<u8>),
+    Audio(Vec<u8>),
+    File(FileMessage),
     Tunnel(TunnelMessage),
     SessionReady,
     Path(NetworkSnapshot),
@@ -159,6 +163,17 @@ impl RelayClient {
     /// Sends a picture from the phone's camera, laid out as the host reads it. Dropped until the session is ready.
     pub fn send_video(&self, payload: Vec<u8>) {
         self.tell(Command::Video(payload));
+    }
+
+    /// Sends a packet of the device's microphone, which the host asks for only once the session is ready. Dropped until it is.
+    pub fn send_audio(&self, payload: Vec<u8>) {
+        self.tell(Command::Audio(payload));
+    }
+
+    /// Sends a step of a file this device sends the host. Only once the session is ready: an offer made before is answered
+    /// with a cancel, as the host would never take it.
+    pub fn send_file(&self, message: FileMessage) {
+        self.tell(Command::File(message));
     }
 
     /// Sends a frame of the device bridge's tunnel, which the app sends only once the host has been asked for it.
@@ -333,6 +348,12 @@ impl Actor {
                     self.transmit(outgoing(Channel::Video, payload));
                 }
             }
+            Command::Audio(payload) => {
+                if self.session_ready {
+                    self.transmit(outgoing(Channel::Audio, payload));
+                }
+            }
+            Command::File(message) => self.send_file(message),
             Command::Tunnel(message) => self.transmit(outgoing(Channel::Tunnel, message.encode())),
             Command::SessionReady => self.mark_session_ready(),
             Command::Path(path) => self.path_changed(path),
@@ -350,6 +371,15 @@ impl Actor {
             return;
         }
         self.transmit(frame);
+    }
+
+    fn send_file(&mut self, message: FileMessage) {
+        if self.session_ready {
+            return self.transmit(outgoing(Channel::File, message.encode()));
+        }
+        if let FileMessage::Offer { transfer, .. } = message {
+            self.listener.file(FileMessage::Cancel { transfer });
+        }
     }
 
     fn mark_session_ready(&mut self) {
@@ -455,14 +485,8 @@ impl Actor {
             Channel::Audio => self.listener.audio(frame.payload, frame.lost),
             Channel::Blob => self.blob(frame.payload),
             Channel::Tunnel => self.tunnel(frame.payload),
-            // This client sends no files, so a host's took and kept are for no transfer of its.
-            Channel::Ping
-            | Channel::Pong
-            | Channel::Bottle
-            | Channel::Input
-            | Channel::Report
-            | Channel::VideoPart
-            | Channel::File => {}
+            Channel::File => self.file(frame.payload),
+            Channel::Ping | Channel::Pong | Channel::Bottle | Channel::Input | Channel::Report | Channel::VideoPart => {}
         }
     }
 
@@ -498,6 +522,16 @@ impl Actor {
             return self.fail(ClientError::ProtocolViolation { detail: "Unreadable tunnel frame".to_owned() });
         };
         self.listener.tunnel(message);
+    }
+
+    /// A host only receives files from this device, so it answers with took, kept and cancel alone.
+    fn file(&mut self, payload: Vec<u8>) {
+        match decode_file(payload) {
+            Some(message @ (FileMessage::Took { .. } | FileMessage::Kept { .. } | FileMessage::Cancel { .. })) => {
+                self.listener.file(message)
+            }
+            _ => self.fail(ClientError::ProtocolViolation { detail: "Unreadable file frame".to_owned() }),
+        }
     }
 
     fn report(&mut self) {

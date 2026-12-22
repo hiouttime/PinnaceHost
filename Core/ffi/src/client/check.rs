@@ -8,7 +8,9 @@ use std::time::Duration;
 use super::paths::{HostPaths, PathSources, TailscaleSource};
 use super::relay::{RelayClient, RelayListener};
 use super::{AfarStage, ClientError, NetworkLink, PathChoice, Route, StreamSample};
-use crate::codec::{Blob, ControlRequest, ControlResponse, DeviceKind, HostInfo, HostPlatform, MacUser, TunnelMessage};
+use crate::codec::{
+    Blob, ControlRequest, ControlResponse, DeviceKind, FileMessage, HostInfo, HostPlatform, MacUser, TunnelMessage,
+};
 use crate::{Identity, SavedAddress, Tailnet, TailnetPeer, on_runtime};
 
 /// What a host would do if this device connected now.
@@ -216,7 +218,7 @@ fn address_of(relay: &RelayClient) -> Option<SavedAddress> {
     }
 }
 
-/// Ignores what a check doesn't use: pictures, sound, samples, and the tunnel. The check reads only the control replies.
+/// Ignores what a check doesn't use: pictures, sound, samples, the tunnel and files. The check reads only the control replies.
 struct Silent;
 
 impl RelayListener for Silent {
@@ -227,5 +229,6 @@ impl RelayListener for Silent {
     fn link(&self, _link: NetworkLink) {}
     fn afar_stage(&self, _stage: AfarStage, _channels: Vec<String>) {}
     fn tunnel(&self, _message: TunnelMessage) {}
+    fn file(&self, _message: FileMessage) {}
     fn ended(&self, _error: ClientError) {}
 }
