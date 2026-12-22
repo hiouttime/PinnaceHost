@@ -131,8 +131,10 @@ struct SetupView: View {
       Text(.Setup.permissionsManualHint)
         .font(.callout)
         .foregroundStyle(.secondary)
-      SetupSection(title: .Setup.optional, footer: .Setup.cameraFooter) {
+      SetupSection(title: .Setup.optional, footer: .Setup.optionalFooter) {
         CameraExtensionRow(camera: model.camera)
+        Divider().padding(.leading, 64)
+        MicrophoneDriverRow(microphone: model.microphone)
       }
     }
   }

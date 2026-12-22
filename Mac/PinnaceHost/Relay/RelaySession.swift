@@ -99,6 +99,13 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private var bridgeAdvert: PairingAdvert?
   /// Set once `captureWanted` asked for the phone's camera: its video before then is a protocol error.
   private var cameraAsked = false
+  /// Set once the phone was asked for its microphone: its sound before that is a protocol error.
+  private var microphoneAsked = false
+  /// What the phone is asked for now; each `captureWanted` says both.
+  private var wantedCamera: CameraWant?
+  private var wantedMicrophone = false
+  /// Keeps the files the phone sends, made at its first.
+  private var files: FileInbox?
 
   /// Outbound frames waiting for the connection, each with what to do once it went. One is handed over at a time, the
   /// most urgent first.
@@ -276,14 +283,30 @@ nonisolated final class RelaySession: @unchecked Sendable {
       // The phone's camera, which the core has put back together from its parts.
       guard cameraAsked, let packet = VideoPacket(frame.payload) else { return unreadable(frame) }
       CameraFeed.shared.decode(packet, from: id)
+    case .audio:
+      // The phone's microphone, never empty (`Host/Protocol/v1.md`, section 7).
+      guard microphoneAsked, !frame.payload.isEmpty else { return unreadable(frame) }
+      MicrophoneFeed.shared.play(frame.payload, from: id)
     case .tunnel:
       // Only the Mac opens streams; data and closes for none open are dropped (`Host/Protocol/v1.md`, section 8).
       guard bridgeAdvert != nil, let message = decodeTunnel(payload: frame.payload) else { return unreadable(frame) }
       if case .open = message { return unreadable(frame) }
       bridge?.receive(message)
+    case .file:
+      // Only a phone sends files, so it never says how far it took one (`Host/Protocol/v1.md`, section 8).
+      guard sessionReady, let message = decodeFile(payload: frame.payload) else { return unreadable(frame) }
+      switch message {
+      case .took, .kept: return unreadable(frame)
+      case .offer, .data, .end, .cancel: break
+      }
+      let inbox = files ?? FileInbox { [weak self] reply in
+        self?.queue.async { [weak self] in self?.enqueue(Frame(channel: .file, payload: reply.encode()), kind: .control) }
+      }
+      files = inbox
+      inbox.receive(message)
     case .pong, .bottle:
       return
-    case .ping, .videoPart, .audio, .blob:
+    case .ping, .videoPart, .blob:
       // The core answers pings and refuses these from a phone.
       return unreadable(frame)
     }
@@ -389,8 +412,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
       streamer?.setStream(options)
     case .text(let text):
       input.yield(.text(text))
-    case .captureFailed(let reason):
-      log.notice("Client \(self.id.uuidString, privacy: .public) can't send its camera: \(String(describing: reason), privacy: .public)")
+    case .captureFailed(let source, let reason):
+      log.notice("Client \(self.id.uuidString, privacy: .public) can't send its \(String(describing: source), privacy: .public): \(String(describing: reason), privacy: .public)")
     case .leave:
       leftDeliberately = true
       stop()
@@ -652,6 +675,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     )
     self.streamer = streamer
     askForCamera()
+    MicrophoneFeed.shared.claim(id) { [weak self] wanted in self?.want(microphone: wanted) }
     Task { [weak self] in
       do {
         try await streamer.start()
@@ -668,14 +692,24 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private func askForCamera() {
     CameraFeed.shared.claim(
       id, requestKeyframe: { [weak self] in self?.send(.requestCameraKeyframe) },
-      want: { [weak self] want in self?.want(want) })
+      want: { [weak self] want in self?.want(camera: want) })
   }
 
-  private func want(_ camera: CameraWant?) {
+  private func want(camera: CameraWant?) {
     queue.async { [self] in
       guard sessionReady else { return }
       if camera != nil { cameraAsked = true }
-      sendControl(.captureWanted(camera: camera))
+      wantedCamera = camera
+      sendControl(.captureWanted(camera: camera, microphone: wantedMicrophone))
+    }
+  }
+
+  private func want(microphone: Bool) {
+    queue.async { [self] in
+      guard sessionReady else { return }
+      if microphone { microphoneAsked = true }
+      wantedMicrophone = microphone
+      sendControl(.captureWanted(camera: wantedCamera, microphone: microphone))
     }
   }
 
@@ -740,7 +774,10 @@ nonisolated final class RelaySession: @unchecked Sendable {
     streamer = nil
     bridge?.stop()
     bridge = nil
+    files?.stop()
+    files = nil
     CameraFeed.shared.leave(id)
+    MicrophoneFeed.shared.leave(id)
     connection.close()
     let wasAdmitted = if case .admitted = admission { true } else { false }
     onFinished(sessionStarted || wasAdmitted, leftDeliberately)

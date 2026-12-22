@@ -41,6 +41,47 @@
           }
         }
       }
+    },
+    "NSDownloadsFolderUsageDescription" : {
+      "comment" : "Why the app asks to use the Downloads folder, shown by macOS when asking for the permission.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace keeps the files you send from your phone in Downloads."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace 会把你从手机发来的文件存到“下载”文件夹。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace 會把你從手機傳來的檔案存到「下載項目」檔案夾。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace は、スマートフォンから送ったファイルを「ダウンロード」フォルダに保存します。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace сохраняет файлы, отправленные с телефона, в папку «Загрузки»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace, telefonunuzdan gönderdiğiniz dosyaları İndirilenler klasörüne kaydeder."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

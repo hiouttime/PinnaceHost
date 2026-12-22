@@ -326,9 +326,9 @@ async fn a_client_is_held_to_short_control_messages_until_it_is_let_in() {
 #[tokio::test]
 async fn a_frame_on_a_channel_its_sender_never_uses_ends_the_connection() {
     let (mut accepted, connected) = stream_pair(64 * 1024).await;
-    connected.send(Frame::new(Channel::Audio, vec![7u8; 32]).unwrap()).await.unwrap();
+    connected.send(Frame::new(Channel::Blob, vec![7u8; 32]).unwrap()).await.unwrap();
     let refused = accepted.recv().await.unwrap_err();
-    assert!(matches!(refused, Error::Wire(wire::Error::UnexpectedChannel(Channel::Audio))), "{refused}");
+    assert!(matches!(refused, Error::Wire(wire::Error::UnexpectedChannel(Channel::Blob))), "{refused}");
 
     let (accepted, mut connected) = stream_pair(64 * 1024).await;
     let key = key(0xFF0D, true);
@@ -428,13 +428,22 @@ async fn quic_carrier_hands_video_on_in_sequence_order() {
 }
 
 #[tokio::test]
-async fn quic_carrier_takes_each_end_s_datagrams_only() {
-    // Audio is the host's to send: from a client it ends the connection.
-    let (_listener, mut accepted, connected) = quic_pair().await;
-    connected.send(Frame::new(Channel::Audio, vec![7u8; 32]).unwrap()).await.unwrap();
-    let refused = accepted.recv().await.unwrap_err();
+async fn quic_carrier_takes_audio_from_either_end_and_input_from_the_client_only() {
+    // A client's audio is its microphone's.
+    let (_listener, mut accepted, mut connected) = quic_pair().await;
+    let audio = Frame::new(Channel::Audio, vec![7u8; 32]).unwrap();
+    connected.send(audio.clone()).await.unwrap();
+    assert_eq!(accepted.recv().await.unwrap(), audio);
+
+    accepted.send(Frame::new(Channel::Input, pointer(0.5, 0.25, 0)).unwrap()).await.unwrap();
+    let refused = loop {
+        match connected.recv().await {
+            Ok(_) => continue,
+            Err(error) => break error,
+        }
+    };
     assert!(refused.is_protocol_error(), "{refused}");
-    assert!(matches!(refused, Error::Wire(wire::Error::UnexpectedChannel(Channel::Audio))), "{refused}");
+    assert!(matches!(refused, Error::Wire(wire::Error::UnexpectedChannel(Channel::Input))), "{refused}");
 }
 
 #[tokio::test]

@@ -92,6 +92,8 @@ final class HostModel {
   @ObservationIgnored private(set) var remote: RemoteAccess?
   /// Optional; installed from the setup window.
   @ObservationIgnored let camera = CameraExtension()
+  /// Optional; installed from the setup window.
+  @ObservationIgnored let microphone = MicrophoneDriver()
   @ObservationIgnored private let updater: HostUpdater
 
   /// Whether restarting now would cut someone off: a phone other than the one with `key` (any phone, for nil) has a
@@ -723,7 +725,8 @@ final class HostModel {
         return HostInfo(
           computerName: LocalMac.name, platform: .macos,
           version: HostUpdater.currentVersion,
-          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera],
+          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera, .files]
+            + (MicrophoneFeed.isInstalled ? [.microphone] : []),
           agentProviders: installed,
           controller: operating?.key == key ? nil : operating?.name,
           locked: ScreenLock.isLocked ? await LocalMac.user() : nil,

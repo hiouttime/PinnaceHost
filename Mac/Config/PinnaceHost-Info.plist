@@ -7,5 +7,7 @@
 	<string>$(PINNACE_CLOUDFLARE_CLIENT_ID)</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Pinnace records the Mac’s sound to play it on your phone.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Pinnace keeps the files you send from your phone in Downloads.</string>
 </dict>
 </plist>

@@ -52,6 +52,7 @@ fn channel(name: &str) -> Channel {
         "pong" => Channel::Pong,
         "report" => Channel::Report,
         "videoPart" => Channel::VideoPart,
+        "file" => Channel::File,
         "bottle" => Channel::Bottle,
         other => panic!("vectors: unknown channel `{other}`"),
     }

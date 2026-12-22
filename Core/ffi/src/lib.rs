@@ -124,6 +124,7 @@ pub enum Channel {
     Report,
     VideoPart,
     Tunnel,
+    File,
     Bottle,
 }
 

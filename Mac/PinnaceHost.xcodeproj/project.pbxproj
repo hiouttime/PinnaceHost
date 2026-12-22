@@ -13,6 +13,9 @@
 		0C0000000000000000000011 /* PinnaceCloudflare in Frameworks */ = {isa = PBXBuildFile; productRef = 0C0000000000000000000010 /* PinnaceCloudflare */; };
 		0C0000000000000000000012 /* PinnaceCore in Frameworks */ = {isa = PBXBuildFile; productRef = 0C0000000000000000000013 /* PinnaceCore */; };
 		0E0000000000000000000001 /* PinnaceCamera.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = 0E0000000000000000000002 /* PinnaceCamera.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		0F0000000000000000000001 /* PinnaceMic.driver in Embed Audio Driver */ = {isa = PBXBuildFile; fileRef = 0F0000000000000000000002 /* PinnaceMic.driver */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		0F000000000000000000000B /* CoreAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0F000000000000000000000A /* CoreAudio.framework */; };
+		0F000000000000000000000D /* CoreFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0F000000000000000000000C /* CoreFoundation.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -22,6 +25,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 0E0000000000000000000003;
 			remoteInfo = PinnaceCamera;
+		};
+		0F0000000000000000000010 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0A0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 0F0000000000000000000003;
+			remoteInfo = PinnaceMic;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -37,6 +47,17 @@
 			name = "Embed System Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		0F0000000000000000000011 /* Embed Audio Driver */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Library/Audio";
+			dstSubfolderSpec = 16;
+			files = (
+				0F0000000000000000000001 /* PinnaceMic.driver in Embed Audio Driver */,
+			);
+			name = "Embed Audio Driver";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -45,11 +66,26 @@
 		0E0000000000000000000002 /* PinnaceCamera.systemextension */ = {isa = PBXFileReference; explicitFileType = "wrapper.system-extension"; includeInIndex = 0; path = PinnaceCamera.systemextension; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A0000000000000000000013 /* PinnaceCamera-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "PinnaceCamera-Info.plist"; sourceTree = "<group>"; };
 		0A0000000000000000000014 /* PinnaceCamera.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PinnaceCamera.entitlements; sourceTree = "<group>"; };
+		0F0000000000000000000002 /* PinnaceMic.driver */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PinnaceMic.driver; sourceTree = BUILT_PRODUCTS_DIR; };
+		0F000000000000000000000A /* CoreAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreAudio.framework; path = System/Library/Frameworks/CoreAudio.framework; sourceTree = SDKROOT; };
+		0F000000000000000000000C /* CoreFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreFoundation.framework; path = System/Library/Frameworks/CoreFoundation.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		0F000000000000000000000F /* Exceptions for "PinnaceMic" folder in "PinnaceMic" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Harness/harness.c,
+				Info.plist,
+			);
+			target = 0F0000000000000000000003 /* PinnaceMic */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		0C0000000000000000000003 /* PinnaceHost */ = {isa = PBXFileSystemSynchronizedRootGroup; path = PinnaceHost; sourceTree = "<group>"; };
 		0E0000000000000000000004 /* PinnaceCamera */ = {isa = PBXFileSystemSynchronizedRootGroup; path = PinnaceCamera; sourceTree = "<group>"; };
+		0F0000000000000000000004 /* PinnaceMic */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (0F000000000000000000000F /* Exceptions for "PinnaceMic" folder in "PinnaceMic" target */, ); path = PinnaceMic; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -72,6 +108,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		0F0000000000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0F000000000000000000000B /* CoreAudio.framework in Frameworks */,
+				0F000000000000000000000D /* CoreFoundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -80,7 +125,9 @@
 			children = (
 				0C0000000000000000000003 /* PinnaceHost */,
 				0E0000000000000000000004 /* PinnaceCamera */,
+				0F0000000000000000000004 /* PinnaceMic */,
 				0A0000000000000000000011 /* Config */,
+				0F000000000000000000000E /* Frameworks */,
 				0A0000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -90,8 +137,18 @@
 			children = (
 				0C0000000000000000000002 /* PinnaceHost.app */,
 				0E0000000000000000000002 /* PinnaceCamera.systemextension */,
+				0F0000000000000000000002 /* PinnaceMic.driver */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		0F000000000000000000000E /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				0F000000000000000000000A /* CoreAudio.framework */,
+				0F000000000000000000000C /* CoreFoundation.framework */,
+			);
+			name = Frameworks;
 			sourceTree = "<group>";
 		};
 		0A0000000000000000000011 /* Config */ = {
@@ -115,11 +172,13 @@
 				0C0000000000000000000005 /* Frameworks */,
 				0C0000000000000000000006 /* Resources */,
 				0E0000000000000000000011 /* Embed System Extensions */,
+				0F0000000000000000000011 /* Embed Audio Driver */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				0E0000000000000000000012 /* PBXTargetDependency */,
+				0F0000000000000000000012 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				0C0000000000000000000003 /* PinnaceHost */,
@@ -156,6 +215,26 @@
 			productReference = 0E0000000000000000000002 /* PinnaceCamera.systemextension */;
 			productType = "com.apple.product-type.system-extension";
 		};
+		0F0000000000000000000003 /* PinnaceMic */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0F0000000000000000000007 /* Build configuration list for PBXNativeTarget "PinnaceMic" */;
+			buildPhases = (
+				0F0000000000000000000006 /* Sources */,
+				0F0000000000000000000005 /* Frameworks */,
+				0F0000000000000000000013 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				0F0000000000000000000004 /* PinnaceMic */,
+			);
+			name = PinnaceMic;
+			productName = PinnaceMic;
+			productReference = 0F0000000000000000000002 /* PinnaceMic.driver */;
+			productType = "com.apple.product-type.bundle";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -170,6 +249,9 @@
 						CreatedOnToolsVersion = 27.2;
 					};
 					0E0000000000000000000003 = {
+						CreatedOnToolsVersion = 27.2;
+					};
+					0F0000000000000000000003 = {
 						CreatedOnToolsVersion = 27.2;
 					};
 				};
@@ -201,6 +283,7 @@
 			targets = (
 				0C0000000000000000000001 /* PinnaceHost */,
 				0E0000000000000000000003 /* PinnaceCamera */,
+				0F0000000000000000000003 /* PinnaceMic */,
 			);
 		};
 /* End PBXProject section */
@@ -214,6 +297,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		0E0000000000000000000013 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0F0000000000000000000013 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -237,6 +327,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		0F0000000000000000000006 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -244,6 +341,11 @@
 			isa = PBXTargetDependency;
 			target = 0E0000000000000000000003 /* PinnaceCamera */;
 			targetProxy = 0E0000000000000000000010 /* PBXContainerItemProxy */;
+		};
+		0F0000000000000000000012 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 0F0000000000000000000003 /* PinnaceMic */;
+			targetProxy = 0F0000000000000000000010 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -401,6 +503,36 @@
 			};
 			name = Release;
 		};
+		0F0000000000000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PinnaceMic/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINNACE_BUNDLE_ID_PREFIX).pinnace.host.mic";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				WRAPPER_EXTENSION = driver;
+			};
+			name = Debug;
+		};
+		0F0000000000000000000009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PinnaceMic/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINNACE_BUNDLE_ID_PREFIX).pinnace.host.mic";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				WRAPPER_EXTENSION = driver;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -427,6 +559,15 @@
 			buildConfigurations = (
 				0E0000000000000000000008 /* Debug */,
 				0E0000000000000000000009 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		0F0000000000000000000007 /* Build configuration list for PBXNativeTarget "PinnaceMic" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0F0000000000000000000008 /* Debug */,
+				0F0000000000000000000009 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

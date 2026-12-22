@@ -22,6 +22,7 @@ use crate::audio::Audio;
 use crate::capture::Stage;
 use crate::desk::{self, Desk};
 use crate::input::Injector;
+use crate::microphone::Microphone;
 use crate::server::Host;
 use crate::stream::{self, Streamer};
 use crate::trust::Standing;
@@ -74,6 +75,8 @@ enum Event {
     /// What the desktop or the launcher tells the phone.
     Tell(ControlResponse),
     Blob(Blob),
+    /// An app started or stopped recording from the microphone, or a newer session took the microphone over.
+    MicrophoneWanted(bool),
     StreamFailed(String),
     SendFailed,
 }
@@ -109,6 +112,11 @@ struct Session {
     streamer: Option<Streamer>,
     injector: Option<Injector>,
     audio: Option<Audio>,
+    microphone: Option<Microphone>,
+    /// `hello` offered the microphone, as a loopback pair was there.
+    offers_microphone: bool,
+    /// `captureWanted` has asked for the microphone: before that the phone's sound is a protocol error.
+    microphone_asked: bool,
     desk: Option<Desk>,
     /// The buttons the phone's pointer last held, to tell a press.
     buttons: u8,
@@ -181,6 +189,9 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
         streamer: None,
         injector: None,
         audio: None,
+        microphone: None,
+        offers_microphone: false,
+        microphone_asked: false,
         desk: None,
         buttons: 0,
         video_codec: None,
@@ -302,6 +313,15 @@ impl Session {
             }
             // This host never asks for the camera, so the phone's video is a protocol error.
             Channel::Video => self.unreadable("camera video that wasn't asked for"),
+            Channel::Audio => {
+                if !self.microphone_asked {
+                    return self.unreadable("microphone sound that wasn't asked for");
+                }
+                // Sound still on its way after a newer session took the microphone over is dropped.
+                if let Some(microphone) = &self.microphone {
+                    microphone.play(frame.payload, frame.lost);
+                }
+            }
             Channel::Pong | Channel::Bottle => {}
             other => self.unreadable(&format!("a {other:?} frame, which a phone never sends")),
         }
@@ -458,7 +478,7 @@ impl Session {
                 };
                 self.send_control(reply, false);
             }
-            ControlRequest::CaptureFailed { reason } => log::info!("Client {} can't send its camera: {reason:?}", self.id),
+            ControlRequest::CaptureFailed { source, reason } => log::info!("Client {} can't send its {source:?}: {reason:?}", self.id),
             // A host with no relay for a phone's developer tools ignores it (section 8).
             ControlRequest::BridgeDevice(_) => {}
             other => self.unsupported(other),
@@ -519,11 +539,12 @@ impl Session {
         self.admission = Admission::Admitted;
         self.connection.admit();
         self.host.admitted(self.id, &self.peer_key);
+        self.offers_microphone = crate::microphone::available();
         let info = HostInfo {
             computer_name: self.host.computer_name.clone(),
             platform: HostPlatform::Windows,
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            features: features(),
+            features: features(self.offers_microphone),
             agent_providers: vec![],
             controller: self.host.hub.operating_name(&self.peer_key),
             locked: crate::system::screen_locked().then(|| self.user()),
@@ -836,6 +857,12 @@ impl Session {
         if audio_codec == AudioCodec::Opus {
             self.audio = Some(Audio::start(options.stream.audio, self.control.clone()));
         }
+        if self.offers_microphone {
+            let events = self.events.clone();
+            self.microphone = Some(Microphone::claim(move |wanted| {
+                let _ = events.send(Event::MicrophoneWanted(wanted));
+            }));
+        }
         let events = self.events.clone();
         self.desk = Some(Desk::start(
             stage,
@@ -907,6 +934,11 @@ impl Session {
                 if self.phase() == Phase::Session {
                     let _ = self.control.send(Frame { channel: Channel::Blob, payload: blob.encode(), took_us: 0, lost: 0 });
                 }
+            }
+            Event::MicrophoneWanted(wanted) => {
+                log::info!("Client {}'s microphone wanted: {wanted}", self.id);
+                self.microphone_asked |= wanted;
+                self.send_control(ControlResponse::CaptureWanted { camera: None, microphone: wanted }, false);
             }
             Event::StreamFailed(error) => {
                 log::error!("Streaming to client {} failed: {error}", self.id);
@@ -1094,6 +1126,7 @@ impl Session {
             injector.stop();
         }
         self.audio = None;
+        self.microphone = None;
         // The desktop puts the windows it moved back as its thread ends; the stage stays a while as the spare, unless the
         // phone left on purpose.
         self.desk = None;
@@ -1110,11 +1143,14 @@ fn control_frame(response: ControlResponse) -> Frame {
 }
 
 /// What this host offers in `hello`: unlocking the screen only from the system service's process, which alone reaches
-/// the lock screen.
-fn features() -> Vec<HostFeature> {
+/// the lock screen, and the microphone only while a loopback pair is there to play it into.
+fn features(microphone: bool) -> Vec<HostFeature> {
     let mut features = vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TextInput, HostFeature::Audio];
     if crate::system::is_agent() {
         features.push(HostFeature::Unlock);
+    }
+    if microphone {
+        features.push(HostFeature::Microphone);
     }
     features
 }

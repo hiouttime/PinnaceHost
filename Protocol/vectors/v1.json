@@ -63,6 +63,10 @@
       "frame" : "09000000065a5a5a5a5a5a"
     },
     {
+      "channel" : "file",
+      "frame" : "0b0000001200000001010000000000000400612e747874"
+    },
+    {
       "channel" : "bottle",
       "frame" : "420000001b424e20c2b720666169722077696e647320e28094204269746e696c"
     }
@@ -160,11 +164,11 @@
       "direction" : "request"
     },
     {
-      "cbor" : "a117a10001",
+      "cbor" : "a117a200010101",
       "direction" : "request"
     },
     {
-      "cbor" : "a117a10004",
+      "cbor" : "a117a200000104",
       "direction" : "request"
     },
     {
@@ -328,11 +332,11 @@
       "direction" : "response"
     },
     {
-      "cbor" : "a1181ea100a300a200190500011902d001181e02820001",
+      "cbor" : "a1181ea200a300a200190500011902d001181e0282000101f4",
       "direction" : "response"
     },
     {
-      "cbor" : "a1181ea0",
+      "cbor" : "a1181ea101f5",
       "direction" : "response"
     },
     {

@@ -109,6 +109,7 @@ private struct Vectors: Codable, Equatable {
         bytes: 120_000, milliseconds: 250, queueDelay: 4, capacity: 180_000_000
       ).encode()),
       (.videoPart, Data(repeating: 0x5A, count: 6)),
+      (.file, FileMessage.offer(transfer: 1, size: 1024, name: "a.txt").encode()),
       (.bottle, Data("BN · fair winds — Bitnil".utf8)),
     ]
 
@@ -134,8 +135,8 @@ private struct Vectors: Codable, Equatable {
       .passkeyCommit(round: 0, commitment: Data(repeating: 0xAB, count: 32)),
       .unlock(password: "pw", target: .screen),
       .unlock(password: "hunter2", target: .prompt),
-      .captureFailed(reason: .background),
-      .captureFailed(reason: .off),
+      .captureFailed(source: .microphone, reason: .background),
+      .captureFailed(source: .camera, reason: .off),
       .showWindow(id: 4242),
       .closeWindow(id: 4242),
       .closeWindow(),
@@ -187,8 +188,10 @@ private struct Vectors: Codable, Equatable {
       .authPrompt(text: "“Safari”正在尝试自动填充密码。"),
       .authPrompt(text: nil),
       .pasteboard(text: "Copied on the Mac"),
-      .captureWanted(camera: CameraWant(size: DisplaySize(width: 1280, height: 720), fps: 30, codecs: [.hevc, .h264])),
-      .captureWanted(camera: nil),
+      .captureWanted(
+        camera: CameraWant(size: DisplaySize(width: 1280, height: 720), fps: 30, codecs: [.hevc, .h264]), microphone: false
+      ),
+      .captureWanted(camera: nil, microphone: true),
       .requestCameraKeyframe,
       .menu(source: .bar(pid: 501, index: 2), items: [MenuItem(title: "New Tab")]),
       .menu(source: .dock(path: "/Applications/Safari.app"), items: [
@@ -343,6 +346,7 @@ private func framed(_ channel: Channel, _ payload: Data) -> Data {
   case .report: 0x08
   case .videoPart: 0x09
   case .tunnel: 0x0A
+  case .file: 0x0B
   case .bottle: 0x42
   }
   return frame(number, payload)
