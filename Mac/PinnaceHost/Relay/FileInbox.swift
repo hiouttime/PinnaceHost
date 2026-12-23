@@ -39,6 +39,9 @@ nonisolated final class FileInbox: @unchecked Sendable {
       switch message {
       case .offer(let transfer, let size, let name):
         guard transfers[transfer] == nil else { return }
+        // Looks into Downloads now, not once the file is whole: a Mac that won't let the app in refuses the file up front.
+        guard (try? FileManager.default.contentsOfDirectory(atPath: URL.downloadsDirectory.path)) != nil
+        else { return send(.cancel(transfer: transfer)) }
         let partial = FileManager.default.temporaryDirectory.appending(path: "Pinnace-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: partial.path, contents: nil),
               let handle = try? FileHandle(forWritingTo: partial)

@@ -69,6 +69,8 @@ final class HostModel {
   private var hasSessions: Bool { !viewers.isEmpty || held != nil }
   /// Putting the stage away, which the next session waits for: it locks the Mac before the next one reads `relocks`.
   private var teardown: Task<Void, Never>?
+  /// The stage being put away, under the privacy cover until its windows are back, which `teardown` ends.
+  private var leavingStage: VirtualDisplay?
   /// Reports the frontmost app's changes while a display session runs. Made once, so its Accessibility tree writes stay in
   /// order from one session to the next.
   @ObservationIgnored private var focusWatcher: FocusWatcher!
@@ -336,6 +338,7 @@ final class HostModel {
   private func putStageAway(because reason: String) {
     guard let stage else { return }
     let start = ContinuousClock.now
+    leavingStage = stage
     self.stage = nil
     // Left on the stage, kept as the spare, the pointer would keep the Mac's attention on a display nobody sees: the
     // menu bar, the Dock and the windows of apps brought up next would go there. A posted move, unlike a warp, also
@@ -358,6 +361,7 @@ final class HostModel {
       }
       // Kept as the spare only once the windows are back: its five seconds would otherwise run out during a slow restore.
       keepSpare(stage)
+      leavingStage = nil
       applyPrivacyScreen()
       sessionLog.notice("Stage put away (\(reason, privacy: .public)): \(restored) windows restored; Mac uncovered in \(ContinuousClock.now - start, privacy: .public)")
       await releasing.value
@@ -481,8 +485,8 @@ final class HostModel {
   /// Covers the Mac's own displays, holds its Dock and a plain keyboard layout, while any session or hold runs.
   private func applyPrivacyScreen() {
     desk.apply(
-      inUse: hasSessions, stage: stage, keeping: Set([stage?.id, spareDisplay?.id].compactMap { $0 }),
-      waiting: viewers.isEmpty
+      inUse: hasSessions || leavingStage != nil, stage: stage ?? leavingStage,
+      keeping: Set([stage?.id, leavingStage?.id, spareDisplay?.id].compactMap { $0 }), waiting: held != nil
     )
   }
 

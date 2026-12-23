@@ -54,6 +54,8 @@ final class MicrophoneDriver {
         // Core Audio is back with the driver's devices within a moment, which the device listener sees; one that
         // isn't by then didn't load it.
         try? await Task.sleep(for: .seconds(5))
+        // The listener may not have heard the devices come, so the driver is looked for once more before this fails.
+        self.refresh()
         guard self.status == .installing else { return }
         log.error("Core Audio didn't load the microphone driver")
         self.status = .failed
