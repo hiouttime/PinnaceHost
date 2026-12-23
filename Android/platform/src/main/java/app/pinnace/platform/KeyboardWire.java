@@ -1,4 +1,4 @@
-package com.pinnace.platform;
+package app.pinnace.platform;
 
 import android.os.IBinder;
 
@@ -8,7 +8,7 @@ import android.os.IBinder;
  * The platform child and the input method run from the same APK in different processes, so the app uses this class too.
  */
 public final class KeyboardWire {
-    public static final String PACKAGE = "com.pinnace.host";
+    public static final String PACKAGE = "app.pinnace.host";
     public static final String INPUT_METHOD = PACKAGE + "/.RemoteKeyboard";
     public static final String RECEIVER = PACKAGE + ".HostLink";
     public static final String EXTRA_HOST = "host";

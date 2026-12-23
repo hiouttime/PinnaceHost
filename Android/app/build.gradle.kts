@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "com.pinnace.host"
+    namespace = "app.pinnace.host"
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
@@ -17,7 +17,7 @@ android {
     ndkVersion = "30.0.16248370"
 
     defaultConfig {
-        applicationId = "com.pinnace.host"
+        applicationId = "app.pinnace.host"
         // The screen capture mirrors the display with a hidden API from Android 14.
         minSdk = 34
         targetSdk = 37

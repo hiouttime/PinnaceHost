@@ -1,4 +1,4 @@
-package com.pinnace.host
+package app.pinnace.host
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement

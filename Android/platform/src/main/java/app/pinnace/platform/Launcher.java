@@ -1,4 +1,4 @@
-package com.pinnace.platform;
+package app.pinnace.platform;
 
 import android.app.ActivityManager;
 import android.content.ComponentName;

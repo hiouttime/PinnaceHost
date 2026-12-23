@@ -48,7 +48,7 @@
         <!-- Only Shizuku's server, which holds INTERACT_ACROSS_USERS_FULL, may hand over a binder. -->
         <provider
             android:name=".ShizukuProvider"
-            android:authorities="com.pinnace.host.shizuku"
+            android:authorities="app.pinnace.host.shizuku"
             android:exported="true"
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />

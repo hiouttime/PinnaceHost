@@ -1,4 +1,4 @@
-package com.pinnace.host
+package app.pinnace.host
 
 import android.content.Context
 import android.os.Build

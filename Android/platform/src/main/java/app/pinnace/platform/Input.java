@@ -1,4 +1,4 @@
-package com.pinnace.platform;
+package app.pinnace.platform;
 
 import android.content.res.Resources;
 import android.os.SystemClock;

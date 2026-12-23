@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.pinnace.platform"
+    namespace = "app.pinnace.platform"
     compileSdk {
         version = release(37) {
             minorApiLevel = 2

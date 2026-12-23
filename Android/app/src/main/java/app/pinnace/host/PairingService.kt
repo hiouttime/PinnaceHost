@@ -1,4 +1,4 @@
-package com.pinnace.host
+package app.pinnace.host
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -139,7 +139,7 @@ class PairingService : Service() {
     }
 
     private companion object {
-        const val ACTION_CANCEL = "com.pinnace.host.CANCEL_PAIRING"
+        const val ACTION_CANCEL = "app.pinnace.host.CANCEL_PAIRING"
         const val CHANNEL = "adding-devices"
         const val NOTIFICATION = 2
         const val SERVICE_TYPE = "_pinnace._tcp"

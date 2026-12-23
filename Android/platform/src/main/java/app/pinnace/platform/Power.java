@@ -1,4 +1,4 @@
-package com.pinnace.platform;
+package app.pinnace.platform;
 
 import android.os.IBinder;
 import android.os.SystemClock;

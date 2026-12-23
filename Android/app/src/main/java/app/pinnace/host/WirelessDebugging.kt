@@ -1,4 +1,4 @@
-package com.pinnace.host
+package app.pinnace.host
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -259,10 +259,10 @@ class WirelessDebugging : Service() {
     private class Result(val status: Int, val output: String)
 
     companion object {
-        private const val ACTION_PAIR = "com.pinnace.host.PAIR"
-        private const val ACTION_START = "com.pinnace.host.START"
-        private const val ACTION_CODE = "com.pinnace.host.CODE"
-        private const val ACTION_STOP = "com.pinnace.host.STOP"
+        private const val ACTION_PAIR = "app.pinnace.host.PAIR"
+        private const val ACTION_START = "app.pinnace.host.START"
+        private const val ACTION_CODE = "app.pinnace.host.CODE"
+        private const val ACTION_STOP = "app.pinnace.host.STOP"
         private const val EXTRA_PORT = "port"
         private const val CODE = "code"
         private const val PAIRED = "paired"

@@ -109,7 +109,7 @@ impl Platform {
             .ok_or_else(|| anyhow::anyhow!("the host is not in an app's library folder"))?
             .join("base.apk");
         let mut child = Command::new("/system/bin/app_process")
-            .args(["/system/bin", "com.pinnace.platform.Platform"])
+            .args(["/system/bin", "app.pinnace.platform.Platform"])
             .env("CLASSPATH", apk)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

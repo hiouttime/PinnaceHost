@@ -1,4 +1,4 @@
-package com.pinnace.host
+package app.pinnace.host
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -23,7 +23,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.Space
-import com.pinnace.platform.KeyboardWire
+import app.pinnace.platform.KeyboardWire
 
 /**
  * The input method the host switches the device to for a session. Its input view has no height, so nothing covers the
