@@ -4,6 +4,7 @@ import Foundation
 import os
 import PinnaceProtocol
 @preconcurrency import ScreenCaptureKit
+import SimulatorBridge
 import VideoToolbox
 
 private let log = Logger.host("ScreenStreamer")
@@ -137,6 +138,14 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var isTicking = false
   private var isReconfiguring = false
   private var needsReconfigure = false
+  /// The simulator screen shown in place of the display, with its surface's size and the way its picture is turned on
+  /// it. The display's capture is stopped while one is shown; see `show(_:)`.
+  private var device: (screen: DeviceScreen, size: DisplaySize, orientation: SimulatorOrientation)?
+  /// Whether the display shows HDR content, as the watcher last reported it, so the display's range returns with it.
+  private var displayHDR = false
+  private let frames = SimulatorFrames()
+  /// Draws the body around a device's screen, which would hold up `queue`.
+  private let drawing = DispatchQueue(label: "PinnaceHost.body", qos: .userInitiated)
 
   private var tickInterval: DispatchTimeInterval {
     quality.fps <= 5 ? .milliseconds(100) : .milliseconds(8)
@@ -220,7 +229,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // A switch restarts the capture in the other range; the frames each side of it are told apart in `encoder(for:)`.
     let watcher = try await hdrAllowed
       ? HDRContentWatcher(displayID: displayID, filter: filter, queue: queue) { [weak self] hdr in
-        guard let self, !isStopped, hdr != quality.hdr else { return }
+        guard let self, !isStopped else { return }
+        displayHDR = hdr
+        guard device == nil, hdr != quality.hdr else { return }
         log.notice("HDR content \(hdr ? "showed" : "went", privacy: .public)")
         quality.hdr = hdr
         rate.restarted()
@@ -236,6 +247,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
         return stream.stopCapture { _ in }
       }
       self.stream = stream
+      // A simulator screen shown before the capture started keeps the display's capture stopped.
+      if device != nil { stream.stopCapture { _ in } }
       self.watcher = watcher
       shown = (shared.display, wallpaper)
       if needsReconfigure { reconfigure() }
@@ -257,6 +270,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
   public func stop() {
     isStopped = true
+    device?.screen.picture.stop()
+    device = nil
     // A suspended source can't be let go of.
     wake()
     timer?.cancel()
@@ -280,6 +295,67 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     rate.restarted()
     reconfigure()
     if quality != previous { onQuality(quality) }
+  }
+
+  /// Shows `screen`'s picture in place of the display's, or the display's again when `screen` is nil. The simulator's
+  /// frames are copied out, stood upright and scaled in the format the display's would be, so the encoder and the phone
+  /// see only another size. The display's capture stops while a screen is shown and starts again after it.
+  public func show(_ screen: DeviceScreen?) {
+    guard screen !== device?.screen else { return }
+    device?.screen.picture.stop()
+    pending = nil
+    last = nil
+    needsKeyframe = true
+    device = screen.map {
+      let size = $0.picture.pixelSize
+      return ($0, DisplaySize(width: Int(size.width), height: Int(size.height)), $0.picture.orientation)
+    }
+    quality.hdr = screen == nil && displayHDR
+    sourceChanged()
+    if let screen {
+      stream?.stopCapture { _ in }
+      screen.picture.start(on: queue, frame: { [weak self, weak screen] surface in
+        guard let self, let screen, device?.screen === screen, let copy = frames.copy(surface) else { return }
+        deviceFrame(copy)
+      }, turned: { [weak self, weak screen] orientation in
+        guard let self, let screen, device?.screen === screen, device?.orientation != orientation else { return }
+        device?.orientation = orientation
+        sourceChanged()
+        sendBody()
+        // The simulator may have drawn its last picture before it said that it turned.
+        requestKeyframe()
+      })
+      sendBody()
+      return
+    }
+    guard let stream, let shown else { return }
+    needsReconfigure = false
+    let filter = displayFilter(shown)
+    let next = configuration()
+    Task { [weak self] in
+      try? await stream.updateContentFilter(filter)
+      try? await stream.updateConfiguration(next)
+      do {
+        try await stream.startCapture()
+      } catch {
+        log.error("Capture didn't start again: \(error.localizedDescription, privacy: .public)")
+        self?.queue.async { [weak self] in self?.onFailure(.other(detail: "The Mac couldn't show its display again")) }
+      }
+    }
+  }
+
+  /// Sends the client the body around the shown device's screen, turned the way its picture is.
+  private func sendBody() {
+    guard let device else { return }
+    drawing.async { [weak self] in
+      let body = DeviceBody.picture(of: device.screen.simulator, around: device.screen.picture, turned: device.orientation)
+      guard let body else { return }
+      self?.queue.async { [weak self] in
+        // Another screen is shown by now, or it turned once more.
+        guard let self, self.device?.screen === device.screen, self.device?.orientation == device.orientation else { return }
+        send(.blob, body.encode())
+      }
+    }
   }
 
   /// On a still screen, which captures nothing new, the last frame goes again as the keyframe.
@@ -316,12 +392,16 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   public func setDesktop(_ desktop: Bool) {
     guard desktop != self.desktop else { return }
     self.desktop = desktop
-    guard let stream, let shown else { return }
-    let filter = SCContentFilter(
-      display: shown.display, excludingApplications: desktop ? [] : shown.wallpaper, exceptingWindows: []
-    )
-    Task { try? await stream.updateContentFilter(filter) }
+    guard let shown else { return }
+    let filter = displayFilter(shown)
     watcher?.update(filter)
+    guard device == nil, let stream else { return }
+    Task { try? await stream.updateContentFilter(filter) }
+  }
+
+  /// The display's filter, with the wallpaper's apps left out off a desktop; see `start()`.
+  private func displayFilter(_ shown: (display: SCDisplay, wallpaper: [SCRunningApplication])) -> SCContentFilter {
+    SCContentFilter(display: shown.display, excludingApplications: desktop ? [] : shown.wallpaper, exceptingWindows: [])
   }
 
   /// Moves the bitrate with the phone's latest report, every quarter second; the rules are `RateControl`'s, in Host/Core.
@@ -334,8 +414,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   // MARK: SCStreamOutput
 
   public func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-    // Frames still queued when the stream stopped, after an encoder failure or `stop()`, go nowhere.
-    guard !isStopped else { return }
+    // Frames still queued when the stream stopped, after an encoder failure or `stop()`, go nowhere, and so do a simulator's
+    // while it is shown.
+    guard !isStopped, device == nil else { return }
     switch type {
     case .screen:
       let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
@@ -346,12 +427,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       // ScreenCaptureKit labels its 4:2:0 sRGB frames BT.709, and the encoder would convert them by that label to the
       // sRGB it declares; unlabelled, every frame is encoded as it is.
       CVBufferRemoveAttachment(frame, kCVImageBufferTransferFunctionKey)
-      if pending != nil {
-        second.skipped[held, default: 0] += 1
-      }
-      pending = frame
-      encodePending()
-      wake()
+      offer(frame)
     default:
       break
     }
@@ -362,6 +438,33 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   }
 
   // MARK: Encoding
+
+  /// Takes `frame` as the newest picture, encoded now unless the network or the encoder is behind.
+  private func offer(_ frame: CVPixelBuffer) {
+    if pending != nil { second.skipped[held, default: 0] += 1 }
+    pending = frame
+    encodePending()
+    wake()
+  }
+
+  /// A picture copied from a shown simulator screen. A change of its size is a new source size.
+  private func deviceFrame(_ copy: CVPixelBuffer) {
+    let size = DisplaySize(width: CVPixelBufferGetWidth(copy), height: CVPixelBufferGetHeight(copy))
+    if size != device?.size {
+      device?.size = size
+      sourceChanged()
+    }
+    offer(copy)
+  }
+
+  /// Follows the size of the source changing (the display's or a simulator screen's): tier and quality are worked out again.
+  private func sourceChanged() {
+    let updated = ladder(for: quality.bitrate)
+    ladderScale = updated.tierScale
+    quality = updated.quality
+    rate.restarted()
+    onQuality(quality)
+  }
 
   private func tick() {
     let now = ContinuousClock.now
@@ -429,13 +532,18 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     pending = nil
     lastEncode = now
     if last?.frame !== frame { last = (frame, .now, 0) }
-    guard let encoder = encoder(for: frame) else { return }
+    let picture = if let device { frames.upright(frame, from: device.orientation, size: quality.size) } else { frame }
+    guard let picture else {
+      second.skipped[.dropped, default: 0] += 1
+      return
+    }
+    guard let encoder = encoder(for: picture) else { return }
     let keyframe = needsKeyframe
     needsKeyframe = false
     encoding += 1
     let pts = CMClockGetTime(CMClockGetHostTimeClock())
     VTCompressionSessionEncodeFrame(
-      encoder, imageBuffer: frame, presentationTimeStamp: pts,
+      encoder, imageBuffer: picture, presentationTimeStamp: pts,
       duration: .invalid, frameProperties: keyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil,
       infoFlagsOut: nil
     ) { [weak self] status, _, sample in
@@ -614,8 +722,12 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   }
 
   /// Pixel size and capture rectangle of `area` on the virtual display, which may still be changing mode: its native
-  /// pixels, or as many as the phone shows where that is fewer.
+  /// pixels, or as many as the phone shows where that is fewer. A shown simulator screen's pixels, upright, instead.
   private func captureBaseSize() -> (width: Int, height: Int, sourceRect: CGRect) {
+    if let device {
+      let size = device.size
+      return device.orientation.isSideways ? (size.height, size.width, .zero) : (size.width, size.height, .zero)
+    }
     let sourceRect = area.intersection(CGRect(origin: .zero, size: CGDisplayBounds(displayID).size))
     let native = CGDisplayCopyDisplayMode(displayID).map { max(1, $0.pixelWidth / max($0.width, 1)) } ?? 2
     let scale = min(Double(native), clientScale)
@@ -649,7 +761,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     let chromaDown = max(2_500_000, Int((10_000_000 * areaRatio).rounded()))
     let chromaUp = max(4_000_000, Int((16_000_000 * areaRatio).rounded()))
     let chroma = budget >= (quality.fullChroma ? chromaDown : chromaUp)
-    let fullChroma = fullChromaAllowed
+    // A simulator's picture is 4:2:0, the only chroma it has.
+    let fullChroma = fullChromaAllowed && device == nil
       && (forcingFullChroma ?? (capped ? (quality.fullChroma && chroma) : chroma))
     let size = DisplaySize(
       width: max(2, Int(Double(base.width) * tierScale) & ~1),
@@ -667,7 +780,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
   private func reconfigure() {
     needsReconfigure = true
-    guard !isReconfiguring, let stream else { return }
+    guard !isReconfiguring, device == nil, let stream else { return }
     needsReconfigure = false
     isReconfiguring = true
     let next = configuration()

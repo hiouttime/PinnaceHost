@@ -9,5 +9,17 @@
 	<string>Pinnace records the Mac’s sound to play it on your device.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>Pinnace keeps the files you send from your device in Downloads.</string>
+	<!-- pinnace-host://enable and pinnace-host://disable, from another app's switch for remote control. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>pinnace-host</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

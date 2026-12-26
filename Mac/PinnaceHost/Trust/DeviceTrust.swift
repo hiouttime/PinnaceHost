@@ -39,8 +39,8 @@ final class DeviceTrust {
   typealias CodeAttempt = PinnaceCore.CodeAttempt
 
   nonisolated enum Standing: Sendable {
-    /// Gave the password before: it connects at once.
-    case approved
+    /// Gave the password before: it connects at once, as a device of `kind`.
+    case approved(DeviceKind)
     /// On this Mac's iCloud account, but hasn't given the password yet.
     case onAccount
     /// Has to pair first.
@@ -111,7 +111,7 @@ final class DeviceTrust {
   /// runs share it, and looks begin at least `accountLookGap` apart: a run of unknown connections can't keep CloudKit
   /// busy, and each still gets a look of its own within seconds, so it can't crowd out a phone that just joined.
   func standing(of key: String, sameTailnetAccount: Bool = false) async -> Standing {
-    if isApproved(key) { return .approved }
+    if let kind = approved.first(where: { $0.key == key })?.kind { return .approved(kind) }
     if sameTailnetAccount || isOnAccount(key) { return .onAccount }
     guard directory != nil else { return .unknown }
     let look = accountLook ?? Task {

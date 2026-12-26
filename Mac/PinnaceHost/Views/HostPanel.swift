@@ -4,8 +4,8 @@ import PinnaceProtocol
 import SwiftUI
 
 /// Compact 3-tab status bar popover: Connections (vertical extensible channels), Devices (iCloud & manual devices with
-/// inline renaming and animated 6-digit pairing), and Settings (permissions, virtual camera extension, launch-at-login,
-/// and updates).
+/// inline renaming and animated 6-digit pairing), and Settings (permissions, virtual camera extension, microphone
+/// driver, launch-at-login, and updates).
 struct HostPanel: View {
   enum Tab: Hashable, CaseIterable {
     case connections, devices, settings
@@ -564,6 +564,12 @@ struct HostPanel: View {
           )
           Divider()
           cameraSettingRow
+          Divider()
+          microphoneSettingRow
+          if model.microphone.status == .installed {
+            Divider()
+            microphoneSwitchRow
+          }
         }
       }
 
@@ -684,6 +690,60 @@ struct HostPanel: View {
         )
           .controlSize(.small)
       }
+    }
+    .padding(.horizontal, 11)
+    .padding(.vertical, 7)
+    .frame(minHeight: 36)
+  }
+
+  private var microphoneSettingRow: some View {
+    let status = model.microphone.status
+    return HStack(spacing: 8) {
+      VStack(alignment: .leading, spacing: 1.5) {
+        Text(.Panel.virtualMicrophone)
+          .font(.system(size: 12.5))
+        if status == .failed {
+          Text(.Setup.cameraFailed)
+            .font(.system(size: 10.5))
+            .foregroundStyle(.orange)
+        } else if status != .installed {
+          // Said before the button is pressed: it asks for a password and cuts the Mac's sound for a moment.
+          Text(.Setup.microphoneNotInstalled)
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      Spacer()
+      switch status {
+      case .installed:
+        Image(systemName: "checkmark")
+          .font(.system(size: 11.5, weight: .bold))
+          .foregroundStyle(.green)
+      case .installing:
+        ProgressView().controlSize(.small)
+      case .notInstalled, .failed:
+        Button(
+          status == .failed ? String(localized: .Common.retry) : String(localized: .Setup.install),
+          action: model.microphone.install
+        )
+          .controlSize(.small)
+      }
+    }
+    .padding(.horizontal, 11)
+    .padding(.vertical, 7)
+    .frame(minHeight: 36)
+  }
+
+  private var microphoneSwitchRow: some View {
+    HStack(spacing: 8) {
+      Text(.Panel.microphoneSwitchesInput)
+        .font(.system(size: 12.5))
+      Spacer()
+      Toggle("", isOn: Bindable(model.microphone).switchesInput)
+        .labelsHidden()
+        .toggleStyle(.switch)
+        .controlSize(.mini)
     }
     .padding(.horizontal, 11)
     .padding(.vertical, 7)

@@ -6,9 +6,10 @@ import PinnaceHostKit
 nonisolated private let log = Logger.host("Microphone")
 
 /// The microphone driver, which puts “Pinnace Microphone” among the Mac's microphones for its apps to take the
-/// phone's. It is optional: installed only once someone asks in the setup window. Core Audio loads drivers only from
-/// /Library/Audio/Plug-Ins/HAL, so installing takes an administrator's password, and restarts Core Audio to load it,
-/// which stops the Mac's sound for a moment. A new Host doesn't replace an installed driver; installing again does.
+/// phone's. It is optional: installed only once someone asks in the setup window or the panel's settings. Core Audio
+/// loads drivers only from /Library/Audio/Plug-Ins/HAL, so installing takes an administrator's password, and restarts
+/// Core Audio to load it, which stops the Mac's sound for a moment. A new Host doesn't replace an installed driver;
+/// installing again does.
 @Observable
 final class MicrophoneDriver {
   enum Status {
@@ -19,6 +20,13 @@ final class MicrophoneDriver {
   }
 
   private(set) var status = MicrophoneFeed.isInstalled ? Status.installed : .notInstalled
+  /// Whether a connected phone that records takes the Mac's default input while it stays connected.
+  var switchesInput = MicrophoneFeed.switchesInput {
+    didSet {
+      UserDefaults.standard.set(switchesInput, forKey: MicrophoneFeed.switchesInputKey)
+      MicrophoneFeed.shared.settingChanged()
+    }
+  }
   private static let installed = "/Library/Audio/Plug-Ins/HAL/PinnaceMic.driver"
 
   init() {

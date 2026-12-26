@@ -169,8 +169,11 @@ extension AppLauncher {
 
   private func applications() -> [LauncherApp] {
     let folders = ["/Applications", "/System/Applications", FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications").path]
+    // DeviceHub, which shows the simulators, is inside Xcode.
+    let xcode = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.dt.Xcode")
     let bundles = folders.flatMap { appBundles(in: URL(filePath: $0), depth: 1) }
       + [URL(filePath: "/System/Library/CoreServices/Finder.app")]
+      + [xcode?.appending(path: "Contents/Applications/DeviceHub.app")].compactMap(\.self)
     var seen = Set<String>()
     return bundles
       .compactMap { url -> LauncherApp? in

@@ -20,6 +20,8 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
 
   private let queue = DispatchQueue(label: "PinnaceHost.microphone", qos: .userInteractive)
   private var owner: Owner?
+  /// Sessions whose phone can record for the Mac, while they are connected.
+  private var recordingPhones: Set<UUID> = []
   /// The driver's microphone, once the feed listens to whether apps record from it.
   private var microphone: AudioObjectID?
   /// Plays into the driver while the owner's phone is asked to record.
@@ -32,14 +34,24 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
 
   /// Whether the driver is loaded, for a session's features.
   static var isInstalled: Bool { device(microphoneUID) != nil }
+  /// Whether the Mac's default input moves to the driver while a recording phone is connected. On unless turned off.
+  static var switchesInput: Bool { UserDefaults.standard.object(forKey: switchesInputKey) as? Bool ?? true }
+  static let switchesInputKey = "microphoneSwitchesInput"
+  /// The UID of the input the Mac had before the switch, kept until the switch is given back, so a Host that quits or
+  /// crashes while the switch holds gives it back at its next launch.
+  private static let savedInputKey = "microphoneInputBeforeSwitch"
 
   /// Gives the microphone to session `id`, if the driver is loaded; `want` asks the session's phone to record, or to
-  /// stop.
-  func claim(_ id: UUID, want: @escaping @Sendable (Bool) -> Void) {
+  /// stop. A phone that can record takes the Mac's default input while it stays connected, if the setting allows.
+  func claim(_ id: UUID, phoneRecords: Bool, want: @escaping @Sendable (Bool) -> Void) {
     queue.async { [self] in
       guard microphone != nil || listen() else {
         log.notice("No microphone to give session \(id.uuidString, privacy: .public): the driver isn't loaded")
         return
+      }
+      if phoneRecords {
+        recordingPhones.insert(id)
+        if Self.switchesInput { switchInput() }
       }
       if player != nil { owner?.want(false) }
       owner = Owner(id: id, want: want)
@@ -58,14 +70,31 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
     }
   }
 
-  /// Session `id` ended: the microphone is silent again, if that session had it.
+  /// Session `id` ended: the microphone is silent again, if that session had it, and the Mac's default input goes back
+  /// once no phone that can record is connected.
   func leave(_ id: UUID) {
     queue.async { [self] in
+      recordingPhones.remove(id)
+      if recordingPhones.isEmpty { restore() }
       guard owner?.id == id else { return }
       log.info("Session \(id.uuidString, privacy: .public) no longer has the microphone")
       owner = nil
       player = nil
     }
+  }
+
+  /// The setting changed: a phone connected now takes the input, or the input goes back.
+  func settingChanged() {
+    queue.sync { [self] in
+      if Self.switchesInput, !recordingPhones.isEmpty { return switchInput() }
+      restore()
+    }
+  }
+
+  /// Gives back a switch that still holds, at quit and at launch: a session isn't always stopped before the process
+  /// exits, and a switch left by a Host that quit or crashed is given back here.
+  func restoreInput() {
+    queue.sync { [self] in restore() }
   }
 
   /// Listens to whether apps record from the driver's microphone, if it is loaded.
@@ -109,6 +138,58 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
         AudioObjectID(kAudioObjectSystemObject), &address, UInt32(MemoryLayout<CFString>.size), $0, &size, &device)
     }
     return status == noErr && device != kAudioObjectUnknown ? device : nil
+  }
+
+  /// Makes the driver the Mac's default input, keeping the input it replaces unless a switch already holds.
+  private func switchInput() {
+    guard let driver = Self.device(Self.microphoneUID), let current = Self.defaultInputUID(), current != Self.microphoneUID
+    else { return }
+    if UserDefaults.standard.string(forKey: Self.savedInputKey) == nil {
+      UserDefaults.standard.set(current, forKey: Self.savedInputKey)
+    }
+    log.info("Switching the default input to the microphone")
+    Self.setDefaultInput(driver)
+  }
+
+  /// Gives the default input back to the one the switch replaced. If the input was changed by hand meanwhile, that
+  /// stands. If the replaced input isn't connected, the switch holds for the next time.
+  private func restore() {
+    guard let saved = UserDefaults.standard.string(forKey: Self.savedInputKey) else { return }
+    guard Self.defaultInputUID() == Self.microphoneUID else {
+      return UserDefaults.standard.removeObject(forKey: Self.savedInputKey)
+    }
+    guard let original = Self.device(saved) else {
+      return log.notice("The input from before the switch isn't connected, so the switch holds")
+    }
+    log.info("Giving the default input back")
+    Self.setDefaultInput(original)
+    UserDefaults.standard.removeObject(forKey: Self.savedInputKey)
+  }
+
+  /// The UID of the Mac's default input, if there is one.
+  private static func defaultInputUID() -> String? {
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    var device = AudioObjectID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr
+    else { return nil }
+    address.mSelector = kAudioDevicePropertyDeviceUID
+    var uid: CFString?
+    size = UInt32(MemoryLayout<CFString?>.size)
+    guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &uid) == noErr else { return nil }
+    return uid as String?
+  }
+
+  private static func setDefaultInput(_ device: AudioObjectID) {
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    var device = device
+    let status = AudioObjectSetPropertyData(
+      AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &device)
+    if status != noErr { log.error("Setting the default input failed with \(status)") }
   }
 }
 

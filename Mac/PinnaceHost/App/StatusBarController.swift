@@ -58,13 +58,19 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     if popover.isShown {
       popover.animates = true
       popover.performClose(sender)
-    } else if let button = statusItem.button {
-      popover.animates = true
-      NSApp.activate()
-      popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-      popover.contentViewController?.view.window?.makeKey()
-      installOutsideClickMonitor()
+    } else {
+      showPanel()
     }
+  }
+
+  /// Opens the panel under the status item, as a click on it does.
+  func showPanel() {
+    guard !popover.isShown, let button = statusItem.button else { return }
+    popover.animates = true
+    NSApp.activate()
+    popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    popover.contentViewController?.view.window?.makeKey()
+    installOutsideClickMonitor()
   }
 
   func popoverWillShow(_ notification: Notification) {

@@ -58,7 +58,7 @@ Mac/                          macOS Host
   PinnaceHost.xcodeproj       Universal macOS menu bar app project (Apple silicon + Intel)
   PinnaceHost/                App lifecycle, RelaySession, remote connectivity, device trust, setup & menu bar UI
   PinnaceHostKit/             Virtual displays, ScreenCaptureKit HEVC/AAC-ELD capture, input, menus, Touch Bar,
-                              Xcode Simulator streaming (Simulators/ + SimulatorBridge/), macOS agent hooks
+                              Xcode Simulator streaming (Portholes/Simulators/ + SimulatorBridge/), macOS agent hooks
   PinnaceCamera/              Core Media I/O camera system extension
   PinnaceMic/                 CoreAudio virtual microphone plug-in (with standalone test Harness/)
   Config/  scripts/           xcconfigs/entitlements; install.sh, package.sh, check-mic-driver.sh,

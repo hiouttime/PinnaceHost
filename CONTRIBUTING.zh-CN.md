@@ -58,7 +58,7 @@ Mac/                          macOS 服务端
   PinnaceHost.xcodeproj       通用二进制 macOS 菜单栏应用工程（Apple 芯片 + Intel）
   PinnaceHost/                应用生命周期、RelaySession、异地连接、设备信任、设置向导与菜单栏界面
   PinnaceHostKit/             虚拟显示器、ScreenCaptureKit HEVC/AAC-ELD 采集、输入、菜单栏、Touch Bar、
-                              Xcode 模拟器直传（Simulators/ + SimulatorBridge/）与 macOS 智能体平台钩子
+                              Xcode 模拟器直传（Portholes/Simulators/ + SimulatorBridge/）与 macOS 智能体平台钩子
   PinnaceCamera/              Core Media I/O 摄像头系统扩展
   PinnaceMic/                 CoreAudio 虚拟麦克风插件（含免安装独立测试工具 Harness/）
   Config/  scripts/           构建配置与 entitlements；install.sh、package.sh、check-mic-driver.sh、

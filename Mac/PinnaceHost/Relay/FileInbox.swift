@@ -40,8 +40,7 @@ nonisolated final class FileInbox: @unchecked Sendable {
       case .offer(let transfer, let size, let name):
         guard transfers[transfer] == nil else { return }
         // Looks into Downloads now, not once the file is whole: a Mac that won't let the app in refuses the file up front.
-        guard (try? FileManager.default.contentsOfDirectory(atPath: URL.downloadsDirectory.path)) != nil
-        else { return send(.cancel(transfer: transfer)) }
+        guard Downloads.isOpen() else { return send(.cancel(transfer: transfer)) }
         let partial = FileManager.default.temporaryDirectory.appending(path: "Pinnace-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: partial.path, contents: nil),
               let handle = try? FileHandle(forWritingTo: partial)
@@ -60,12 +59,12 @@ nonisolated final class FileInbox: @unchecked Sendable {
         transfers[transfer] = file
       case .end(let transfer):
         guard let file = transfers[transfer] else { return }
-        guard file.taken == file.size, let kept = keep(file) else { return cancel(transfer) }
+        guard file.taken == file.size, (try? file.handle.close()) != nil,
+              let kept = Downloads.keep(file.partial, as: file.name)
+        else { return cancel(transfer) }
         transfers[transfer] = nil
         log.notice("Kept a file of \(file.size) bytes from the phone in Downloads")
-        send(.kept(transfer: transfer, name: kept.lastPathComponent))
-        // Bounces the Downloads stack in the Dock, as a browser's finished download does.
-        DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: kept.path)
+        send(.kept(transfer: transfer, name: kept))
       case .cancel(let transfer):
         drop(transfer)
       case .took, .kept:
@@ -89,21 +88,5 @@ nonisolated final class FileInbox: @unchecked Sendable {
     guard let file = transfers.removeValue(forKey: transfer) else { return }
     try? file.handle.close()
     try? FileManager.default.removeItem(at: file.partial)
-  }
-
-  /// Moves a whole file into Downloads under the first of its name, "name 2.ext", "name 3.ext"… that is free, and
-  /// answers where it went.
-  private func keep(_ file: Transfer) -> URL? {
-    guard (try? file.handle.close()) != nil else { return nil }
-    let stem = (file.name as NSString).deletingPathExtension
-    let suffix = (file.name as NSString).pathExtension
-    let target = (1...).lazy
-      .map { number in
-        let name = number == 1 ? file.name : suffix.isEmpty ? "\(stem) \(number)" : "\(stem) \(number).\(suffix)"
-        return URL.downloadsDirectory.appending(path: name, directoryHint: .notDirectory)
-      }
-      .first { !FileManager.default.fileExists(atPath: $0.path) }
-    guard let target, (try? FileManager.default.moveItem(at: file.partial, to: target)) != nil else { return nil }
-    return target
   }
 }
