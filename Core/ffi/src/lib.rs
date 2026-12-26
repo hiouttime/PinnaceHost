@@ -325,6 +325,12 @@ impl Connection {
         self.sender.video_backlog() as u64
     }
 
+    /// The bytes of video handed to `send` that the peer hasn't acknowledged, a queue on the path among them. The
+    /// stream carrier hears of no acknowledgement and gives `video_backlog`.
+    pub fn video_in_flight(&self) -> u64 {
+        self.sender.video_in_flight() as u64
+    }
+
     /// Ends the connection. A `recv` waiting returns `Closed`.
     pub fn close(&self) {
         self.closed.send_replace(true);

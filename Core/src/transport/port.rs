@@ -1,6 +1,7 @@
 //! The socket a host's one QUIC endpoint runs on: UDP port 5988, and every other way a client's datagrams come by, an
-//! ICE pair or the Tailnet. A datagram goes back the way the last one from its address came. With one endpoint under
-//! them all, a connection whose client moves to a better way migrates (RFC 9000 section 9) instead of ending.
+//! ICE pair or the Tailnet. A datagram goes back the way the last one from its address came; on Android, one from a
+//! device on a link's own subnet over that link (see `lan`). With one endpoint under them all, a connection whose
+//! client moves to a better way migrates (RFC 9000 section 9) instead of ending.
 
 use std::collections::HashMap;
 use std::fmt::{self, Debug, Formatter};
@@ -23,10 +24,11 @@ const INBOUND: usize = 256;
 /// hears from its peer every 15 seconds and ends after 45 without.
 const FORGET: Duration = Duration::from_secs(120);
 
-/// A way back to clients other than the UDP socket.
+/// A way back to clients other than the UDP socket as the system routes it.
 pub(crate) trait Reply: Send + Sync + 'static {
     /// Sends one datagram back to the client at `to`, the address its datagrams were delivered from, without waiting.
-    fn reply(&self, to: SocketAddr, datagram: &[u8]);
+    /// `WouldBlock` when the way takes no more for now: only a link's does, which sends by the port's own UDP socket.
+    fn reply(&self, to: SocketAddr, datagram: &[u8]) -> io::Result<()>;
     /// Marks a connection whose handshake came this way, before it is handed on.
     fn accepted(&self, _connection: &mut Connection) {}
 }
@@ -34,6 +36,8 @@ pub(crate) trait Reply: Send + Sync + 'static {
 pub(crate) struct Port {
     /// None in tests that run over the Tailnet alone.
     udp: Option<Arc<dyn AsyncUdpSocket>>,
+    #[cfg(target_os = "android")]
+    lan: Option<super::lan::Lan>,
     ways: RwLock<HashMap<SocketAddr, Known>>,
     inbound: InboundQueue,
     queue: mpsc::Sender<Inbound>,
@@ -50,10 +54,15 @@ struct Known {
 }
 
 impl Port {
-    pub(super) fn new(udp: Option<Arc<dyn AsyncUdpSocket>>) -> Arc<Self> {
+    pub(super) fn new(
+        udp: Option<Arc<dyn AsyncUdpSocket>>,
+        #[cfg(target_os = "android")] lan: Option<super::lan::Lan>,
+    ) -> Arc<Self> {
         let (queue, inbound) = mpsc::channel(INBOUND);
         Arc::new(Port {
             udp,
+            #[cfg(target_os = "android")]
+            lan,
             ways: RwLock::new(HashMap::new()),
             inbound: InboundQueue::new(inbound),
             queue,
@@ -97,23 +106,28 @@ impl Port {
     /// else's sender is answered by `way` from now on.
     fn admit(&self, way: &Arc<dyn Reply>, datagram: &Inbound) -> bool {
         if echoed(&datagram.payload).is_some() {
-            way.reply(datagram.from, &datagram.payload);
+            let _ = way.reply(datagram.from, &datagram.payload);
             return false;
         }
+        self.answer_by(way, datagram.from);
+        true
+    }
+
+    /// Answers `from` by `way` from now on.
+    fn answer_by(&self, way: &Arc<dyn Reply>, from: SocketAddr) {
         let now = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if let Some(known) = self.ways.read().unwrap_or_else(PoisonError::into_inner).get(&datagram.from)
+        if let Some(known) = self.ways.read().unwrap_or_else(PoisonError::into_inner).get(&from)
             && std::ptr::addr_eq(Arc::as_ptr(&known.way), Arc::as_ptr(way))
         {
             known.heard.store(now, Ordering::Relaxed);
-            return true;
+            return;
         }
         let mut ways = self.ways.write().unwrap_or_else(PoisonError::into_inner);
         // A way that is new clears away the ones nothing came by lately, so they don't pile up for as long as the
         // host runs.
         let forget = u64::try_from(FORGET.as_millis()).unwrap_or(u64::MAX);
         ways.retain(|_, known| now.saturating_sub(known.heard.load(Ordering::Relaxed)) < forget);
-        ways.insert(datagram.from, Known { way: Arc::clone(way), heard: AtomicU64::new(now) });
-        true
+        ways.insert(from, Known { way: Arc::clone(way), heard: AtomicU64::new(now) });
     }
 
     pub(super) fn way(&self, remote: SocketAddr) -> Option<Arc<dyn Reply>> {
@@ -129,10 +143,13 @@ impl Debug for Port {
 
 impl AsyncUdpSocket for Port {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        match &self.udp {
-            Some(udp) => Arc::clone(udp).create_io_poller(),
-            None => Box::pin(Writable),
+        let Some(udp) = &self.udp else { return Box::pin(Writable) };
+        let poller = Arc::clone(udp).create_io_poller();
+        #[cfg(target_os = "android")]
+        if let Some(lan) = &self.lan {
+            return lan.poller(poller);
         }
+        poller
     }
 
     fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
@@ -141,8 +158,7 @@ impl AsyncUdpSocket for Port {
         };
         // The UDP socket may take several datagrams in one send, so quinn may hand over several.
         let size = transmit.segment_size.unwrap_or(transmit.contents.len()).max(1);
-        transmit.contents.chunks(size).for_each(|datagram| way.reply(transmit.destination, datagram));
-        Ok(())
+        transmit.contents.chunks(size).try_for_each(|datagram| way.reply(transmit.destination, datagram))
     }
 
     fn poll_recv(&self, cx: &mut Context, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> Poll<io::Result<usize>> {
@@ -158,6 +174,14 @@ impl AsyncUdpSocket for Port {
             .iter_mut()
             .filter(|meta| meta.dst_ip.is_some_and(|address| self.ignores(address)))
             .for_each(|meta| meta.len = 0);
+        #[cfg(target_os = "android")]
+        if let Some(lan) = &self.lan {
+            meta[..received]
+                .iter()
+                .filter(|meta| meta.len > 0)
+                .filter_map(|meta| Some((meta.addr, lan.way(meta.addr.ip(), meta.dst_ip?)?)))
+                .for_each(|(from, way)| self.answer_by(&way, from));
+        }
         // An echo is sent back where it lies, and quinn is not handed it. A coalesced buffer holds several datagrams,
         // so it is none.
         meta[..received]
@@ -165,15 +189,20 @@ impl AsyncUdpSocket for Port {
             .zip(bufs[..received].iter())
             .filter(|(meta, buf)| meta.len == meta.stride && echoed(&buf[..meta.len]).is_some())
             .for_each(|(meta, buf)| {
+                let echo = &buf[..meta.len];
+                meta.len = 0;
+                if let Some(way) = self.way(meta.addr) {
+                    let _ = way.reply(meta.addr, echo);
+                    return;
+                }
                 let transmit = Transmit {
                     destination: meta.addr,
                     ecn: None,
-                    contents: &buf[..meta.len],
+                    contents: echo,
                     segment_size: None,
                     src_ip: meta.dst_ip,
                 };
                 let _ = udp.try_send(&transmit);
-                meta.len = 0;
             });
         Poll::Ready(Ok(received))
     }
@@ -182,7 +211,12 @@ impl AsyncUdpSocket for Port {
         self.udp.as_ref().map_or(Ok(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), PORT)), |udp| udp.local_addr())
     }
 
+    /// One on Android: a link takes one datagram at a time, and one that is full halfway through several would be
+    /// handed the first ones again.
     fn max_transmit_segments(&self) -> usize {
+        if cfg!(target_os = "android") {
+            return 1;
+        }
         self.udp.as_ref().map_or(1, |udp| udp.max_transmit_segments())
     }
 

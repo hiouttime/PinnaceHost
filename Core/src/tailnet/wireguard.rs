@@ -35,7 +35,6 @@ struct PendingInitiation {
     ephemeral: PrivateKey,
     ck: [u8; 32],
     h: [u8; 32],
-    sent_at: Instant,
 }
 
 struct TransportKeys {
@@ -45,8 +44,21 @@ struct TransportKeys {
     rx_cipher: AeadKey,
     tx_counter: u64,
     rx_window: ReplayWindow,
-    confirmed: bool,
     established_at: Instant,
+}
+
+impl TransportKeys {
+    fn new(local_idx: u32, peer_idx: u32, tx_key: [u8; 32], rx_key: [u8; 32]) -> Self {
+        Self {
+            local_idx,
+            peer_idx,
+            tx_cipher: AeadKey::new(&tx_key),
+            rx_cipher: AeadKey::new(&rx_key),
+            tx_counter: 0,
+            rx_window: ReplayWindow::default(),
+            established_at: Instant::now(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -117,8 +129,16 @@ pub struct WgPeerSession {
     last_peer_tai64n: [u8; 12],
     last_local_tai64n: [u8; 12],
     pending: Option<PendingInitiation>,
+    /// When a handshake message last went out, either kind. A response counts too: starting a handshake of our own
+    /// right after it would only cross the peer's.
+    handshake_sent_at: Option<Instant>,
+    /// The session packets go out by.
     current: Option<TransportKeys>,
+    /// The session before, for packets still on their way.
     previous: Option<TransportKeys>,
+    /// The session of a handshake the peer started. The peer has it only once the response arrives, so nothing goes out
+    /// by it until a packet comes in by it.
+    next: Option<TransportKeys>,
     queued_ip: VecDeque<Vec<u8>>,
 }
 
@@ -134,21 +154,17 @@ impl WgPeerSession {
             last_peer_tai64n: [0u8; 12],
             last_local_tai64n: [0u8; 12],
             pending: None,
+            handshake_sent_at: None,
             current: None,
             previous: None,
+            next: None,
             queued_ip: VecDeque::new(),
         }
     }
 
-    #[cfg(test)]
-    fn has_confirmed_session(&self) -> bool {
-        self.current.as_ref().is_some_and(|s| s.confirmed)
-    }
-
     pub fn owns_local_index(&self, local_idx: u32) -> bool {
         self.pending.as_ref().is_some_and(|p| p.local_idx == local_idx)
-            || self.current.as_ref().is_some_and(|c| c.local_idx == local_idx)
-            || self.previous.as_ref().is_some_and(|p| p.local_idx == local_idx)
+            || [&self.current, &self.next, &self.previous].into_iter().flatten().any(|s| s.local_idx == local_idx)
     }
 
     /// Single-allocation hot path: writes optional outer underlay framing (`prefix`, e.g. 8-byte Geneve header)
@@ -160,12 +176,8 @@ impl WgPeerSession {
         write_ip: impl FnOnce(&mut Vec<u8>),
     ) -> Result<WgOutbound, Error> {
         let mut out = WgOutbound::default();
-        let needs_rekey = self
-            .current
-            .as_ref()
-            .is_some_and(|s| s.confirmed && s.established_at.elapsed() >= REKEY_AFTER);
-
-        if let Some(sess) = self.current.as_mut().filter(|s| s.confirmed) {
+        if let Some(sess) = self.current.as_mut() {
+            let needs_rekey = sess.established_at.elapsed() >= REKEY_AFTER;
             out.push(encrypt_data_with(sess, prefix, ip_len, write_ip)?);
             if needs_rekey && self.should_initiate() {
                 out.push(self.build_initiation(prefix)?);
@@ -210,25 +222,8 @@ impl WgPeerSession {
     }
 
     fn should_initiate(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_none_or(|p| p.sent_at.elapsed() >= HANDSHAKE_RETRY)
-    }
-
-    fn install_transport(&mut self, local_idx: u32, peer_idx: u32, tx_key: [u8; 32], rx_key: [u8; 32], confirmed: bool) {
-        if let Some(prev) = self.current.take() {
-            self.previous = Some(prev);
-        }
-        self.current = Some(TransportKeys {
-            local_idx,
-            peer_idx,
-            tx_cipher: AeadKey::new(&tx_key),
-            rx_cipher: AeadKey::new(&rx_key),
-            tx_counter: 0,
-            rx_window: ReplayWindow::default(),
-            confirmed,
-            established_at: Instant::now(),
-        });
+        self.handshake_sent_at
+            .is_none_or(|sent_at| sent_at.elapsed() >= HANDSHAKE_RETRY)
     }
 
     fn next_tai64n(&mut self) -> [u8; 12] {
@@ -293,8 +288,8 @@ impl WgPeerSession {
             ephemeral: e_i,
             ck,
             h,
-            sent_at: Instant::now(),
         });
+        self.handshake_sent_at = Some(Instant::now());
         Ok(Bytes::from(msg))
     }
 
@@ -355,7 +350,8 @@ impl WgPeerSession {
         resp.extend_from_slice(&enc_empty);
         append_macs(&self.peer_mac1_key, &mut resp);
 
-        self.install_transport(local_idx, peer_idx, tx_key, rx_key, false);
+        self.next = Some(TransportKeys::new(local_idx, peer_idx, tx_key, rx_key));
+        self.handshake_sent_at = Some(Instant::now());
         Ok(Bytes::from(resp))
     }
 
@@ -385,10 +381,11 @@ impl WgPeerSession {
         let local_idx = pending.local_idx;
         self.pending = None;
 
-        self.install_transport(local_idx, peer_idx, tx_key, rx_key, true);
+        // Where the peer's handshake crossed this one, the peer sends by its own session, which stays to receive by.
+        self.previous = self.next.take().or(self.current.take());
+        let sess = self.current.insert(TransportKeys::new(local_idx, peer_idx, tx_key, rx_key));
 
         let mut to_send = Vec::with_capacity(self.queued_ip.len().max(1));
-        let sess = self.current.as_mut().expect("just set");
         if self.queued_ip.is_empty() {
             to_send.push(encrypt_data(sess, &[])?);
         } else {
@@ -406,27 +403,26 @@ impl WgPeerSession {
         let receiver_idx = u32::from_le_bytes(pkt[4..8].try_into().expect("4B"));
         let counter = u64::from_le_bytes(pkt[8..16].try_into().expect("8B"));
 
-        let (plain, became_confirmed) = if let Some(cur) = self.current.as_mut().filter(|s| s.local_idx == receiver_idx)
-        {
-            let pt = decrypt_data(cur, counter, &pkt[DATA_HEADER_LEN..])?;
-            let was_unconfirmed = !std::mem::replace(&mut cur.confirmed, true);
-            (pt, was_unconfirmed)
-        } else if let Some(prev) = self.previous.as_mut().filter(|s| s.local_idx == receiver_idx && s.confirmed) {
-            (decrypt_data(prev, counter, &pkt[DATA_HEADER_LEN..])?, false)
-        } else {
-            return Err(Error::Protocol("unknown WireGuard receiver index".into()));
-        };
-
-        let mut to_send = Vec::new();
-        if became_confirmed
-            && let Some(cur) = self.current.as_mut()
-        {
-            while let Some(ip_pkt) = self.queued_ip.pop_front() {
-                to_send.push(encrypt_data(cur, &ip_pkt)?);
+        let ciphertext = &pkt[DATA_HEADER_LEN..];
+        if let Some(next) = self.next.as_mut().filter(|s| s.local_idx == receiver_idx) {
+            let plain = decrypt_data(next, counter, ciphertext)?;
+            self.previous = std::mem::replace(&mut self.current, self.next.take());
+            let mut to_send = Vec::with_capacity(self.queued_ip.len());
+            if let Some(sess) = self.current.as_mut() {
+                while let Some(ip_pkt) = self.queued_ip.pop_front() {
+                    to_send.push(encrypt_data(sess, &ip_pkt)?);
+                }
             }
+            return Ok(WgInputOutcome::IpPacket { packet: Bytes::from(plain), to_send });
         }
 
-        Ok(WgInputOutcome::IpPacket { packet: Bytes::from(plain), to_send })
+        let sess = [self.current.as_mut(), self.previous.as_mut()]
+            .into_iter()
+            .flatten()
+            .find(|s| s.local_idx == receiver_idx)
+            .ok_or_else(|| Error::Protocol("unknown WireGuard receiver index".into()))?;
+        let plain = decrypt_data(sess, counter, ciphertext)?;
+        Ok(WgInputOutcome::IpPacket { packet: Bytes::from(plain), to_send: Vec::new() })
     }
 }
 
@@ -564,7 +560,7 @@ mod tests {
             _ => panic!("expected flushed packets"),
         };
         assert_eq!(flushed.len(), 1);
-        assert!(peer_a.has_confirmed_session());
+        assert!(peer_a.current.is_some());
 
         match peer_b.decapsulate(&flushed[0]).unwrap() {
             WgInputOutcome::IpPacket { packet, .. } => {
@@ -572,7 +568,7 @@ mod tests {
             }
             _ => panic!("expected IP packet"),
         }
-        assert!(peer_b.has_confirmed_session());
+        assert!(peer_b.current.is_some());
         assert!(peer_b.decapsulate(&flushed[0]).is_err());
 
         for expected in [b"ip-packet-2".as_slice(), b"ip-packet-3".as_slice()] {
@@ -585,5 +581,67 @@ mod tests {
                 _ => panic!("expected IP packet"),
             }
         }
+    }
+
+    /// Two peers that share no session yet.
+    fn strangers() -> (WgPeerSession, WgPeerSession) {
+        let (k_a, k_b) = (PrivateKey::generate(), PrivateKey::generate());
+        (WgPeerSession::new(k_a.clone(), k_b.public_bytes()), WgPeerSession::new(k_b, k_a.public_bytes()))
+    }
+
+    /// Two peers whose handshake `a` started, which both have used since.
+    fn acquainted() -> (WgPeerSession, WgPeerSession) {
+        let (mut a, mut b) = strangers();
+        let initiation = send(&mut a, b"hello");
+        let response = replies(&mut b, &initiation[0]);
+        let flushed = replies(&mut a, &response[0]);
+        assert_eq!(received(&mut b, &flushed[0]).as_deref(), Some(b"hello".as_slice()));
+        assert!(delivers(&mut b, &mut a));
+        (a, b)
+    }
+
+    fn send(from: &mut WgPeerSession, packet: &[u8]) -> Vec<Bytes> {
+        from.encapsulate(packet).unwrap().into_iter().collect()
+    }
+
+    fn replies(to: &mut WgPeerSession, packet: &[u8]) -> Vec<Bytes> {
+        match to.decapsulate(packet).unwrap() {
+            WgInputOutcome::Control { to_send } | WgInputOutcome::IpPacket { to_send, .. } => to_send,
+        }
+    }
+
+    /// The inner packet without its padding, or None for one the session turns away.
+    fn received(to: &mut WgPeerSession, packet: &[u8]) -> Option<Vec<u8>> {
+        let Ok(WgInputOutcome::IpPacket { packet, .. }) = to.decapsulate(packet) else { return None };
+        Some(packet.iter().copied().take_while(|byte| *byte != 0).collect())
+    }
+
+    /// Whether a packet sent now arrives without another handshake.
+    fn delivers(from: &mut WgPeerSession, to: &mut WgPeerSession) -> bool {
+        send(from, b"data").first().and_then(|packet| received(to, packet)).as_deref() == Some(b"data".as_slice())
+    }
+
+    #[test]
+    fn crossed_handshakes_leave_a_session_both_ways() {
+        let (mut a, mut b) = strangers();
+        let from_a = send(&mut a, b"one");
+        let from_b = send(&mut b, b"two");
+        let to_b = replies(&mut a, &from_b[0]);
+        let to_a = replies(&mut b, &from_a[0]);
+        let flushed_a = replies(&mut a, &to_a[0]);
+        let flushed_b = replies(&mut b, &to_b[0]);
+        assert_eq!(received(&mut b, &flushed_a[0]).as_deref(), Some(b"one".as_slice()));
+        assert_eq!(received(&mut a, &flushed_b[0]).as_deref(), Some(b"two".as_slice()));
+        assert!(delivers(&mut a, &mut b));
+        assert!(delivers(&mut b, &mut a));
+    }
+
+    #[test]
+    fn a_lost_response_leaves_the_session_in_use() {
+        let (mut a, mut b) = acquainted();
+        let rekey = a.build_initiation(&[]).unwrap();
+        let _lost = replies(&mut b, &rekey);
+        assert!(delivers(&mut b, &mut a), "the responder still sends");
+        assert!(delivers(&mut a, &mut b), "the initiator still sends");
     }
 }

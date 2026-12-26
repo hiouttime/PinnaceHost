@@ -5,6 +5,7 @@
 //! way there is, and leave it for a better one.
 
 use std::collections::HashSet;
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -348,7 +349,8 @@ fn server_url(server: &IceServer) -> Result<Url, webrtc_ice::Error> {
 }
 
 /// Binds one UDP socket per `(interface, ip)` and scopes non-loopback sockets to their own interface, so checks from a
-/// physical host candidate leave on that physical wire even when a tunnel claims `0.0.0.0/1`.
+/// physical host candidate leave on that physical wire even when a tunnel claims `0.0.0.0/1`. On Android only those to
+/// the link's own subnet do: the internet is left to the VPN.
 async fn gather_hosts(agent: &Agent, interfaces: &[(String, IpAddr)]) -> Result<Vec<String>, Error> {
     let mut hosts = Vec::with_capacity(interfaces.len());
     for (name, ip) in interfaces {
@@ -357,6 +359,8 @@ async fn gather_hosts(agent: &Agent, interfaces: &[(String, IpAddr)]) -> Result<
             && let Some(index) = interfaces::index_of(name)
         {
             let _ = bind_interface(&socket, index, ip.is_ipv6());
+            #[cfg(target_os = "android")]
+            super::link::keep_to_subnet(&socket, name, *ip);
         }
         let port = socket.local_addr()?.port();
         let candidate: Arc<dyn Candidate + Send + Sync> = Arc::new(
@@ -832,8 +836,9 @@ struct PairReply {
 }
 
 impl Reply for PairReply {
-    fn reply(&self, _: SocketAddr, datagram: &[u8]) {
+    fn reply(&self, _: SocketAddr, datagram: &[u8]) -> io::Result<()> {
         let _ = self.outbound.send(Bytes::copy_from_slice(datagram));
+        Ok(())
     }
 
     fn accepted(&self, connection: &mut Connection) {

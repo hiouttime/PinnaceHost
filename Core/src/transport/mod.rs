@@ -3,6 +3,8 @@
 //! without anything from it; in the `session` phase the times are 2 and 6 seconds.
 
 mod ice;
+#[cfg(target_os = "android")]
+mod lan;
 pub(crate) mod link;
 mod paths;
 mod port;
@@ -295,6 +297,16 @@ impl Sender {
         self.inner.link.video_backlog.load(Ordering::Relaxed)
     }
 
+    /// The bytes of video handed to `send` that the peer hasn't acknowledged, so also those in a queue on the path,
+    /// which QUIC takes megabytes for before `video_backlog` shows any. Over a round trip it is never 0 while video
+    /// flows. The stream carrier hears of no acknowledgement and gives `video_backlog`.
+    pub fn video_in_flight(&self) -> usize {
+        match &self.inner.route {
+            Route::Stream(_) => self.video_backlog(),
+            Route::Quic(_) => self.inner.link.video_unacknowledged.load(Ordering::Relaxed),
+        }
+    }
+
     /// `Connection::path_kind`, lock-free for callers while another task waits in `recv`.
     pub fn path_kind(&self) -> PathKind {
         PathKind::from_u8(self.inner.link.path.load(Ordering::Relaxed))
@@ -354,6 +366,8 @@ struct Link {
     /// Wakes the keepalive when the session begins, since how long it waits changes.
     phase_changed: Notify,
     video_backlog: AtomicUsize,
+    /// `Sender::video_in_flight` on QUIC.
+    video_unacknowledged: AtomicUsize,
 }
 
 impl Link {
@@ -367,6 +381,7 @@ impl Link {
             in_session: AtomicBool::new(false),
             phase_changed: Notify::new(),
             video_backlog: AtomicUsize::new(0),
+            video_unacknowledged: AtomicUsize::new(0),
         })
     }
 
@@ -865,7 +880,13 @@ impl Listener {
         config: Arc<rustls::ServerConfig>,
     ) -> Result<Self, Error> {
         let runtime = quinn::default_runtime().ok_or_else(|| Error::QuicConfig("no async runtime".into()))?;
-        let port = Port::new(udp.map(|udp| runtime.wrap_udp_socket(udp)).transpose()?);
+        #[cfg(target_os = "android")]
+        let lan = udp.as_ref().map(lan::Lan::new).transpose()?;
+        let port = Port::new(
+            udp.map(|udp| runtime.wrap_udp_socket(udp)).transpose()?,
+            #[cfg(target_os = "android")]
+            lan,
+        );
         let server = quic::server_config(config.clone())?;
         let endpoint = quinn::Endpoint::new_with_abstract_socket(endpoint_config(), Some(server), port.clone(), runtime)?;
         let (sessions_tx, connections) = mpsc::channel(QUEUE);

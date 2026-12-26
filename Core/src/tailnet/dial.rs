@@ -1,6 +1,7 @@
 //! The Tailnet between a client and a host: a peer as one of a client's ways to the host, picking that peer, and the
 //! node as a way back from a host's port to its clients.
 
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 use std::sync::{Arc, Weak};
@@ -188,8 +189,8 @@ impl Drop for PeerWay {
 pub(super) struct HostWay(pub(super) Weak<TailnetNode>);
 
 impl Reply for HostWay {
-    fn reply(&self, to: SocketAddr, datagram: &[u8]) {
-        let Some(node) = self.0.upgrade() else { return };
+    fn reply(&self, to: SocketAddr, datagram: &[u8]) -> io::Result<()> {
+        let Some(node) = self.0.upgrade() else { return Ok(()) };
         let to = SocketAddr::new(to.ip().to_canonical(), to.port());
         let own: Option<IpAddr> = {
             let st = node.lock_overlay();
@@ -198,6 +199,7 @@ impl Reply for HostWay {
         if let Some(own) = own {
             let _ = node.send_overlay_udp(SocketAddr::new(own, PORT), to, datagram);
         }
+        Ok(())
     }
 
     fn accepted(&self, connection: &mut Connection) {

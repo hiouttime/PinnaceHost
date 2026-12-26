@@ -239,7 +239,7 @@ impl TailnetNode {
             let Some(slot) = st.peers.get_mut(&nk) else { return };
             let Ok(outcome) = slot.wg.decapsulate(pkt) else { return };
             let (derp_override, roamed) = match path {
-                InboundPath::DirectUdp(flow) => (None, slot.heard_over(flow, true)),
+                InboundPath::DirectUdp(flow) => (None, slot.heard_over(flow)),
                 InboundPath::RelayUdp { addr, vni } => {
                     slot.activate_relay(addr, vni);
                     (None, false)

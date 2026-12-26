@@ -7,10 +7,11 @@ use std::sync::atomic::Ordering;
 
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio_rustls::{TlsAcceptor, TlsConnector, client};
 
+use super::link::reach_neighbour;
 use super::{
     Accepted, Carrier, Connection, Error, Handoff, Link, Port, Preamble, QUEUE, Received, Route, Sender, Tasks,
     UpdateRequest, UpdateStream, client_preamble, client_update_preamble, connection, host_preamble, read_frames,
@@ -111,7 +112,9 @@ pub(super) async fn tcp_handshake(
     address: SocketAddr,
     config: Arc<rustls::ClientConfig>,
 ) -> Result<Handshake<TcpStream>, Error> {
-    let tcp = TcpStream::connect(address).await?;
+    let socket = if address.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
+    reach_neighbour(&socket, address.ip());
+    let tcp = socket.connect(address).await?;
     tcp.set_nodelay(true)?;
     limit_unsent(&tcp);
     tls_handshake(tcp, address, config).await

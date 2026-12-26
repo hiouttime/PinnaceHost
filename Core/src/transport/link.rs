@@ -33,20 +33,14 @@ pub(crate) fn physical_addresses(include_loopback: bool) -> Vec<(String, IpAddr)
 
 /// The physical link sockets of one family must be scoped to while a tunnel holds that family's default route: the
 /// kernel routes an unbound socket from an address no physical link has, yet a physical link of the family is up
-/// (`en*` preferred). `None` leaves routing to the OS: no tunnel, or no route at all.
+/// (`en*` preferred). `None` leaves routing to the OS: no tunnel, no route at all, or a system whose sockets
+/// `bind_interface` can't scope. Naming a link there would have the tailnet replace its sockets at every check, as
+/// `bound_interface` never matches it.
 pub(crate) fn bypass_interface(v6: bool) -> Option<u32> {
-    let (unspecified, probe) = if v6 {
-        (IpAddr::V6(Ipv6Addr::UNSPECIFIED), ROUTE_PROBE_V6)
-    } else {
-        (IpAddr::V4(Ipv4Addr::UNSPECIFIED), ROUTE_PROBE_V4)
-    };
-    let routed = std::net::UdpSocket::bind((unspecified, 0))
-        .and_then(|socket| {
-            socket.connect(probe)?;
-            socket.local_addr()
-        })
-        .ok()?
-        .ip();
+    if !cfg!(any(target_os = "macos", target_os = "ios", windows)) {
+        return None;
+    }
+    let routed = routed_from(if v6 { ROUTE_PROBE_V6 } else { ROUTE_PROBE_V4 })?;
     let interfaces = physical_addresses(false);
     if interfaces.iter().any(|(_, ip)| *ip == routed) {
         return None;
@@ -131,6 +125,59 @@ fn link_address(index: u32, v6: bool) -> Option<IpAddr> {
         .map(|interface| interface.ip)
 }
 
+/// Puts `socket`, which reaches `remote` alone, on the physical link whose own subnet `remote` is on, when the system
+/// would send to it another way: on Android a VPN's rules come before the routes of the links, their own subnets'
+/// included. Elsewhere a link's subnet has the more specific route, and the system does so by itself.
+#[cfg(target_os = "android")]
+pub(crate) fn reach_neighbour(socket: &impl AsSocket, remote: IpAddr) {
+    let Some(link) = beside(interfaces::all(), remote) else { return };
+    if routed_from(SocketAddr::new(remote.to_canonical(), 9)) != Some(link.ip) {
+        let _ = socket2::SockRef::from(socket).bind_device(Some(link.name.as_bytes()));
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn reach_neighbour(_: &impl AsSocket, _: IpAddr) {}
+
+/// Keeps `socket`, bound to `ip` on the link called `name`, to that link's own subnet when the system doesn't send to
+/// the internet from there, as while a VPN is on: its neighbours are answered over the link instead of into the tunnel,
+/// and with no gateway to go through, nothing gets past the VPN to the internet.
+#[cfg(target_os = "android")]
+pub(crate) fn keep_to_subnet(socket: &impl AsSocket, name: &str, ip: IpAddr) {
+    use nix::sys::socket::{setsockopt, sockopt::DontRoute};
+    use std::os::fd::AsRawFd;
+    // The gateway goes first: a socket on the link that still had one would go around the VPN.
+    if ip.is_ipv4()
+        && routed_from(ROUTE_PROBE_V4) != Some(ip)
+        && setsockopt(socket.as_fd().as_raw_fd(), DontRoute, &true).is_ok()
+    {
+        let _ = socket2::SockRef::from(socket).bind_device(Some(name.as_bytes()));
+    }
+}
+
+/// The address the kernel sends from toward `remote`, None when it has no route there. Nothing is sent.
+fn routed_from(remote: SocketAddr) -> Option<IpAddr> {
+    let unspecified =
+        if remote.is_ipv6() { IpAddr::V6(Ipv6Addr::UNSPECIFIED) } else { IpAddr::V4(Ipv4Addr::UNSPECIFIED) };
+    let socket = std::net::UdpSocket::bind((unspecified, 0)).ok()?;
+    socket.connect(remote).ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+/// The physical link whose own IPv4 subnet `remote`, another device, is on.
+#[cfg(any(target_os = "android", all(test, unix)))]
+fn beside(interfaces: Vec<interfaces::Interface>, remote: IpAddr) -> Option<interfaces::Interface> {
+    let IpAddr::V4(remote) = remote.to_canonical() else { return None };
+    interfaces.into_iter().filter(|link| link.running && is_physical(&link.name, link.ip)).find(|link| {
+        matches!((link.ip, link.netmask), (IpAddr::V4(ip), Some(mask)) if ip != remote && same_subnet(ip, remote, mask))
+    })
+}
+
+#[cfg(any(target_os = "android", all(test, unix)))]
+pub(crate) fn same_subnet(a: Ipv4Addr, b: Ipv4Addr, netmask: Ipv4Addr) -> bool {
+    a & netmask == b & netmask
+}
+
 /// Unicast addresses a peer or STUN server can live at: leaves out link-local, loopback, broadcast, multicast, and
 /// `198.18.0.0/15` (RFC 2544 benchmarking space, repurposed by TUN proxies such as Mihomo for Fake-IP).
 pub(crate) fn is_usable_ip(ip: IpAddr) -> bool {
@@ -156,9 +203,14 @@ fn physical(addresses: impl IntoIterator<Item = (String, IpAddr)>, include_loopb
     let mut seen = HashSet::new();
     addresses
         .into_iter()
-        .filter(|(name, ip)| (include_loopback && ip.is_loopback()) || (is_physical_interface(name) && is_usable_ip(*ip)))
+        .filter(|(name, ip)| (include_loopback && ip.is_loopback()) || is_physical(name, *ip))
         .filter(|(_, ip)| seen.insert(*ip))
         .collect()
+}
+
+/// Whether the interface called `name` is a physical link and `ip`, its address, one a peer can reach it at.
+pub(crate) fn is_physical(name: &str, ip: IpAddr) -> bool {
+    is_physical_interface(name) && is_usable_ip(ip)
 }
 
 fn is_physical_interface(name: &str) -> bool {
@@ -215,6 +267,36 @@ mod tests {
         }
         for rejected in ["0.0.0.0", "127.0.0.1", "169.254.10.20", "198.18.0.1", "198.19.255.254", "::", "::1", "fe80::1"] {
             assert!(!is_usable_ip(rejected.parse().unwrap()), "{rejected} should be rejected");
+        }
+    }
+
+    /// The addresses of an Android phone on Wi-Fi with a VPN on.
+    #[test]
+    #[cfg(unix)]
+    fn a_neighbour_is_on_a_physical_links_own_subnet() {
+        let link = |remote: &str| {
+            let interfaces = [
+                ("lo", "127.0.0.1", "255.0.0.0"),
+                ("tun0", "10.8.0.2", "255.255.255.0"),
+                ("wlan0", "192.168.31.131", "255.255.255.0"),
+            ]
+            .into_iter()
+            .map(|(name, ip, netmask)| interfaces::Interface {
+                name: name.to_owned(),
+                index: Some(1),
+                ip: ip.parse().unwrap(),
+                netmask: Some(netmask.parse().unwrap()),
+                running: true,
+            })
+            .collect();
+            beside(interfaces, remote.parse().unwrap()).map(|link| link.name)
+        };
+        for neighbour in ["192.168.31.254", "::ffff:192.168.31.254"] {
+            assert_eq!(link(neighbour).as_deref(), Some("wlan0"), "{neighbour}");
+        }
+        // This phone itself, the VPN's own subnet, another subnet of the network, the internet, loopback, IPv6.
+        for other in ["192.168.31.131", "10.8.0.1", "192.168.32.4", "223.5.5.5", "127.0.0.1", "fd00::1"] {
+            assert_eq!(link(other), None, "{other}");
         }
     }
 

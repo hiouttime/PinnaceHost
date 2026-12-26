@@ -16,6 +16,9 @@ use super::{MAX_MAPPINGS, MAX_PEER_ENDPOINTS, PROBE_COOLDOWN};
 const DIRECT_PATH_TTL: Duration = Duration::from_secs(40);
 /// A ping unanswered this long is given up.
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
+/// The direct path gives way once a ping over it is unanswered this long with nothing heard over it since: longer than
+/// a slow round trip, and short enough that a peer back on new sockets is answered before it gives up.
+const PONG_WAIT: Duration = Duration::from_millis(1500);
 
 /// A UDP flow to a peer: from our socket `lane` of the address's family, to one of its addresses. A router with several
 /// lines puts each flow on one of them, by its addresses and ports.
@@ -130,9 +133,14 @@ impl PeerSlot {
         }
     }
 
-    /// The direct path: the best flow, while it is heard over.
+    /// The direct path: the best flow, while it is heard over and answers our pings.
     pub(super) fn active_direct(&self) -> Option<Flow> {
-        self.best.filter(|best| self.flows.iter().any(|s| s.flow == *best && s.is_live()))
+        let best = self.best?;
+        let stat = self.flows.iter().find(|s| s.flow == best && s.is_live())?;
+        let unanswered = |(_, flow, at): &([u8; 12], Flow, Instant)| {
+            *flow == best && *at > stat.heard && at.elapsed() >= PONG_WAIT
+        };
+        (!self.pings.iter().any(unanswered)).then_some(best)
     }
 
     /// A probe round's pings, each with a new transaction: from every socket of an address's family to each address
@@ -150,14 +158,14 @@ impl PeerSlot {
         flows.dedup();
         let now = Instant::now();
         self.pings.retain(|(_, _, at)| now - *at < PING_TIMEOUT);
-        flows
-            .into_iter()
-            .map(|flow| {
-                let tx_id = rand::random();
-                self.pings.push((tx_id, flow, now));
-                (flow, tx_id)
-            })
-            .collect()
+        self.ping(flows, now)
+    }
+
+    /// Notes a ping over each of `flows`, sent at `now`, giving each its transaction.
+    fn ping(&mut self, flows: Vec<Flow>, now: Instant) -> Vec<(Flow, [u8; 12])> {
+        let pings: Vec<(Flow, [u8; 12])> = flows.into_iter().map(|flow| (flow, rand::random())).collect();
+        self.pings.extend(pings.iter().map(|&(flow, tx_id)| (tx_id, flow, now)));
+        pings
     }
 
     /// The peer's pong to our ping `tx_id` came over `arrival`, which is heard over. The flow pinged is timed, and
@@ -178,13 +186,28 @@ impl PeerSlot {
         self.sync_path();
     }
 
-    /// The peer was heard over `flow` by its ping, or by WireGuard `data`. The flow takes the direct path when there is
-    /// none, and data takes it over from another flow when no flow to its address has been timed lately: the peer
-    /// roamed there. True then, so a probe round times it; a ping can't do that, as the peer pings every address we
-    /// advertise.
-    pub(super) fn heard_over(&mut self, flow: Flow, data: bool) -> bool {
+    /// The peer pinged us over `flow`: gives the pings to send in return. A ping shows only the way in. Under a VPN
+    /// that takes all we send, the LAN still reaches us and our answers never get back, so a flow becomes a path by our
+    /// own ping's pong. A flow new to us may also mean the peer left the direct path's, so that one is pinged too. A
+    /// flow with a ping on its way gets no other.
+    pub(super) fn pinged_over(&mut self, flow: Flow) -> Vec<(Flow, [u8; 12])> {
+        if self.flows.iter().any(|s| s.flow == flow && s.is_live()) {
+            return Vec::new();
+        }
+        let now = Instant::now();
+        self.pings.retain(|(_, _, at)| now - *at < PING_TIMEOUT);
+        let mut flows = vec![flow];
+        flows.extend(self.active_direct());
+        flows.retain(|flow| !self.pings.iter().any(|(_, pinged, _)| pinged == flow));
+        self.ping(flows, now)
+    }
+
+    /// The peer's WireGuard data came over `flow`, which it sends over once a ping of its own was answered there. The
+    /// flow takes the direct path when there is none, or from another flow when no flow to its address has been timed
+    /// lately: the peer roamed there. True then, so a probe round times it.
+    pub(super) fn heard_over(&mut self, flow: Flow) -> bool {
         self.heard(flow, Instant::now());
-        let roamed = data && !self.flows.iter().any(|s| s.flow.addr == flow.addr && s.rtts.rtt().is_some());
+        let roamed = !self.flows.iter().any(|s| s.flow.addr == flow.addr && s.rtts.rtt().is_some());
         let take = self.best != Some(flow) && (roamed || self.active_direct().is_none());
         if take {
             self.set_best(flow);
@@ -418,8 +441,8 @@ mod tests {
     fn a_probe_round_pings_each_address_from_every_socket_of_its_family_and_each_flow_heard() {
         let v6 = SocketAddr::new(IpAddr::V6("2001:db8::2".parse().unwrap()), 41641);
         let mut slot = slot(vec![ep(1), v6]);
-        slot.heard_over(Flow { lane: 1, addr: ep(1) }, false);
-        slot.heard_over(Flow { lane: 0, addr: ep(9) }, true);
+        slot.heard_over(Flow { lane: 1, addr: ep(1) });
+        slot.heard_over(Flow { lane: 0, addr: ep(9) });
         let mut flows: Vec<Flow> = slot.ping_round([3, 1]).into_iter().map(|(flow, _)| flow).collect();
         flows.sort();
         let want = [(0, ep(1)), (0, ep(9)), (0, v6), (1, ep(1)), (2, ep(1))];
@@ -453,13 +476,45 @@ mod tests {
         slot.ping_round([2, 0]);
         pong(&mut slot, timed, 25);
         // A ping from a new address, or data over another socket to a timed one, leaves the path be.
-        assert!(!slot.heard_over(Flow { lane: 0, addr: ep(9) }, false));
-        assert!(!slot.heard_over(Flow { lane: 1, addr: ep(1) }, true));
+        slot.pinged_over(Flow { lane: 0, addr: ep(9) });
+        assert!(!slot.heard_over(Flow { lane: 1, addr: ep(1) }));
         assert_eq!(slot.active_direct(), Some(timed));
         let roamed = Flow { lane: 1, addr: ep(9) };
-        assert!(slot.heard_over(roamed, true));
+        assert!(slot.heard_over(roamed));
         assert_eq!(slot.active_direct(), Some(roamed));
-        assert!(!slot.heard_over(roamed, true), "already there");
+        assert!(!slot.heard_over(roamed), "already there");
+    }
+
+    #[test]
+    fn a_flow_the_peer_only_pings_over_is_pinged_back_and_becomes_the_path_by_its_pong() {
+        let mut slot = slot(Vec::new());
+        let lan = Flow { lane: 0, addr: ep(1) };
+        assert_eq!(slot.pinged_over(lan).into_iter().map(|(flow, _)| flow).collect::<Vec<_>>(), vec![lan]);
+        assert!(slot.pinged_over(lan).is_empty(), "one ping back is on its way");
+        assert_eq!(slot.active_direct(), None, "nothing shows our answers get out over it");
+        pong(&mut slot, lan, 20);
+        assert_eq!(slot.active_direct(), Some(lan));
+        assert!(slot.pinged_over(lan).is_empty(), "known both ways");
+    }
+
+    #[test]
+    fn a_peer_back_on_a_new_socket_takes_the_path_from_the_one_that_no_longer_answers() {
+        let mut slot = slot(vec![ep(1)]);
+        let (old, new) = (Flow { lane: 0, addr: ep(1) }, Flow { lane: 0, addr: ep(2) });
+        slot.ping_round([1, 0]);
+        pong(&mut slot, old, 20);
+        slot.flows[0].heard -= Duration::from_secs(10);
+        assert_eq!(slot.pinged_over(new).into_iter().map(|(flow, _)| flow).collect::<Vec<_>>(), vec![new, old]);
+        pong(&mut slot, new, 20);
+        assert_eq!(slot.active_direct(), Some(old), "its ping may still be answered");
+        slot.pings[0].2 -= PONG_WAIT;
+        assert_eq!(slot.active_direct(), None);
+        assert!(!slot.heard_over(new), "timed already");
+        assert_eq!(slot.active_direct(), Some(new));
+        // Heard again after its ping, the old flow would have kept the path.
+        slot.best = Some(old);
+        slot.heard(old, Instant::now());
+        assert_eq!(slot.active_direct(), Some(old));
     }
 
     #[test]

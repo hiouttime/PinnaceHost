@@ -322,12 +322,11 @@ impl TailnetNode {
         match msg {
             ProbeMessage::Ping { tx_id, .. } => {
                 if let Some(flow) = udp_src {
-                    if let Some(slot) = self.lock_overlay().learn_disco(sender_disco, nk) {
-                        slot.heard_over(flow, false);
-                    }
+                    let back = self.lock_overlay().learn_disco(sender_disco, nk).map(|slot| slot.pinged_over(flow));
                     if let Some(wire) = self.seal(&sender_disco, &ProbeMessage::Pong { tx_id, src: flow.addr }) {
                         self.send_udp_nowait(flow, wire);
                     }
+                    self.ping_flows(&sender_disco, back.unwrap_or_default());
                 } else if let Some((region_id, _)) = derp_src {
                     let src = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
                     if let Some(wire) = self.seal(&sender_disco, &ProbeMessage::Pong { tx_id, src }) {

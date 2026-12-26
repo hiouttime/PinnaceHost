@@ -323,7 +323,8 @@ impl Route {
     ///
     /// The packet counts toward the video backlog until QUIC has taken all of it, or its stream is reset. Counted until
     /// the client acknowledged it, one large picture held up the next few for a round trip each; the wait for the
-    /// acknowledgement is the network's queue, which the client's reports show.
+    /// acknowledgement is the network's queue, which the client's reports show. `Sender::video_in_flight` counts it
+    /// until then.
     async fn send_video(&self, frame: Frame) -> Result<(), Error> {
         if frame.payload.first() == Some(&1) {
             self.keyframes.send_modify(|count| *count += 1);
@@ -333,6 +334,7 @@ impl Route {
         let mut replaced = self.keyframes.subscribe();
         let link = self.link.clone();
         link.video_backlog.fetch_add(frame.payload.len(), Ordering::Relaxed);
+        link.video_unacknowledged.fetch_add(frame.payload.len(), Ordering::Relaxed);
         tokio::spawn(async move {
             let (header, payload) = frame.wire();
             let mut chunks = [Bytes::copy_from_slice(&header), payload];
@@ -351,6 +353,7 @@ impl Route {
                     _ = delivered => false,
                     changed = replaced.changed() => changed.is_ok(),
                 };
+            link.video_unacknowledged.fetch_sub(frame.payload.len(), Ordering::Relaxed);
             if reset {
                 let _ = stream.reset(VarInt::from_u32(0));
             }

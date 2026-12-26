@@ -412,19 +412,20 @@ async fn quic_carrier_hands_video_on_in_sequence_order() {
     for frame in &pictures {
         accepted.send(frame.clone()).await.unwrap();
     }
+    let sender = accepted.sender();
+    assert_eq!(sender.video_in_flight(), pictures.iter().map(|frame| frame.payload.len()).sum::<usize>());
     for expected in &pictures {
         let frame = after_bottle(&mut connected).await;
         assert_eq!(sequence(&frame), sequence(expected));
         assert_eq!(&frame, expected);
     }
-    let sender = accepted.sender();
     for _ in 0..100 {
-        if sender.video_backlog() == 0 {
+        if sender.video_in_flight() == 0 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(sender.video_backlog(), 0);
+    assert_eq!((sender.video_backlog(), sender.video_in_flight()), (0, 0));
 }
 
 #[tokio::test]
@@ -686,13 +687,18 @@ async fn quic_update_stream_delivers_the_last_stage_after_the_host_drops_the_req
 async fn an_echo_goes_back_by_its_way_and_teaches_nothing() {
     struct Replies(Mutex<Vec<(SocketAddr, Vec<u8>)>>);
     impl Reply for Replies {
-        fn reply(&self, to: SocketAddr, datagram: &[u8]) {
+        fn reply(&self, to: SocketAddr, datagram: &[u8]) -> std::io::Result<()> {
             self.0.lock().unwrap().push((to, datagram.to_vec()));
+            Ok(())
         }
     }
     let replies = Arc::new(Replies(Mutex::new(Vec::new())));
     let way: Arc<dyn Reply> = replies.clone();
-    let port = Port::new(None);
+    let port = Port::new(
+        None,
+        #[cfg(target_os = "android")]
+        None,
+    );
     let from: SocketAddr = "192.0.2.1:4000".parse().unwrap();
 
     let echo = super::echo(7);

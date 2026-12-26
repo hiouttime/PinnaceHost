@@ -8,10 +8,15 @@ pub(crate) struct Interface {
     /// The system's name for the interface: `en0` on a Mac, the adapter's name for people (`Ethernet`, `Wi-Fi`) on
     /// Windows.
     pub name: String,
-    /// The interface's index, for scoping a socket to it; only Windows reads it from here, Unix asks by name.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// The interface's index, for scoping a socket to it; only Windows and Android read it from here, the others ask by
+    /// name.
+    #[cfg_attr(not(any(windows, target_os = "android")), allow(dead_code))]
     pub index: Option<u32>,
     pub ip: IpAddr,
+    /// The mask of the subnet an IPv4 address is in; only Android reads it.
+    #[cfg(unix)]
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub netmask: Option<std::net::Ipv4Addr>,
     /// Turned on and carrying traffic.
     pub running: bool,
 }
@@ -71,6 +76,10 @@ pub(crate) fn all() -> Vec<Interface> {
             Some(Interface {
                 index: nix::net::if_::if_nametoindex(ifa.interface_name.as_str()).ok(),
                 ip,
+                netmask: ifa.netmask.as_ref().and_then(sockaddr_ip).and_then(|mask| match mask {
+                    IpAddr::V4(mask) => Some(mask),
+                    IpAddr::V6(_) => None,
+                }),
                 running: ifa.flags.contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING),
                 name: ifa.interface_name,
             })

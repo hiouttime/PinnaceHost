@@ -21,6 +21,7 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
+use super::link::reach_neighbour;
 use super::{
     Connection, Error, HANDSHAKE_TIMEOUT, Inbound, InboundQueue, PORT, PathKind, PathUpdater, QUIC_HEAD_START,
     UpdateStream, Writable, echo, echoed, endpoint_config, quic, stream,
@@ -769,7 +770,9 @@ struct Udp {
 
 async fn bind(remote: SocketAddr) -> io::Result<UdpSocket> {
     let local: IpAddr = if remote.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
-    UdpSocket::bind((local, 0)).await
+    let socket = UdpSocket::bind((local, 0)).await?;
+    reach_neighbour(&socket, remote.ip());
+    Ok(socket)
 }
 
 impl Udp {
