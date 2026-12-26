@@ -1,79 +1,193 @@
-# Contributing to Pinnace Host
+# Development & Contributing Guide
 
-Thanks for helping. Issues and pull requests are welcome in English or Chinese (欢迎使用中文或英文).
+English | [简体中文](CONTRIBUTING.zh-CN.md)
 
-## Reporting a bug
+Thanks for helping build Pinnace Host. Issues and pull requests are welcome in English or Chinese.
+
+## Reporting Bugs & Security Issues
 
 Open an [issue](https://github.com/hiouttime/PinnaceHost/issues) with:
+- Host OS/version and device/app version;
+- How the devices connect (same network, iCloud, Tailscale / Headscale, or Cloudflare);
+- Steps taken, expected behavior, and actual behavior;
+- Host logs if available (on macOS, filter Console.app by `PinnaceHost`; for camera issues, also `.pinnace.host.camera`). Review logs before posting, as they may contain device names and network addresses.
 
-- your Mac model and macOS version, and the phone and Pinnace app version;
-- how the phone connects: same network, or from elsewhere through Cloudflare;
-- what you did, what you expected, and what happened;
-- the host's log, if you can: in Console, filter by the process `PinnaceHost` (for camera problems, also the
-  extension's process, whose name ends in `.pinnace.host.camera`).
+**Security issues** — anything that allows unauthorized pairing, connection, or screen unlock — must not be posted in public issues. Email [hello@pinnace.app](mailto:hello@pinnace.app) instead.
 
-Logs can carry device names and network addresses; look them over before you post them.
+---
 
-**Security issues** — anything that lets a device connect, pair or unlock without the user's say — please don't
-report in a public issue. Email [hello@pinnace.app](mailto:hello@pinnace.app) instead.
+## Architecture & Repository Layout
 
-## Sending a change
+### Module Graph
 
-1. For anything bigger than a small fix, open an issue first, so we can agree on the approach before you put in the
-   work.
-2. Fork the repository and build it as the [README](README.md#build-from-source) describes. Sign with your own team in
-   `Mac/Config/Local.xcconfig`; never commit it, or a team ID, bundle id or Cloudflare client of your own.
-3. Keep a pull request to one change, and say in its description what it changes and how you checked it.
-4. Run the tests:
+```text
+Protocol/v1.md (+ vectors/v1.json)
+  │
+  ▼
+Core/ (pinnace-core — #![forbid(unsafe_code)])
+  │   frames · P-256 identity · TLS 1.3 / QUIC (X25519MLKEM768) · ICE · PathGroup
+  │   userspace Tailscale/Headscale · cross-platform remote path utilities
+  ▼
+Core/protocol/ (pinnace-protocol)
+  │   deterministic CBOR codec · SPAKE2 pairing · bitrate control · NAT probe · Cloudflare D1/TURN
+  ▼
+Core/host/ (pinnace-host-common)
+  │   trust & admission state machine · connection limits · privacy cover · Opus audio
+  │   cross-platform AgentHub & official coding-agent adapters (agents/, used by Mac & Windows)
+  ├──► Windows/   Rust + Slint tray/setup UI + SudoVDA virtual display driver
+  ├──► Android/   Rust host daemon + Jetpack Compose APK/IME + app_process Java service
+  ▼
+Core/ffi/ (pinnace-ffi — UniFFI bindings)
+  └──► Apple/     PinnaceCore (xcframework + Swift bindings) & PinnaceProtocol (+ PinnaceCloudflare)
+         └──► Mac/   PinnaceHost menu bar app · PinnaceHostKit · PinnaceCamera · PinnaceMic
+```
 
+### Directory Structure
+
+```text
+Protocol/                     Authoritative wire protocol v1 specification (v1.md) & test vectors (vectors/v1.json)
+Core/                         pinnace-core safe Rust transport, tailnet, ICE/QUIC, and path utilities
+  protocol/                   pinnace-protocol: CBOR wire codec, SPAKE2 pairing, bitrate control, NAT & Cloudflare
+  host/                       pinnace-host-common: shared admission/trust, audio, remote access, and Rust AgentHub
+  ffi/                        pinnace-ffi: UniFFI bindings for Swift and Kotlin (build-apple.sh builds Apple xcframework)
+  bindgen/                    Standalone uniffi-bindgen CLI crate
+Apple/                        Shared Swift packages
+  PinnaceCore/                Generated Swift package & xcframework wrapping pinnace-ffi
+  PinnaceProtocol/            Swift protocol helpers, pairing schedule, CloudKit signaling & PinnaceCloudflare
+Mac/                          macOS Host
+  PinnaceHost.xcodeproj       Universal macOS menu bar app project (Apple silicon + Intel)
+  PinnaceHost/                App lifecycle, RelaySession, remote connectivity, device trust, setup & menu bar UI
+  PinnaceHostKit/             Virtual displays, ScreenCaptureKit HEVC/AAC-ELD capture, input, menus, Touch Bar,
+                              Xcode Simulator streaming (Simulators/ + SimulatorBridge/), macOS agent hooks
+  PinnaceCamera/              Core Media I/O camera system extension
+  PinnaceMic/                 CoreAudio virtual microphone plug-in (with standalone test Harness/)
+  Config/  scripts/           xcconfigs/entitlements; install.sh, package.sh, check-mic-driver.sh,
+                              forget-displays.swift, check-localization.py
+Windows/                      Windows Host in Rust + Slint UI, SudoVDA virtual display driver, network test probe/
+Android/                      Android Host Gradle project: app/ (Compose + IME), core/ (Rust), platform/ (app_process)
+```
+
+Dependencies flow strictly one way: `Windows/` and `Android/` build on `Core/`, `Core/protocol/`, and `Core/host/`; on Apple platforms, `PinnaceHost` uses `PinnaceHostKit` and `PinnaceProtocol`, and `PinnaceProtocol` depends only on `PinnaceCore` and Apple system frameworks.
+
+---
+
+## Building from Source
+
+### macOS
+
+Requires **Xcode 27.2+** (Swift 6.2) and **Rust stable** from [rustup](https://rustup.rs):
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+git clone https://github.com/hiouttime/PinnaceHost.git
+cd PinnaceHost
+Mac/scripts/install.sh
+```
+
+- `Mac/scripts/install.sh` compiles the Rust core and macOS app, replaces `/Applications/PinnaceHost.app` in place with a consistent signature so macOS permissions carry over, and opens it.
+- To build directly in Xcode, run `Core/ffi/build-apple.sh` once first (and after any `Core/` change) to generate `Apple/PinnaceCore`, then open `Mac/PinnaceHost.xcodeproj`. If `xcode-select` points to Command Line Tools, prefix raw `xcodebuild` and `swift` commands with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` (scripts do this automatically).
+- `Mac/scripts/package.sh` builds a Developer ID signed, notarized universal DMG in `Mac/.build/`.
+
+**Local Signing (`Mac/Config/Local.xcconfig`, gitignored):**
+
+Put your own signing team in `Mac/Config/Local.xcconfig`—never commit your personal team ID, bundle ID prefix, or OAuth client ID:
+
+```xcconfig
+DEVELOPMENT_TEAM = ABCDE12345
+PINNACE_BUNDLE_ID_PREFIX = com.yourname
+PINNACE_HOST_ENTITLEMENTS = $(SRCROOT)/Config/Local.entitlements
+PINNACE_CLOUDFLARE_CLIENT_ID = your_oauth_client_id
+```
+
+- `com.apple.developer.system-extension.install` in your entitlements enables installing `PinnaceCamera` (requires a paid Apple Developer team and running the app from `/Applications`; macOS upgrades installed system extensions only when `CURRENT_PROJECT_VERSION` increases, which `install.sh` increments automatically). Check extension status via `systemextensionsctl list`.
+- CloudKit container entitlements (`com.apple.developer.icloud-container-identifiers` and `com.apple.developer.icloud-services`) enable same-account iCloud trust and P2P signaling.
+- `PINNACE_CLOUDFLARE_CLIENT_ID` enables Cloudflare OAuth sign-in (embedded Tailscale / Headscale requires no extra flags).
+
+### Windows
+
+On Windows 10 or 11 with Rust stable:
+
+```powershell
+cd Windows
+cargo build --release
+```
+
+Set `PINNACE_CLOUDFLARE_CLIENT_ID` in the build or runtime environment to enable Cloudflare sign-in. Virtual displays use the SudoVDA driver in `Windows/drivers/sudovda/`; without it, the host captures the physical monitor.
+
+### Android
+
+Requires Android SDK, NDK `30.0.16248370`, `cargo-ndk`, JDK 21, and `rustup target add aarch64-linux-android`:
+
+```sh
+cd Android
+./gradlew :app:assembleDebug
+scripts/run.sh --pair
+```
+
+The host runs without root as the `shell` user, started on-device via Wireless Debugging / Shizuku or over ADB with `scripts/run.sh`. Set `PINNACE_CLOUDFLARE_CLIENT_ID` at build time to enable Cloudflare sign-in.
+
+---
+
+## Wire Protocol & Testing
+
+### Protocol Changes
+
+[`Protocol/v1.md`](Protocol/v1.md) is authoritative: where an implementation disagrees with the spec, the spec wins. Except for video NAL units (parsed in place without extra copies, section 7), all messages and payloads use the single deterministic CBOR codec in `Core/protocol/src/codec`. See [`Core/README.md`](Core/README.md) for crate internals.
+
+Any wire format change must update all of the following in the same pull request:
+1. `Protocol/v1.md`;
+2. The Rust codec in `Core/protocol/src/codec` (and `Core/src/wire.rs`), with Swift/Kotlin UniFFI bindings rebuilt;
+3. Canonical examples in `Core/ffi/tests/vectors.rs` and regenerated `Protocol/vectors/v1.json`:
    ```sh
-   (cd Apple/PinnaceProtocol && swift test)
-   (cd Mac/PinnaceHostKit && swift test)
-   (cd Core && cargo test)
+   (cd Core && PINNACE_WRITE_VECTORS=1 cargo test -p pinnace-ffi --test vectors vectors_file_is_what_the_encoders_write)
    ```
+4. `Apple/PinnaceProtocol` wrappers and all host consumers.
 
-   For anything the phone sees, also try it with a real phone: tests don't cover streaming, input or windows.
+### Running Tests
 
-### Protocol changes
+```sh
+(cd Core && cargo test)                          # Rust transport, tailnet, codec, host admission & AgentHub
+(cd Apple/PinnaceCore && swift test)             # Generated UniFFI Swift bindings
+(cd Apple/PinnaceProtocol && swift test)         # Swift protocol wrappers & Cloudflare client
+(cd Mac/PinnaceHostKit && swift test)            # macOS display, input, windowing & agent integration
+Mac/scripts/check-mic-driver.sh                  # Test PinnaceMic CoreAudio plug-in without installing it
+python3 Mac/scripts/check-localization.py        # Verify all 6 languages across String Catalogs and Swift files
+```
 
-[`Protocol/v1.md`](Protocol/v1.md) is the source of truth for what goes between client and host. A change to the wire
-format updates, in the same pull request:
+For user-visible streaming, input, or windowing changes, test with a real client device as well.
 
-- the spec;
-- the Rust codec in `Core/` (`ffi/src/codec`, `src/wire.rs`), with the Swift and Kotlin bindings regenerated;
-- the examples in `Core/ffi/tests/vectors.rs`, one for every new case, and the test vectors regenerated from them with
-  `PINNACE_WRITE_VECTORS=1 cargo test -p pinnace-ffi --test vectors vectors_file_is_what_the_encoders_write` in `Core/`;
-- whatever in `Apple/PinnaceProtocol` wraps the change, so `cargo test` and `swift test` both pass against the new vectors.
+---
 
-### Text and languages
+## Code Conventions & Private macOS Interfaces
 
-The host follows the Mac's language; there is no picker in the app. English is the source language and the fallback.
-It ships in English, Simplified Chinese, Traditional Chinese, Japanese, Russian and Turkish.
+### Text & Localization
 
-- Interface text lives in String Catalogs, one table per feature: `Mac/PinnaceHost/Localization/<Table>.xcstrings`, and
-  `Sources/<Target>/Resources/` in a package. Add a string by hand in Xcode with a lowerCamelCase key, and use the
-  symbol Xcode generates: `Text(.Panel.remoteAccess)`, or `String(localized: .Panel.remoteAccess)` where an API
-  takes a `String`. Placeholders are named, `%1$(name)@`, which makes the symbol a function `.Panel.key(name:)`.
-- A package's symbols are internal to it. What another target shows goes out as a `public var message:
-  LocalizedStringResource`, as `Failure.message` does.
-- The host never words a message for the phone. It sends a case (`Failure`, `ThreadState`), and each app words it
-  in its own language. The Mac's own text (app, window and menu names, an agent's words, a system error's detail) is
-  passed through as it is.
-- Logs stay in English.
-- `Mac/scripts/check-localization.py` checks the catalogs and the Swift sources: every string in every language, the
-  same placeholders in each, no interface text left in a literal, and every `.Table.key` used exists. Run it before
-  you send a change that touches text.
+The host follows the system language with English as source and fallback, shipping in six languages: `en`, `zh-Hans`, `zh-Hant`, `ja`, `ru`, and `tr`.
 
-### Code style
+- Keep interface strings in String Catalogs (`Mac/PinnaceHost/Localization/<Table>.xcstrings` or `Sources/<Target>/Resources/`) using manual `lowerCamelCase` keys and named placeholders (`%1$(name)@`), referenced via generated Swift symbols (`Text(.Panel.remoteAccess)`).
+- Hosts never pre-word error prose for clients: send typed protocol cases (`Failure`, `ThreadState`) and let each app localize them. Pass host content (app/window/menu titles, agent output, OS error details) through as-is.
+- Keep log messages in English, and run `python3 Mac/scripts/check-localization.py` before submitting text changes.
 
-- Follow the code around you: Swift 6 strict concurrency, two-space indentation, lines of about 120 columns at most.
-- Doc comments say what a type or function is for and anything surprising about it, not how the code reads.
-- Calls into private system interfaces go in `Mac/PinnaceHostKit/Sources/PinnaceHostKit/System/PrivateAPI.swift`
-  (or the `CGVirtualDisplay` module), and the README's list of them is kept up to date.
-- Don't add analytics, telemetry or any server of our own: the host talks only to the user's devices and the user's
-  own accounts.
+### Code Style
+
+- Follow surrounding code: Swift 6 strict concurrency, 2-space indentation, ~120-column line target; `pinnace-core` forbids `unsafe` code.
+- Write doc comments explaining *what* a type or function is for and anything non-obvious, rather than restating the code.
+- Do not add analytics, telemetry, or first-party servers: Pinnace Host talks only to the user's devices and the user's own accounts.
+- For anything larger than a small fix, open an issue first to align on the design, and keep each pull request focused on a single change.
+
+### Private macOS System Interfaces
+
+The macOS host relies on several unpublished system interfaces (declared in `Mac/PinnaceHostKit/Sources/CGVirtualDisplay`, `SimulatorBridge`, and `Mac/PinnaceHostKit/Sources/PinnaceHostKit/System/PrivateAPI.swift`), so it cannot be sandboxed or distributed on the Mac App Store. Keep this list updated when adding or removing private calls:
+
+- `CGVirtualDisplay` (CoreGraphics) — per-session virtual Retina displays. Every virtual display reuses one of four fixed serial numbers so ColorSync never accumulates stale profiles (`sudo swift Mac/scripts/forget-displays.swift` cleans up profiles left by other tools).
+- `SkyLight` — window notifications, window queries, off-screen window thumbnails, and `CGSCurrentCursorSeed` / `CGSSetConnectionProperty` to read hardware cursor shapes.
+- `CoreDock` (`CoreDockSetAutoHideEnabled` and related calls) — holding Dock settings during a session.
+- `_AXUIElementGetWindow` — mapping Accessibility elements to `CGWindowID`.
+- `TCC` (`TCCAccessPreflight`, `TCCAccessRequest`) — checking and requesting system audio capture permission.
+- `DFRFoundation` (`DFRTouchBarSimulatorCreate`) — populating Touch Bar items on Macs without a physical Touch Bar.
+- `CoreSimulator` (`SimulatorBridge`) — headless Xcode Simulator framebuffer capture and direct touch/button injection.
+- `login` (`SACLockScreenImmediate`) — relocking the Mac cleanly when a session ends.
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the [Apache License 2.0](LICENSE), the same as
-the project.
+By contributing, you agree that your contributions are licensed under the [Apache License 2.0](LICENSE).
