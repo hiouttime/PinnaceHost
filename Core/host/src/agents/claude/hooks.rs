@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, oneshot};
 
-use crate::agents::items::{AgentRequestExt, new_request};
+use crate::agents::items::{AgentRequestExt, ValueExt, new_request};
 use crate::agents::{AgentError, random_uuid};
 
 struct HeldPermission {
@@ -71,16 +71,13 @@ impl ClaudeHooks {
             let index = state
                 .held
                 .iter()
-                .position(|entry| entry.session == session && entry.request.id == request_id)
+                .position(|e| e.session == session && e.request.id == request_id)
                 .ok_or(AgentError::RequestGone)?;
             state.held.remove(index)
         };
         let outcome = verdict(&permission, decision, text, answers)?;
         let body = serde_json::to_vec(&json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PermissionRequest",
-                "decision": outcome,
-            }
+            "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": outcome }
         }))
         .map_err(|error| AgentError::ActionFailed(error.to_string()))?;
         let _ = permission.reply.send(body);
@@ -156,15 +153,12 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<HooksState>>,
         let _ = write_response(&mut stream, b"{}").await;
         return;
     };
-    let (Some(session), Some(tool), Some(input)) = (
-        hook.get("session_id").and_then(Value::as_str),
-        hook.get("tool_name").and_then(Value::as_str),
-        hook.get("tool_input"),
-    ) else {
+    let (Some(session), Some(tool), Some(input)) = (hook.str("session_id"), hook.str("tool_name"), hook.get("tool_input"))
+    else {
         let _ = write_response(&mut stream, b"{}").await;
         return;
     };
-    let suggestions = hook.get("permission_suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
+    let suggestions = hook.arr("permission_suggestions").map(|s| s.to_vec()).unwrap_or_default();
     let request_id = random_uuid();
     let request = claude_request(&request_id, tool, input, !suggestions.is_empty());
     let (reply_tx, mut reply_rx) = oneshot::channel();
@@ -286,15 +280,10 @@ fn claude_request(id: &str, tool: &str, input: &Value, offers_session: bool) -> 
         vec![Decision::Allow, Decision::Deny, Decision::Cancel]
     };
     match tool {
-        "Bash" => new_request(
-            id,
-            RequestKind::Command,
-            input.get("command").and_then(Value::as_str).unwrap_or_default(),
-            approvals,
-        )
-        .with_detail(input.get("description").and_then(Value::as_str).map(ToOwned::to_owned)),
+        "Bash" => new_request(id, RequestKind::Command, input.str_or("command", ""), approvals)
+            .with_detail(input.string("description")),
         "Write" | "Edit" | "MultiEdit" => new_request(id, RequestKind::Edit, proposed_change(input), approvals)
-            .with_targets(input.get("file_path").and_then(Value::as_str).map(|p| vec![p.to_owned()]).unwrap_or_default()),
+            .with_targets(input.string("file_path").into_iter().collect()),
         "AskUserQuestion" => {
             let questions = asked_questions(input);
             let summary = questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("\n");
@@ -304,7 +293,7 @@ fn claude_request(id: &str, tool: &str, input: &Value, offers_session: bool) -> 
         "ExitPlanMode" => new_request(
             id,
             RequestKind::Plan,
-            input.get("plan").and_then(Value::as_str).unwrap_or_default(),
+            input.str_or("plan", ""),
             vec![Decision::Allow, Decision::Deny, Decision::Cancel],
         ),
         _ => new_request(id, RequestKind::Tool, tool, approvals),
@@ -313,65 +302,54 @@ fn claude_request(id: &str, tool: &str, input: &Value, offers_session: bool) -> 
 
 fn asked_questions(input: &Value) -> Vec<AgentQuestion> {
     input
-        .get("questions")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .map(|question| {
-                    let options: Vec<AgentChoice> = question
-                        .get("options")
-                        .and_then(Value::as_array)
-                        .map(|opts| {
-                            opts.iter()
-                                .map(|opt| {
-                                    let label = opt.get("label").and_then(Value::as_str).unwrap_or_default();
-                                    AgentChoice {
-                                        label: label.to_owned(),
-                                        value: label.to_owned(),
-                                        detail: opt.get("description").and_then(Value::as_str).map(ToOwned::to_owned),
-                                        preview: opt.get("preview").and_then(Value::as_str).map(ToOwned::to_owned),
-                                    }
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    AgentQuestion {
-                        kind: if options.is_empty() { FieldKind::Text } else { FieldKind::Choice },
-                        header: question.get("header").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                        text: question.get("question").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                        options,
-                        multiple: question.get("multiSelect").and_then(Value::as_bool).unwrap_or(false),
-                        other: true,
-                        secret: false,
-                        required: true,
-                        preset: None,
-                        min: None,
-                        max: None,
-                        detail: None,
+        .arr("questions")
+        .unwrap_or(&[])
+        .iter()
+        .map(|question| {
+            let options: Vec<AgentChoice> = question
+                .arr("options")
+                .unwrap_or(&[])
+                .iter()
+                .map(|opt| {
+                    let label = opt.str_or("label", "");
+                    AgentChoice {
+                        label: label.to_owned(),
+                        value: label.to_owned(),
+                        detail: opt.string("description"),
+                        preview: opt.string("preview"),
                     }
                 })
-                .collect()
+                .collect();
+            AgentQuestion {
+                kind: if options.is_empty() { FieldKind::Text } else { FieldKind::Choice },
+                header: question.str_or("header", "").to_owned(),
+                text: question.str_or("question", "").to_owned(),
+                options,
+                multiple: question.bool("multiSelect"),
+                other: true,
+                secret: false,
+                required: true,
+                preset: None,
+                min: None,
+                max: None,
+                detail: None,
+            }
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 fn proposed_change(input: &Value) -> String {
-    let mut lines = vec![input.get("file_path").and_then(Value::as_str).unwrap_or_default().to_owned()];
+    let mut lines = vec![input.str_or("file_path", "").to_owned()];
+    let single = [input];
     let edits: Vec<&Value> = input
-        .get("edits")
-        .and_then(Value::as_array)
+        .arr("edits")
         .map(|list| list.iter().collect())
-        .unwrap_or_else(|| vec![input]);
+        .unwrap_or_else(|| single.to_vec());
     for edit in edits {
-        if let Some(old) = edit.get("old_string").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(old) = edit.str("old_string").filter(|s| !s.is_empty()) {
             lines.extend(old.split('\n').map(|line| format!("-{line}")));
         }
-        if let Some(new) = edit
-            .get("new_string")
-            .or_else(|| edit.get("content"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(new) = edit.str("new_string").or_else(|| edit.str("content")).filter(|s| !s.is_empty()) {
             lines.extend(new.split('\n').map(|line| format!("+{line}")));
         }
     }

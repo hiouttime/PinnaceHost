@@ -6,6 +6,7 @@ pub mod watch;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
@@ -22,13 +23,15 @@ use serde_json::{Map, Value, json};
 use tokio::process::Command;
 use tokio::sync::{Mutex, broadcast, mpsc};
 
+use crate::agents::items::ValueExt;
 use crate::agents::jsonrpc::{Incoming, JsonRpcPeer, discover_cli};
 use crate::agents::{
-    AgentError, AgentPlatform, AgentPlugin, ProviderModels, ThreadUpdate, first_line, now_ms, random_uuid,
+    AgentError, AgentPlatform, AgentPlugin, ProviderModels, ThreadUpdate, first_line, home_dir, now_ms, random_uuid,
 };
 use watch::{CodexStatus, ThreadWatch, Turn};
 
 const HISTORY_TURNS: i64 = 40;
+const LIST_PAGES: usize = 2;
 pub const CODEX_BUNDLE_ID: &str = "com.openai.codex";
 pub const APPROVAL_KEY: &str = "approval";
 pub const TIER_KEY: &str = "tier";
@@ -54,14 +57,13 @@ pub struct CodexPlugin {
     socket: Option<PathBuf>,
     rpc: Arc<JsonRpcPeer>,
     state: Mutex<CodexState>,
+    next_watcher: AtomicU64,
     list_tx: broadcast::Sender<()>,
 }
 
 impl CodexPlugin {
     pub fn new(platform: Arc<dyn AgentPlatform>) -> Arc<Self> {
-        let socket = platform
-            .home_dir()
-            .map(|home| home.join(".codex/app-server-control/app-server-control.sock"));
+        let socket = home_dir().map(|home| home.join(".codex/app-server-control/app-server-control.sock"));
         let (rpc, mut incoming_rx) = JsonRpcPeer::new("Codex app-server");
         let (list_tx, _) = broadcast::channel(16);
         let plugin = Arc::new_cyclic(|me| CodexPlugin {
@@ -74,6 +76,7 @@ impl CodexPlugin {
                 written: HashSet::new(),
                 taken: HashSet::new(),
             }),
+            next_watcher: AtomicU64::new(1),
             list_tx,
         });
         let weak = Arc::downgrade(&plugin);
@@ -92,7 +95,7 @@ impl CodexPlugin {
 
     fn cli_path(&self) -> Option<PathBuf> {
         let mut candidates = Vec::new();
-        if let Some(home) = self.platform.home_dir() {
+        if let Some(home) = home_dir() {
             let bin = if cfg!(windows) { "codex.exe" } else { "codex" };
             candidates.push(home.join(".codex/packages/standalone/current/bin").join(bin));
             candidates.push(home.join(".local/bin").join(bin));
@@ -172,15 +175,15 @@ impl CodexPlugin {
                 queued: Vec::new(),
             },
             in_terminal: false,
-            capabilities: self.capabilities(),
-            config_options: self.config_options(),
+            capabilities: codex_capabilities(),
+            config_options: codex_config_options(),
         }
     }
 
     async fn all_threads(&self) -> Result<Vec<CodexThread>, AgentError> {
         let mut latest: HashMap<String, CodexThread> = HashMap::new();
         let mut cursor: Option<String> = None;
-        for _ in 0..10 {
+        for _ in 0..LIST_PAGES {
             let page: Page<CodexThread> = self
                 .call_as("thread/list", json!({ "limit": 60, "sortKey": "updated_at", "cursor": cursor }))
                 .await?;
@@ -256,11 +259,10 @@ impl CodexPlugin {
             watch.rollout_path = rollout_path;
             watch.follower_task = follower_task;
             watch.load(history);
+            watch.senders.retain(|_, tx| !tx.is_closed());
             (watch.snapshot(), watch.senders.values().cloned().collect::<Vec<_>>())
         };
-        for tx in senders {
-            let _ = tx.send(Ok(snapshot.clone())).await;
-        }
+        deliver_update(snapshot, senders).await;
     }
 
     fn spawn_rollout_follower(&self, id: String, path: &str) -> tokio::task::JoinHandle<()> {
@@ -327,12 +329,11 @@ impl CodexPlugin {
             let mut state = self.state.lock().await;
             let Some(watch) = state.watches.get_mut(id) else { return };
             watch.flushing_task = None;
+            watch.senders.retain(|_, tx| !tx.is_closed());
             let Some(update) = watch.take_update() else { return };
             (update, watch.senders.values().cloned().collect::<Vec<_>>())
         };
-        for tx in senders {
-            let _ = tx.send(Ok(update.clone())).await;
-        }
+        deliver_update(update, senders).await;
     }
 
     async fn reload(&self, id: String) {
@@ -373,7 +374,7 @@ impl CodexPlugin {
                 if LIST_EVENTS.contains(&method.as_str()) {
                     let _ = self.list_tx.send(());
                 }
-                let Some(thread_id) = params.get("threadId").and_then(Value::as_str) else { return };
+                let Some(thread_id) = params.str("threadId") else { return };
                 if method == "thread/reverted" {
                     self.reload(thread_id.to_owned()).await;
                     return;
@@ -515,6 +516,41 @@ impl CodexPlugin {
     }
 }
 
+/// Sends `update` to all open watcher channels, avoiding any clone in the common single-watcher case.
+async fn deliver_update(update: ThreadUpdate, mut senders: Vec<mpsc::Sender<Result<ThreadUpdate, AgentError>>>) {
+    if let Some(last) = senders.pop() {
+        for tx in senders {
+            let _ = tx.send(Ok(update.clone())).await;
+        }
+        let _ = last.send(Ok(update)).await;
+    }
+}
+
+fn codex_capabilities() -> Vec<AgentCapability> {
+    vec![
+        AgentCapability::Rename,
+        AgentCapability::Fork,
+        AgentCapability::Compact,
+        AgentCapability::Review,
+        AgentCapability::Revert,
+        AgentCapability::Images,
+    ]
+}
+
+fn codex_config_options() -> Vec<AgentConfigOption> {
+    vec![AgentConfigOption {
+        id: APPROVAL_KEY.into(),
+        role: AgentOptionRole::Approval,
+        label: None,
+        choices: vec![
+            AgentOptionChoice { id: "untrusted".into(), name: "Untrusted".into(), detail: None },
+            AgentOptionChoice { id: "on-request".into(), name: "On request".into(), detail: None },
+            AgentOptionChoice { id: "never".into(), name: "Never".into(), detail: None },
+        ],
+        default_value: Some("on-request".into()),
+    }]
+}
+
 #[async_trait]
 impl AgentPlugin for CodexPlugin {
     fn provider(&self) -> &str {
@@ -526,28 +562,11 @@ impl AgentPlugin for CodexPlugin {
     }
 
     fn capabilities(&self) -> Vec<AgentCapability> {
-        vec![
-            AgentCapability::Rename,
-            AgentCapability::Fork,
-            AgentCapability::Compact,
-            AgentCapability::Review,
-            AgentCapability::Revert,
-            AgentCapability::Images,
-        ]
+        codex_capabilities()
     }
 
     fn config_options(&self) -> Vec<AgentConfigOption> {
-        vec![AgentConfigOption {
-            id: APPROVAL_KEY.into(),
-            role: AgentOptionRole::Approval,
-            label: None,
-            choices: vec![
-                AgentOptionChoice { id: "untrusted".into(), name: "Untrusted".into(), detail: None },
-                AgentOptionChoice { id: "on-request".into(), name: "On request".into(), detail: None },
-                AgentOptionChoice { id: "never".into(), name: "Never".into(), detail: None },
-            ],
-            default_value: Some("on-request".into()),
-        }]
+        codex_config_options()
     }
 
     fn subscribe_list_changes(&self) -> Option<broadcast::Receiver<()>> {
@@ -606,12 +625,12 @@ impl AgentPlugin for CodexPlugin {
                 }
             })
             .collect();
-        Ok(ProviderModels { models, capabilities: self.capabilities(), config_options: self.config_options() })
+        Ok(ProviderModels { models, capabilities: codex_capabilities(), config_options: codex_config_options() })
     }
 
     fn watch(&self, id: String) -> mpsc::Receiver<Result<ThreadUpdate, AgentError>> {
         let (tx, rx) = mpsc::channel(32);
-        let token = random_uuid();
+        let token = self.next_watcher.fetch_add(1, Ordering::Relaxed);
         let plugin = self.arc();
         tokio::spawn(async move {
             let need_load = {
@@ -645,8 +664,8 @@ impl AgentPlugin for CodexPlugin {
                             queued: Vec::new(),
                         },
                         in_terminal: false,
-                        capabilities: plugin.capabilities(),
-                        config_options: plugin.config_options(),
+                        capabilities: codex_capabilities(),
+                        config_options: codex_config_options(),
                     };
                     let mut watch = ThreadWatch::new(placeholder);
                     watch.senders.insert(token, tx);
@@ -840,10 +859,7 @@ fn encode_input(text: &str, images: &[Vec<u8>]) -> Value {
         parts.push(json!({ "type": "text", "text": text }));
     }
     for image in images {
-        parts.push(json!({
-            "type": "image",
-            "url": format!("data:image/jpeg;base64,{}", BASE64.encode(image)),
-        }));
+        parts.push(json!({ "type": "image", "url": format!("data:image/jpeg;base64,{}", BASE64.encode(image)) }));
     }
     Value::Array(parts)
 }

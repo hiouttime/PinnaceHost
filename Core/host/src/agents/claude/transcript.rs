@@ -7,8 +7,8 @@ use std::path::Path;
 use pinnace_protocol::codec::{AgentItem, AgentTodo, AgentUsage, ItemKind, ItemState, QueuedPrompt};
 use serde_json::Value;
 
-use crate::agents::items::{AgentItemExt, ItemLog, clipped_output, new_item};
 use crate::agents::first_line;
+use crate::agents::items::{AgentItemExt, ItemLog, ValueExt, clipped_output, new_item};
 
 const HEAD_BYTES: u64 = 256 * 1024;
 
@@ -82,13 +82,13 @@ impl ClaudeTranscript {
 
     pub fn absorb(&mut self, record: &Value) {
         if self.cwd.is_none() {
-            self.cwd = record.get("cwd").and_then(Value::as_str).map(ToOwned::to_owned);
+            self.cwd = record.string("cwd");
         }
-        if let Some(entrypoint) = record.get("entrypoint").and_then(Value::as_str) {
+        if let Some(entrypoint) = record.str("entrypoint") {
             self.by_desktop = entrypoint.starts_with("claude-desktop");
         }
-        let kind = record.get("type").and_then(Value::as_str).unwrap_or_default();
-        if let Some(mode) = record.get("permissionMode").and_then(Value::as_str)
+        let kind = record.str_or("type", "");
+        if let Some(mode) = record.str("permissionMode")
             && (kind != "permission-mode" || !self.by_desktop)
         {
             self.permission_mode = normalize_permission_mode(mode).map(ToOwned::to_owned);
@@ -99,24 +99,11 @@ impl ClaudeTranscript {
             "system" => self.absorb_system(record),
             "attachment" => self.absorb_attachment(record),
             "queue-operation" => self.absorb_queue_operation(record),
-            "custom-title" => {
-                if let Some(title) = record.get("customTitle").and_then(Value::as_str) {
-                    self.custom_title = Some(title.to_owned());
-                }
-            }
-            "agent-name" => {
-                if let Some(name) = record.get("agentName").and_then(Value::as_str) {
-                    self.agent_name = Some(name.to_owned());
-                }
-            }
+            "custom-title" => self.custom_title = record.string("customTitle").or_else(|| self.custom_title.take()),
+            "agent-name" => self.agent_name = record.string("agentName").or_else(|| self.agent_name.take()),
             "api-request" => {
-                if let Some(effort) = record
-                    .get("params")
-                    .and_then(|v| v.get("output_config"))
-                    .and_then(|v| v.get("effort"))
-                    .and_then(Value::as_str)
-                {
-                    self.effort = Some(effort.to_owned());
+                if let Some(effort) = record.get("params").and_then(|v| v.get("output_config")).and_then(|v| v.string("effort")) {
+                    self.effort = Some(effort);
                 }
             }
             _ => {}
@@ -124,16 +111,13 @@ impl ClaudeTranscript {
     }
 
     fn absorb_user(&mut self, record: &Value) {
-        if record.get("isMeta").and_then(Value::as_bool) == Some(true)
-            || record.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
-            || record.get("origin").and_then(|v| v.get("kind")).and_then(Value::as_str).unwrap_or("human") != "human"
+        if record.bool("isMeta")
+            || record.bool("isCompactSummary")
+            || record.get("origin").and_then(|v| v.str("kind")).unwrap_or("human") != "human"
         {
             return;
         }
-        let (Some(uuid), Some(content)) = (
-            record.get("uuid").and_then(Value::as_str),
-            record.get("message").and_then(|v| v.get("content")),
-        ) else {
+        let (Some(uuid), Some(content)) = (record.str("uuid"), record.get("message").and_then(|v| v.get("content"))) else {
             return;
         };
         match content {
@@ -142,7 +126,7 @@ impl ClaudeTranscript {
                 self.absorb_prompt(uuid, prompt, Vec::new());
             }
             Value::Array(blocks) => {
-                if blocks.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("text")) {
+                if blocks.iter().any(|b| b.str("type") == Some("text")) {
                     self.unread.clear();
                 }
                 self.absorb_user_blocks(uuid, blocks, record.get("toolUseResult"));
@@ -152,29 +136,19 @@ impl ClaudeTranscript {
     }
 
     fn absorb_attachment(&mut self, record: &Value) {
-        let Some(attachment) = record.get("attachment") else { return };
-        if attachment.get("type").and_then(Value::as_str) != Some("queued_command")
-            || attachment.get("commandMode").and_then(Value::as_str) != Some("prompt")
-            || attachment.get("origin").and_then(|v| v.get("kind")).and_then(Value::as_str).unwrap_or("human") != "human"
+        let Some(att) = record.get("attachment") else { return };
+        if att.str("type") == Some("queued_command")
+            && att.str("commandMode") == Some("prompt")
+            && att.get("origin").and_then(|v| v.str("kind")).unwrap_or("human") == "human"
+            && let (Some(uuid), Some(prompt)) = (record.str("uuid"), att.str("prompt"))
         {
-            return;
-        }
-        if let (Some(uuid), Some(prompt)) = (
-            record.get("uuid").and_then(Value::as_str),
-            attachment.get("prompt").and_then(Value::as_str),
-        ) {
             self.absorb_prompt(uuid, prompt, Vec::new());
         }
     }
 
     fn absorb_queue_operation(&mut self, record: &Value) {
-        let (Some(text), Some(time)) = (
-            record.get("content").and_then(Value::as_str),
-            record.get("timestamp").and_then(Value::as_str),
-        ) else {
-            return;
-        };
-        match record.get("operation").and_then(Value::as_str).unwrap_or_default() {
+        let (Some(text), Some(time)) = (record.str("content"), record.str("timestamp")) else { return };
+        match record.str_or("operation", "") {
             "enqueue" if !text.starts_with('<') => {
                 self.unread.push(QueuedPrompt { id: time.to_owned(), text: text.to_owned(), failure: None });
             }
@@ -226,7 +200,7 @@ impl ClaudeTranscript {
 
     fn absorb_user_blocks(&mut self, uuid: &str, blocks: &[Value], result: Option<&Value>) {
         for block in blocks {
-            if block.get("type").and_then(Value::as_str) == Some("tool_result") {
+            if block.str("type") == Some("tool_result") {
                 self.absorb_result(block, result);
             }
         }
@@ -238,8 +212,8 @@ impl ClaudeTranscript {
         }
         let text = blocks
             .iter()
-            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .filter(|b| b.str("type") == Some("text"))
+            .filter_map(|b| b.str("text"))
             .collect::<Vec<_>>()
             .join("\n");
         let images = pics
@@ -252,9 +226,9 @@ impl ClaudeTranscript {
     }
 
     fn absorb_result(&mut self, block: &Value, result: Option<&Value>) {
-        let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else { return };
+        let Some(id) = block.str("tool_use_id") else { return };
         let Some(kind) = self.log.get(id).map(|item| item.kind) else { return };
-        let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
+        let failed = block.bool("is_error");
         let shown = (!failed)
             .then(|| {
                 result.and_then(|value| match kind {
@@ -277,30 +251,27 @@ impl ClaudeTranscript {
     }
 
     fn absorb_assistant(&mut self, record: &Value) {
-        let (Some(uuid), Some(message)) = (record.get("uuid").and_then(Value::as_str), record.get("message")) else {
-            return;
-        };
-        if message.get("model").and_then(Value::as_str) == Some("<synthetic>") {
-            if record.get("isApiErrorMessage").and_then(Value::as_bool) != Some(true) {
+        let (Some(uuid), Some(message)) = (record.str("uuid"), record.get("message")) else { return };
+        if message.str("model") == Some("<synthetic>") {
+            if !record.bool("isApiErrorMessage") {
                 return;
             }
             let text = message
-                .get("content")
-                .and_then(Value::as_array)
-                .map(|blocks| blocks.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
+                .arr("content")
+                .map(|blocks| blocks.iter().filter_map(|b| b.str("text")).collect::<Vec<_>>().join("\n"))
                 .unwrap_or_default();
             let text = if text.is_empty() { "The request failed" } else { &text };
             self.log.upsert(new_item(uuid, ItemKind::Notice, ItemState::Done, text));
             return;
         }
-        if let Some(model) = message.get("model").and_then(Value::as_str) {
-            self.model = Some(model.to_owned());
+        if let Some(model) = message.string("model") {
+            self.model = Some(model);
         }
         if let Some(usage) = message.get("usage") {
             let mut sum = 0i64;
             let mut any = false;
             for key in ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"] {
-                if let Some(val) = usage.get(key).and_then(Value::as_i64) {
+                if let Some(val) = usage.i64(key) {
                     sum += val;
                     any = true;
                 }
@@ -309,48 +280,38 @@ impl ClaudeTranscript {
                 self.usage = Some(AgentUsage { used: sum, window: None });
             }
         }
-        if let Some(blocks) = message.get("content").and_then(Value::as_array) {
-            for (index, block) in blocks.iter().enumerate() {
-                match block.get("type").and_then(Value::as_str).unwrap_or_default() {
-                    "text" => {
-                        let text = block.get("text").and_then(Value::as_str).unwrap_or_default();
-                        if !text.is_empty() {
-                            self.log.upsert(new_item(format!("{uuid}#{index}"), ItemKind::Assistant, ItemState::Done, text));
-                        }
+        for (index, block) in message.arr("content").unwrap_or(&[]).iter().enumerate() {
+            match block.str_or("type", "") {
+                "text" => {
+                    let text = block.str_or("text", "");
+                    if !text.is_empty() {
+                        self.log.upsert(new_item(format!("{uuid}#{index}"), ItemKind::Assistant, ItemState::Done, text));
                     }
-                    "thinking" => {
-                        let thinking = block.get("thinking").and_then(Value::as_str).unwrap_or_default();
-                        if !thinking.is_empty() {
-                            let mut item = new_item(
-                                format!("{uuid}#{index}"),
-                                ItemKind::Reasoning,
-                                ItemState::Done,
-                                first_line(thinking),
-                            );
-                            item.output = Some(thinking.to_owned());
-                            self.log.upsert(item);
-                        }
-                    }
-                    "tool_use" => {
-                        if let (Some(id), Some(name)) = (
-                            block.get("id").and_then(Value::as_str),
-                            block.get("name").and_then(Value::as_str),
-                        ) {
-                            self.log.upsert(tool_item(id, name, block.get("input").unwrap_or(&Value::Null)));
-                        }
-                    }
-                    _ => {}
                 }
+                "thinking" => {
+                    let thinking = block.str_or("thinking", "");
+                    if !thinking.is_empty() {
+                        let mut item = new_item(format!("{uuid}#{index}"), ItemKind::Reasoning, ItemState::Done, first_line(thinking));
+                        item.output = Some(thinking.to_owned());
+                        self.log.upsert(item);
+                    }
+                }
+                "tool_use" => {
+                    if let (Some(id), Some(name)) = (block.str("id"), block.str("name")) {
+                        self.log.upsert(tool_item(id, name, block.get("input").unwrap_or(&Value::Null)));
+                    }
+                }
+                _ => {}
             }
         }
     }
 
     fn absorb_system(&mut self, record: &Value) {
-        let Some(uuid) = record.get("uuid").and_then(Value::as_str) else { return };
-        match record.get("subtype").and_then(Value::as_str).unwrap_or_default() {
+        let Some(uuid) = record.str("uuid") else { return };
+        match record.str_or("subtype", "") {
             "compact_boundary" => self.log.upsert(new_item(uuid, ItemKind::Compaction, ItemState::Done, "")),
             "api_error" => {
-                let text = record.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("The request failed");
+                let text = record.get("error").and_then(|e| e.str("message")).unwrap_or("The request failed");
                 self.log.upsert(new_item(uuid, ItemKind::Notice, ItemState::Done, text));
             }
             _ => {}
@@ -385,15 +346,13 @@ pub fn read_records(
 pub fn pictures<'a>(uuid: &str, blocks: &'a [Value]) -> Vec<(String, &'a Value)> {
     let mut out = Vec::new();
     for block in blocks {
-        match block.get("type").and_then(Value::as_str) {
+        match block.str("type") {
             Some("image") => out.push((uuid.to_owned(), block)),
             Some("tool_result") => {
-                let owner = block.get("tool_use_id").and_then(Value::as_str).unwrap_or_default();
-                if let Some(content) = block.get("content").and_then(Value::as_array) {
-                    for entry in content {
-                        if entry.get("type").and_then(Value::as_str) == Some("image") {
-                            out.push((owner.to_owned(), entry));
-                        }
+                let owner = block.str_or("tool_use_id", "");
+                for entry in block.arr("content").unwrap_or(&[]) {
+                    if entry.str("type") == Some("image") {
+                        out.push((owner.to_owned(), entry));
                     }
                 }
             }
@@ -405,58 +364,36 @@ pub fn pictures<'a>(uuid: &str, blocks: &'a [Value]) -> Vec<(String, &'a Value)>
 
 fn tool_item(id: &str, name: &str, input: &Value) -> AgentItem {
     match name {
-        "Bash" => new_item(
-            id,
-            ItemKind::Command,
-            ItemState::Running,
-            input.get("command").and_then(Value::as_str).unwrap_or_default(),
-        )
-        .with_detail(input.get("description").and_then(Value::as_str).map(ToOwned::to_owned)),
+        "Bash" => new_item(id, ItemKind::Command, ItemState::Running, input.str_or("command", ""))
+            .with_detail(input.string("description")),
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
-            let files = ["file_path", "notebook_path"]
-                .into_iter()
-                .filter_map(|key| input.get(key).and_then(Value::as_str).map(ToOwned::to_owned))
-                .collect();
+            let files = ["file_path", "notebook_path"].into_iter().filter_map(|k| input.string(k)).collect();
             new_item(id, ItemKind::Edit, ItemState::Running, "").with_files(files)
         }
         "TodoWrite" => {
             let todos: Vec<AgentTodo> = input
-                .get("todos")
-                .and_then(Value::as_array)
-                .map(|list| {
-                    list.iter()
-                        .map(|todo| AgentTodo {
-                            text: todo.get("content").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                            state: match todo.get("status").and_then(Value::as_str) {
-                                Some("completed") => ItemState::Done,
-                                Some("in_progress") => ItemState::Running,
-                                _ => ItemState::Pending,
-                            },
-                        })
-                        .collect()
+                .arr("todos")
+                .unwrap_or(&[])
+                .iter()
+                .map(|todo| AgentTodo {
+                    text: todo.str_or("content", "").to_owned(),
+                    state: match todo.str("status") {
+                        Some("completed") => ItemState::Done,
+                        Some("in_progress") => ItemState::Running,
+                        _ => ItemState::Pending,
+                    },
                 })
-                .unwrap_or_default();
+                .collect();
             let state = if todos.iter().all(|t| t.state == ItemState::Done) { ItemState::Done } else { ItemState::Running };
             new_item(id, ItemKind::Todo, state, "").with_todos(todos)
         }
-        "ExitPlanMode" => new_item(
-            id,
-            ItemKind::Plan,
-            ItemState::Running,
-            input.get("plan").and_then(Value::as_str).unwrap_or_default(),
-        ),
+        "ExitPlanMode" => new_item(id, ItemKind::Plan, ItemState::Running, input.str_or("plan", "")),
         "AskUserQuestion" => new_item(id, ItemKind::Tool, ItemState::Running, "AskUserQuestion"),
-        "Task" => new_item(
-            id,
-            ItemKind::Tool,
-            ItemState::Running,
-            input.get("description").and_then(Value::as_str).unwrap_or(name),
-        ),
+        "Task" => new_item(id, ItemKind::Tool, ItemState::Running, input.str_or("description", name)),
         _ => {
             let detail = ["file_path", "path", "pattern", "url", "query"]
                 .into_iter()
-                .find_map(|key| input.get(key).and_then(Value::as_str))
-                .map(ToOwned::to_owned);
+                .find_map(|k| input.string(k));
             new_item(id, ItemKind::Tool, ItemState::Running, name).with_detail(detail)
         }
     }
@@ -464,39 +401,38 @@ fn tool_item(id: &str, name: &str, input: &Value) -> AgentItem {
 
 fn format_answers(result: &Value) -> Option<String> {
     let answers = result.get("answers")?;
-    let questions = result.get("questions")?.as_array()?;
-    let lines: Vec<String> = questions
+    let lines: Vec<String> = result
+        .arr("questions")?
         .iter()
         .filter_map(|q| {
-            let text = q.get("question").and_then(Value::as_str)?;
-            let answer = answers.get(text).and_then(Value::as_str)?;
-            let header = q.get("header").and_then(Value::as_str).unwrap_or(text);
-            Some(format!("{header}: {answer}"))
+            let text = q.str("question")?;
+            let answer = answers.str(text)?;
+            Some(format!("{}: {answer}", q.str_or("header", text)))
         })
         .collect();
     Some(lines.join("\n"))
 }
 
 fn format_diff(result: &Value) -> Option<String> {
-    let path = result.get("filePath").and_then(Value::as_str)?;
-    if let Some(hunks) = result.get("structuredPatch").and_then(Value::as_array)
-        && !hunks.is_empty()
-    {
+    let path = result.str("filePath")?;
+    if let Some(hunks) = result.arr("structuredPatch").filter(|h| !h.is_empty()) {
         let mut lines = vec![path.to_owned()];
         for hunk in hunks {
-            let os = hunk.get("oldStart").and_then(Value::as_i64).unwrap_or(0);
-            let ol = hunk.get("oldLines").and_then(Value::as_i64).unwrap_or(0);
-            let ns = hunk.get("newStart").and_then(Value::as_i64).unwrap_or(0);
-            let nl = hunk.get("newLines").and_then(Value::as_i64).unwrap_or(0);
+            let (os, ol, ns, nl) = (
+                hunk.i64("oldStart").unwrap_or(0),
+                hunk.i64("oldLines").unwrap_or(0),
+                hunk.i64("newStart").unwrap_or(0),
+                hunk.i64("newLines").unwrap_or(0),
+            );
             lines.push(format!("@@ -{os},{ol} +{ns},{nl} @@"));
-            if let Some(patch_lines) = hunk.get("lines").and_then(Value::as_array) {
+            if let Some(patch_lines) = hunk.arr("lines") {
                 lines.extend(patch_lines.iter().filter_map(Value::as_str).map(ToOwned::to_owned));
             }
         }
         return Some(lines.join("\n"));
     }
-    if result.get("type").and_then(Value::as_str) == Some("create")
-        && let Some(content) = result.get("content").and_then(Value::as_str)
+    if result.str("type") == Some("create")
+        && let Some(content) = result.str("content")
     {
         let added: Vec<String> = content.split('\n').map(|line| format!("+{line}")).collect();
         let mut lines = vec![path.to_owned(), format!("@@ -0,0 +1,{} @@", added.len())];
@@ -509,7 +445,7 @@ fn format_diff(result: &Value) -> Option<String> {
 fn result_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
+        Value::Array(blocks) => blocks.iter().filter_map(|b| b.str("text")).collect::<Vec<_>>().join("\n"),
         _ => String::new(),
     }
 }
@@ -562,6 +498,7 @@ fn tagged(name: &str, text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::AgentPlugin;
 
     #[test]
     fn claude_transcript_becomes_items() {
@@ -656,5 +593,26 @@ mod tests {
         );
         transcript.absorb(&serde_json::from_str(r#"{"type":"permission-mode","permissionMode":"auto","sessionId":"s"}"#).unwrap());
         assert_eq!(transcript.permission_mode.as_deref(), Some("manual"));
+    }
+
+    #[test]
+    fn transcript_summary_cache_hits_when_stamp_unchanged() {
+        let dir = std::env::temp_dir().join(format!("pinnace-claude-cache-{}", crate::agents::random_uuid()));
+        let proj = dir.join("projects/demo");
+        std::fs::create_dir_all(&proj).unwrap();
+        let file = proj.join("s1.jsonl");
+        std::fs::write(
+            &file,
+            r#"{"type":"user","uuid":"u1","cwd":"/tmp","message":{"role":"user","content":"Hello cache"}}"#.to_owned() + "\n",
+        )
+        .unwrap();
+        let plugin = crate::agents::claude::ClaudePlugin::with_root(Some(dir.clone()));
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let first = rt.block_on(plugin.threads()).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].title, "Hello cache");
+        let second = rt.block_on(plugin.threads()).unwrap();
+        assert_eq!(second[0].title, "Hello cache");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

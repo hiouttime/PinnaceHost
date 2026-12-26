@@ -43,7 +43,7 @@ pub struct Host {
 impl Host {
     pub fn new(key: String, trust: Arc<Trust>, computer_name: String, user_name: String) -> Arc<Self> {
         let hub = Hub::new();
-        let agents = AgentHub::new(Arc::new(DefaultAgentPlatform), None);
+        let agents = AgentHub::new(Arc::new(DefaultAgentPlatform));
         let host = Arc::new(Host {
             updater: Updater::new(Arc::clone(&hub), Arc::clone(&trust)),
             key,

@@ -1,14 +1,14 @@
 //! Cross-platform coding-agent hub and official-client adapters (`Host/Protocol/v1.md`, section 5.3).
 //!
-//! Pure protocol orchestration, JSON-RPC / WebSocket / stdio framing, transcript parsing, hook servers, and queues live
-//! here so macOS, Windows, Linux, and Android hosts share one implementation. Narrow OS-specific integration (desktop
-//! app UI handoff, PTY hosting, PID start-time checks, and idle-sleep assertions) is injected via [`AgentPlatform`] and
-//! [`TerminalHost`], decoupled from individual agent implementations.
+//! Protocol orchestration, JSON-RPC / WebSocket / stdio framing, interactive POSIX PTY management, PID liveness and
+//! start-time verification, transcript parsing, hook servers, and queues all run natively in Rust. Only desktop GUI
+//! handoff, app bundle icon lookup, and idle-sleep assertions are injected by the host via [`AgentPlatform`].
 
 pub mod claude;
 pub mod codex;
 pub mod items;
 pub mod jsonrpc;
+pub mod pty;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -25,6 +25,12 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 pub use items::clipped_output;
+
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
 
 pub fn random_uuid() -> String {
     let mut bytes = [0u8; 16];
@@ -51,6 +57,56 @@ pub fn now_secs() -> i64 {
 
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Verifies that `pid` is alive and started at or before `started_at_secs` (guarding against PID reuse).
+pub fn process_alive(pid: u32, started_at_secs: i64) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: `proc_bsdinfo` is plain old data filled by `proc_pidinfo` when its return value matches `size`.
+        unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            let got = libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&raw mut info).cast::<libc::c_void>(),
+                size,
+            );
+            got == size && (info.pbi_start_tvsec as i64) <= started_at_secs
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let _ = started_at_secs;
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+    {
+        let _ = (pid, started_at_secs);
+        false
+    }
+}
+
+/// Signals process `pid` to exit (`interrupt` sends `SIGINT` rather than `SIGTERM`).
+pub fn signal_process(pid: u32, interrupt: bool) -> Result<(), AgentError> {
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
+    {
+        let sig = if interrupt { libc::SIGINT } else { libc::SIGTERM };
+        // SAFETY: `libc::kill` sends a standard signal to `pid`.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, sig) };
+        if rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            Ok(())
+        } else {
+            Err(AgentError::ActionFailed(format!("Couldn't signal process {pid}")))
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+    {
+        let _ = (pid, interrupt);
+        Err(AgentError::ReadOnly)
+    }
 }
 
 fn thread_key(provider: &str, id: &str) -> String {
@@ -105,51 +161,24 @@ impl AgentError {
     }
 }
 
-/// Provider-agnostic OS hooks supplied by the host application.
+/// Narrow, provider-agnostic desktop GUI & power hooks supplied by the host application.
 #[async_trait]
 pub trait AgentPlatform: Send + Sync {
-    fn home_dir(&self) -> Option<PathBuf> {
-        std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-    }
-
-    /// Filesystem path of an installed desktop app by platform identifier (e.g. macOS bundle ID), for app icons.
     fn app_path(&self, _app_id: &str) -> Option<String> {
         None
     }
-
-    /// Whether the desktop app `app_id` is currently running.
     fn app_running(&self, _app_id: &str) -> bool {
         false
     }
-
-    /// Asks a running desktop app for `provider` to release its writer lock on thread `id`.
     async fn release_desktop_thread(&self, _provider: &str, _id: &str, _title: &str) -> Result<(), AgentError> {
         Err(AgentError::ReadOnly)
     }
-
-    /// Hands thread `id` back to `provider`'s desktop app.
     async fn restore_desktop_thread(&self, _provider: &str, _id: &str, _title: &str) -> Result<(), AgentError> {
         Err(AgentError::ActionFailed("Desktop handoff isn't supported on this host".into()))
     }
-
-    /// Opens a deep link without bringing the target app to the front.
     async fn open_url(&self, _url: &str) -> Result<(), AgentError> {
         Err(AgentError::ActionFailed("Opening URLs isn't supported on this host".into()))
     }
-
-    /// Whether process `pid` is alive and started at or before `started_at_secs` (guarding against PID reuse).
-    fn process_matches(&self, _pid: u32, _started_at_secs: i64) -> bool {
-        false
-    }
-
-    /// Signals process `pid` to exit (`interrupt` sends SIGINT rather than SIGTERM).
-    fn signal_process(&self, _pid: u32, _interrupt: bool) -> Result<(), AgentError> {
-        Err(AgentError::ReadOnly)
-    }
-
-    /// Updates idle-sleep prevention while any watched thread is actively running or waiting.
     fn set_keep_awake(&self, _awake: bool) {}
 }
 
@@ -157,87 +186,7 @@ pub trait AgentPlatform: Send + Sync {
 #[derive(Debug, Default)]
 pub struct DefaultAgentPlatform;
 
-#[async_trait]
-impl AgentPlatform for DefaultAgentPlatform {
-    fn process_matches(&self, pid: u32, _started_at_secs: i64) -> bool {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            return std::path::Path::new(&format!("/proc/{pid}")).exists();
-        }
-        #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-        {
-            return std::process::Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = pid;
-            false
-        }
-    }
-
-    fn signal_process(&self, pid: u32, interrupt: bool) -> Result<(), AgentError> {
-        #[cfg(unix)]
-        {
-            let sig = if interrupt { "-INT" } else { "-TERM" };
-            let ok = std::process::Command::new("kill")
-                .args([sig, &pid.to_string()])
-                .status()
-                .map_err(|error| AgentError::ActionFailed(error.to_string()))?
-                .success();
-            return if ok {
-                Ok(())
-            } else {
-                Err(AgentError::ActionFailed(format!("Couldn't signal process {pid}")))
-            };
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (pid, interrupt);
-            Err(AgentError::ReadOnly)
-        }
-    }
-}
-
-/// Narrow host-supplied interactive PTY host for CLI-driven agents such as Claude Code.
-#[async_trait]
-pub trait TerminalHost: Send + Sync {
-    async fn pids(&self) -> HashMap<String, u32>;
-    async fn launch_info(&self, id: &str) -> Option<(String, Option<String>)>;
-    async fn spawn(&self, id: &str, folder: &str, mode: Option<String>, args: Vec<String>) -> Result<u32, AgentError>;
-    async fn set_watched(&self, id: &str, watched: bool);
-    async fn is_watched(&self, id: &str) -> bool;
-    async fn write(&self, id: &str, text: &str) -> Result<(), AgentError>;
-    async fn stop(&self, id: &str);
-}
-
-#[derive(Debug, Default)]
-pub struct NullTerminalHost;
-
-#[async_trait]
-impl TerminalHost for NullTerminalHost {
-    async fn pids(&self) -> HashMap<String, u32> {
-        HashMap::new()
-    }
-    async fn launch_info(&self, _id: &str) -> Option<(String, Option<String>)> {
-        None
-    }
-    async fn spawn(&self, _id: &str, _folder: &str, _mode: Option<String>, _args: Vec<String>) -> Result<u32, AgentError> {
-        Err(AgentError::ReadOnly)
-    }
-    async fn set_watched(&self, _id: &str, _watched: bool) {}
-    async fn is_watched(&self, _id: &str) -> bool {
-        false
-    }
-    async fn write(&self, _id: &str, _text: &str) -> Result<(), AgentError> {
-        Err(AgentError::ReadOnly)
-    }
-    async fn stop(&self, _id: &str) {}
-}
+impl AgentPlatform for DefaultAgentPlatform {}
 
 /// An adapter for an official coding-agent client (`codex`, `claude`, etc.).
 #[async_trait]
@@ -348,10 +297,9 @@ pub struct AgentHub {
 }
 
 impl AgentHub {
-    pub fn new(platform: Arc<dyn AgentPlatform>, terminals: Option<Arc<dyn TerminalHost>>) -> Arc<Self> {
-        let terminals = terminals.unwrap_or_else(|| Arc::new(NullTerminalHost));
+    pub fn new(platform: Arc<dyn AgentPlatform>) -> Arc<Self> {
         let codex = codex::CodexPlugin::new(Arc::clone(&platform));
-        let claude = claude::ClaudePlugin::new(Arc::clone(&platform), terminals);
+        let claude = claude::ClaudePlugin::new();
         Self::with_plugins(vec![codex, claude], platform)
     }
 
@@ -450,12 +398,10 @@ impl AgentHub {
         if let Some(filter) = provider {
             combined.retain(|thread| thread.provider == filter);
         }
-        combined.sort_by(|lhs, rhs| rhs.updated_at.cmp(&lhs.updated_at));
+        combined.sort_unstable_by(|lhs, rhs| rhs.updated_at.cmp(&lhs.updated_at));
         (combined, failures)
     }
 
-    /// Lists threads for `provider` (or all installed providers), sends `Threads` and any `ThreadError`s to `reply`,
-    /// and returns unique `app_path`s for hosts that attach app icons.
     pub async fn fetch_threads(&self, provider: Option<&str>, reply: &dyn AgentReplySink) -> Vec<String> {
         let (threads, failures) = self.threads(provider).await;
         let mut icons = Vec::new();
@@ -499,7 +445,6 @@ impl AgentHub {
         reply.control(response);
     }
 
-    /// Registers a live subscription synchronously so subsequent actions on the same session never race ahead of it.
     pub fn watch(self: &Arc<Self>, session_id: String, provider: String, id: String, reply: Arc<dyn AgentReplySink>) {
         let Ok(plugin) = self.plugin(&provider) else {
             reply.control(ControlResponse::ThreadError {
@@ -551,7 +496,6 @@ impl AgentHub {
         self.finish_if_unwatched(&key, provider, id).await;
     }
 
-    /// Executes any [`ThreadAction`], routing replies, blobs, and errors through `reply`.
     pub async fn thread_action(
         self: &Arc<Self>,
         session_id: &str,
@@ -692,6 +636,10 @@ impl AgentHub {
     }
 }
 
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn lists_alike(previous: Option<&AgentThread>, thread: &AgentThread) -> bool {
     let Some(previous) = previous else { return false };
     previous.title == thread.title
@@ -704,8 +652,4 @@ fn lists_alike(previous: Option<&AgentThread>, thread: &AgentThread) -> bool {
             .iter()
             .zip(&thread.status.requests)
             .all(|(lhs, rhs)| lhs.id == rhs.id)
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

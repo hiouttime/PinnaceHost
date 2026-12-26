@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::agents::codex::requests::HeldRequest;
-use crate::agents::items::{AgentItemExt, ItemLog, append_output, new_item};
+use crate::agents::items::{AgentItemExt, ItemLog, ValueExt, append_output, new_item};
 use crate::agents::{AgentError, ThreadUpdate, random_uuid};
 
 const WAITING_FOR_INPUT: &str = "Waiting for input";
@@ -47,105 +47,93 @@ pub struct CodexItem {
 impl<'de> Deserialize<'de> for CodexItem {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(deserializer)?;
-        let id = value.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let state = match value.get("status").and_then(Value::as_str) {
+        let id = value.str_or("id", "").to_owned();
+        let state = match value.str("status") {
             Some("inProgress") => ItemState::Running,
             Some("failed") => ItemState::Failed,
             Some("declined") => ItemState::Denied,
             _ => ItemState::Done,
         };
-        let process_id = value.get("processId").and_then(Value::as_str).map(ToOwned::to_owned);
-        Ok(CodexItem { item: decode_item(id, state, &value), process_id })
+        Ok(CodexItem { item: decode_item(id, state, &value), process_id: value.string("processId") })
     }
 }
 
 fn decode_item(id: String, state: ItemState, value: &Value) -> Option<AgentItem> {
-    let kind = value.get("type").and_then(Value::as_str)?;
-    let str_field = |k| value.get(k).and_then(Value::as_str);
-    match kind {
+    match value.str("type")? {
         "userMessage" => {
             let mut text_parts = Vec::new();
             let mut images = Vec::new();
-            if let Some(parts) = value.get("content").and_then(Value::as_array) {
-                for part in parts {
-                    if let Some(text) = part.get("text").and_then(Value::as_str) {
-                        text_parts.push(text);
-                    }
-                    if let Some(path) = part.get("path").and_then(Value::as_str) {
-                        images.push(path.to_owned());
-                    }
+            for part in value.arr("content").unwrap_or(&[]) {
+                if let Some(text) = part.str("text") {
+                    text_parts.push(text);
+                }
+                if let Some(path) = part.string("path") {
+                    images.push(path);
                 }
             }
             Some(new_item(id, ItemKind::User, ItemState::Done, text_parts.join("\n")).with_images(images))
         }
-        "agentMessage" => Some(new_item(id, ItemKind::Assistant, ItemState::Done, str_field("text").unwrap_or_default())),
-        "plan" => Some(new_item(id, ItemKind::Plan, ItemState::Done, str_field("text").unwrap_or_default())),
+        "agentMessage" => Some(new_item(id, ItemKind::Assistant, ItemState::Done, value.str_or("text", ""))),
+        "plan" => Some(new_item(id, ItemKind::Plan, ItemState::Done, value.str_or("text", ""))),
         "reasoning" => {
-            let summary = string_list(value.get("summary")).join("\n\n");
-            let content = string_list(value.get("content")).join("\n\n");
+            let summary = string_list(value.arr("summary")).join("\n\n");
+            let content = string_list(value.arr("content")).join("\n\n");
             Some(new_item(id, ItemKind::Reasoning, ItemState::Done, summary).with_output(Some(content)))
         }
         "commandExecution" => Some(
-            new_item(id, ItemKind::Command, state, str_field("command").unwrap_or_default())
-                .with_detail(str_field("cwd").map(ToOwned::to_owned))
-                .with_output(str_field("aggregatedOutput").map(ToOwned::to_owned))
-                .with_exit_code(value.get("exitCode").and_then(Value::as_i64).map(|c| c as i32)),
+            new_item(id, ItemKind::Command, state, value.str_or("command", ""))
+                .with_detail(value.string("cwd"))
+                .with_output(value.string("aggregatedOutput"))
+                .with_exit_code(value.i64("exitCode").map(|c| c as i32)),
         ),
         "fileChange" => {
-            let changes: Vec<FileChange> = value
-                .get("changes")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
+            let changes = parse_changes(value);
             let files = changes.iter().map(|c| c.path.clone()).collect();
             Some(new_item(id, ItemKind::Edit, state, "").with_files(files).with_output(Some(diff_output(&changes))))
         }
-        "mcpToolCall" => Some(new_item(
-            id,
-            ItemKind::Tool,
-            state,
-            format!("{}.{}", str_field("server")?, str_field("tool")?),
-        )),
+        "mcpToolCall" => Some(new_item(id, ItemKind::Tool, state, format!("{}.{}", value.str("server")?, value.str("tool")?))),
         "dynamicToolCall" | "collabAgentToolCall" => {
-            Some(new_item(id, ItemKind::Tool, state, str_field("tool")?).with_detail(str_field("prompt").map(ToOwned::to_owned)))
+            Some(new_item(id, ItemKind::Tool, state, value.str("tool")?).with_detail(value.string("prompt")))
         }
-        "subAgentActivity" => Some(new_item(id, ItemKind::Tool, state, str_field("agentPath")?)),
-        "webSearch" => Some(new_item(id, ItemKind::Tool, state, str_field("query")?)),
-        "imageView" => Some(new_item(id, ItemKind::Tool, state, "").with_images(vec![str_field("path")?.to_owned()])),
+        "subAgentActivity" => Some(new_item(id, ItemKind::Tool, state, value.str("agentPath")?)),
+        "webSearch" => Some(new_item(id, ItemKind::Tool, state, value.str("query")?)),
+        "imageView" => Some(new_item(id, ItemKind::Tool, state, "").with_images(vec![value.string("path")?])),
         "imageGeneration" => Some(
-            new_item(id, ItemKind::Tool, state, str_field("revisedPrompt").unwrap_or_default())
-                .with_images(str_field("savedPath").map(|p| vec![p.to_owned()]).unwrap_or_default()),
+            new_item(id, ItemKind::Tool, state, value.str_or("revisedPrompt", ""))
+                .with_images(value.string("savedPath").into_iter().collect()),
         ),
-        "sleep" => {
-            let ms = value.get("durationMs").and_then(Value::as_i64)?;
-            Some(new_item(id, ItemKind::Tool, state, "sleep").with_detail(Some(format!("{ms} ms"))))
-        }
-        "functionCallOutput" => {
-            Some(new_item(id, ItemKind::Tool, state, str_field("name")?).with_output(str_field("output").map(ToOwned::to_owned)))
-        }
+        "sleep" => Some(new_item(id, ItemKind::Tool, state, "sleep").with_detail(Some(format!("{} ms", value.i64("durationMs")?)))),
+        "functionCallOutput" => Some(new_item(id, ItemKind::Tool, state, value.str("name")?).with_output(value.string("output"))),
         "hookPrompt" => {
             let text = value
-                .get("fragments")
-                .and_then(Value::as_array)
-                .map(|list| list.iter().filter_map(|f| f.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
-                .unwrap_or_default();
+                .arr("fragments")
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|f| f.str("text"))
+                .collect::<Vec<_>>()
+                .join("\n");
             Some(new_item(id, ItemKind::Notice, ItemState::Done, text))
         }
-        "enteredReviewMode" | "exitedReviewMode" => Some(new_item(id, ItemKind::Notice, ItemState::Done, str_field("review")?)),
+        "enteredReviewMode" | "exitedReviewMode" => Some(new_item(id, ItemKind::Notice, ItemState::Done, value.str("review")?)),
         "contextCompaction" => Some(new_item(id, ItemKind::Compaction, ItemState::Done, "")),
         _ => None,
     }
+}
+
+fn parse_changes(value: &Value) -> Vec<FileChange> {
+    value
+        .get("changes")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
 }
 
 fn diff_output(changes: &[FileChange]) -> String {
     changes.iter().map(|c| format!("{}\n{}", c.path, c.diff)).collect::<Vec<_>>().join("\n")
 }
 
-fn string_list(value: Option<&Value>) -> Vec<&str> {
-    value
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default()
+fn string_list(values: Option<&[Value]>) -> Vec<&str> {
+    values.unwrap_or(&[]).iter().filter_map(Value::as_str).collect()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -156,12 +144,8 @@ pub struct CodexStatus {
 
 impl CodexStatus {
     pub fn from_json(value: &Value) -> Option<Self> {
-        let kind = value.get("type")?.as_str()?.to_owned();
-        let active_flags = value
-            .get("activeFlags")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(Value::as_str).map(ToOwned::to_owned).collect())
-            .unwrap_or_default();
+        let kind = value.string("type")?;
+        let active_flags = string_list(value.arr("activeFlags")).into_iter().map(ToOwned::to_owned).collect();
         Some(CodexStatus { kind, active_flags })
     }
 
@@ -196,7 +180,7 @@ pub struct ThreadWatch {
     pub follower_task: Option<JoinHandle<()>>,
     pub refreshing_task: Option<JoinHandle<()>>,
     pub flushing_task: Option<JoinHandle<()>>,
-    pub senders: HashMap<String, mpsc::Sender<Result<ThreadUpdate, AgentError>>>,
+    pub senders: HashMap<u64, mpsc::Sender<Result<ThreadUpdate, AgentError>>>,
 }
 
 impl ThreadWatch {
@@ -335,7 +319,7 @@ impl ThreadWatch {
     pub fn apply(&mut self, method: &str, event: &Value) {
         match method {
             "turn/started" => {
-                self.turn_id = event.get("turn").and_then(|t| t.get("id")).and_then(Value::as_str).map(ToOwned::to_owned);
+                self.turn_id = event.get("turn").and_then(|t| t.string("id"));
             }
             "turn/completed" => {
                 let Some(turn) = event.get("turn") else { return };
@@ -344,17 +328,16 @@ impl ThreadWatch {
                 for id in ids {
                     self.drop_request(&id);
                 }
-                let status = turn.get("status").and_then(Value::as_str).unwrap_or_default();
-                let error = turn.get("error").and_then(|e| e.get("message")).and_then(Value::as_str);
-                self.ended = outcome(status, error);
+                let error = turn.get("error").and_then(|e| e.str("message"));
+                self.ended = outcome(turn.str_or("status", ""), error);
             }
             "item/started" | "item/completed" => {
                 let Some(codex) = event.get("item").cloned().and_then(|v| serde_json::from_value::<CodexItem>(v).ok()) else {
                     return;
                 };
                 let Some(item) = codex.item else { return };
-                if let Some(turn_id) = event.get("turnId").and_then(Value::as_str) {
-                    self.turn_of.insert(item.id.clone(), turn_id.to_owned());
+                if let Some(turn_id) = event.string("turnId") {
+                    self.turn_of.insert(item.id.clone(), turn_id);
                 }
                 if method == "item/started" {
                     if let Some(pid) = codex.process_id {
@@ -366,13 +349,12 @@ impl ThreadWatch {
                 self.items.upsert(item);
             }
             "item/agentMessage/delta" | "item/plan/delta" | "item/reasoning/summaryTextDelta" => {
-                if let Some(id) = event.get("itemId").and_then(Value::as_str) {
-                    let delta = event.get("delta").and_then(Value::as_str).unwrap_or_default();
-                    self.items.edit(id, |item| item.text.push_str(delta));
+                if let Some(id) = event.str("itemId") {
+                    self.items.edit(id, |item| item.text.push_str(event.str_or("delta", "")));
                 }
             }
             "item/reasoning/summaryPartAdded" => {
-                if let Some(id) = event.get("itemId").and_then(Value::as_str) {
+                if let Some(id) = event.str("itemId") {
                     self.items.edit(id, |item| {
                         if !item.text.is_empty() {
                             item.text.push_str("\n\n");
@@ -381,16 +363,14 @@ impl ThreadWatch {
                 }
             }
             "item/reasoning/textDelta" => {
-                if let Some(id) = event.get("itemId").and_then(Value::as_str) {
-                    let delta = event.get("delta").and_then(Value::as_str).unwrap_or_default();
-                    self.items.edit(id, |item| append_output(&mut item.output, delta));
+                if let Some(id) = event.str("itemId") {
+                    self.items.edit(id, |item| append_output(&mut item.output, event.str_or("delta", "")));
                 }
             }
             "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
-                if let Some(id) = event.get("itemId").and_then(Value::as_str) {
-                    let delta = event.get("delta").and_then(Value::as_str).unwrap_or_default();
+                if let Some(id) = event.str("itemId") {
                     self.items.edit(id, |item| {
-                        append_output(&mut item.output, delta);
+                        append_output(&mut item.output, event.str_or("delta", ""));
                         if item.detail.as_deref() == Some(WAITING_FOR_INPUT) {
                             item.detail = None;
                         }
@@ -398,28 +378,23 @@ impl ThreadWatch {
                 }
             }
             "item/mcpToolCall/progress" => {
-                if let Some(id) = event.get("itemId").and_then(Value::as_str) {
-                    let message = event.get("message").and_then(Value::as_str).unwrap_or_default();
+                if let Some(id) = event.str("itemId") {
                     self.items.edit(id, |item| {
-                        append_output(&mut item.output, message);
+                        append_output(&mut item.output, event.str_or("message", ""));
                         append_output(&mut item.output, "\n");
                     });
                 }
             }
             "item/commandExecution/terminalInteraction" => {
-                let Some(id) = event.get("itemId").and_then(Value::as_str) else { return };
-                if let Some(pid) = event.get("processId").and_then(Value::as_str) {
-                    self.processes.insert(id.to_owned(), pid.to_owned());
+                let Some(id) = event.str("itemId") else { return };
+                if let Some(pid) = event.string("processId") {
+                    self.processes.insert(id.to_owned(), pid);
                 }
                 self.items.edit(id, |item| item.detail = Some(WAITING_FOR_INPUT.into()));
             }
             "item/fileChange/patchUpdated" => {
-                let Some(id) = event.get("itemId").and_then(Value::as_str) else { return };
-                let changes: Vec<FileChange> = event
-                    .get("changes")
-                    .cloned()
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
+                let Some(id) = event.str("itemId") else { return };
+                let changes = parse_changes(event);
                 let state = self.items.get(id).map_or(ItemState::Running, |item| item.state);
                 let files = changes.iter().map(|c| c.path.clone()).collect();
                 self.items.upsert(
@@ -442,79 +417,80 @@ impl ThreadWatch {
             }
             "thread/tokenUsage/updated" => {
                 if let Some(usage) = event.get("tokenUsage")
-                    && let Some(total) = usage.get("last").and_then(|l| l.get("totalTokens")).and_then(Value::as_i64)
+                    && let Some(total) = usage.get("last").and_then(|l| l.i64("totalTokens"))
                 {
                     self.thread.status.usage = Some(AgentUsage {
                         used: total,
-                        window: usage.get("modelContextWindow").and_then(Value::as_i64),
+                        window: usage.i64("modelContextWindow"),
                     });
                 }
             }
             "thread/goal/updated" | "thread/goal/cleared" => {
                 self.thread.status.goal = event.get("goal").filter(|g| !g.is_null()).and_then(|g| {
                     Some(AgentGoal {
-                        objective: g.get("objective")?.as_str()?.to_owned(),
-                        status: g.get("status")?.as_str()?.to_owned(),
-                        tokens_used: g.get("tokensUsed")?.as_i64()?,
-                        token_budget: g.get("tokenBudget").and_then(Value::as_i64),
+                        objective: g.string("objective")?,
+                        status: g.string("status")?,
+                        tokens_used: g.i64("tokensUsed")?,
+                        token_budget: g.i64("tokenBudget"),
                     })
                 });
             }
             "thread/name/updated" => {
-                if let Some(name) = event.get("threadName").and_then(Value::as_str) {
-                    self.thread.title = name.to_owned();
+                if let Some(name) = event.string("threadName") {
+                    self.thread.title = name;
                 }
             }
             "thread/settings/updated" => {
                 if let Some(s) = event.get("threadSettings") {
                     let mut options = Vec::new();
-                    if let Some(tier) = s.get("serviceTier").and_then(Value::as_str) {
-                        options.push(AgentSettingValue { key: "tier".into(), value: tier.to_owned() });
+                    if let Some(tier) = s.string("serviceTier") {
+                        options.push(AgentSettingValue { key: "tier".into(), value: tier });
                     }
-                    if let Some(policy) = s.get("approvalPolicy").and_then(Value::as_str) {
-                        options.push(AgentSettingValue { key: "approval".into(), value: policy.to_owned() });
+                    if let Some(policy) = s.string("approvalPolicy") {
+                        options.push(AgentSettingValue { key: "approval".into(), value: policy });
                     }
                     self.thread.settings = AgentSettings {
-                        model: s.get("model").and_then(Value::as_str).map(ToOwned::to_owned),
-                        effort: s.get("effort").and_then(Value::as_str).map(ToOwned::to_owned),
+                        model: s.string("model"),
+                        effort: s.string("effort"),
                         options,
                     };
                 }
             }
             "thread/compacted" => {
-                let turn_id = event.get("turnId").and_then(Value::as_str).unwrap_or_default();
-                self.items.upsert(new_item(format!("compaction:{turn_id}"), ItemKind::Compaction, ItemState::Done, ""));
+                self.items.upsert(new_item(
+                    format!("compaction:{}", event.str_or("turnId", "")),
+                    ItemKind::Compaction,
+                    ItemState::Done,
+                    "",
+                ));
             }
             "turn/plan/updated" => {
-                let Some(turn_id) = event.get("turnId").and_then(Value::as_str) else { return };
+                let Some(turn_id) = event.str("turnId") else { return };
                 let todos: Vec<AgentTodo> = event
-                    .get("plan")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|step| {
-                                let text = step.get("step")?.as_str()?.to_owned();
-                                let state = match step.get("status").and_then(Value::as_str) {
-                                    Some("inProgress") => ItemState::Running,
-                                    Some("completed") => ItemState::Done,
-                                    _ => ItemState::Pending,
-                                };
-                                Some(AgentTodo { text, state })
-                            })
-                            .collect()
+                    .arr("plan")
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(|step| {
+                        Some(AgentTodo {
+                            text: step.string("step")?,
+                            state: match step.str("status") {
+                                Some("inProgress") => ItemState::Running,
+                                Some("completed") => ItemState::Done,
+                                _ => ItemState::Pending,
+                            },
+                        })
                     })
-                    .unwrap_or_default();
+                    .collect();
                 let state = if todos.iter().all(|t| t.state == ItemState::Done) { ItemState::Done } else { ItemState::Running };
                 self.items.upsert(new_item(format!("todo:{turn_id}"), ItemKind::Todo, state, "").with_todos(todos));
             }
             "error" => {
                 let message = event
                     .get("error")
-                    .and_then(|e| e.get("message"))
-                    .and_then(Value::as_str)
+                    .and_then(|e| e.str("message"))
                     .unwrap_or("The turn failed")
                     .to_owned();
-                if event.get("willRetry").and_then(Value::as_bool) == Some(true) {
+                if event.bool("willRetry") {
                     self.items.upsert(new_item(random_uuid(), ItemKind::Notice, ItemState::Done, message));
                 } else {
                     self.ended = (ThreadState::Failed, Some(message));
@@ -536,9 +512,8 @@ impl ThreadWatch {
             | "mcpServer/oauthLogin/completed" => {
                 let text = event
                     .get("run")
-                    .and_then(|r| r.get("eventName"))
-                    .and_then(Value::as_str)
-                    .or_else(|| event.get("message").and_then(Value::as_str))
+                    .and_then(|r| r.str("eventName"))
+                    .or_else(|| event.str("message"))
                     .unwrap_or(method);
                 self.items.upsert(new_item(random_uuid(), ItemKind::Notice, ItemState::Done, text));
             }

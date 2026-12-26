@@ -48,7 +48,7 @@ impl Host {
         reach: Arc<Reach>,
     ) -> Arc<Self> {
         let stage = Stage::new(Arc::clone(&platform));
-        let agents = AgentHub::new(Arc::new(DefaultAgentPlatform), None);
+        let agents = AgentHub::new(Arc::new(DefaultAgentPlatform));
         let host = Arc::new(Host {
             key,
             computer_name,

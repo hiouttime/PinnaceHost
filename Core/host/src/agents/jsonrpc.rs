@@ -15,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use crate::agents::AgentError;
+use crate::agents::{AgentError, items::ValueExt};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -280,8 +280,7 @@ impl JsonRpcPeer {
 async fn dispatch_message(payload: &[u8], pending: &PendingMap, incoming_tx: &mpsc::UnboundedSender<Incoming>) {
     let Ok(envelope) = serde_json::from_slice::<Value>(payload) else { return };
     let id = envelope.get("id").filter(|v| !v.is_null());
-    let method = envelope.get("method").and_then(Value::as_str);
-    match (id, method) {
+    match (id, envelope.str("method")) {
         (Some(id), Some(method)) => {
             let params = envelope.get("params").cloned().unwrap_or(Value::Null);
             let _ = incoming_tx.send(Incoming::Request { id: id.clone(), method: method.to_owned(), params });
@@ -289,12 +288,11 @@ async fn dispatch_message(payload: &[u8], pending: &PendingMap, incoming_tx: &mp
         (Some(id), None) => {
             let Some(num) = id.as_u64() else { return };
             let Some(reply) = pending.lock().await.remove(&num) else { return };
-            if let Some(error) = envelope.get("error") {
-                let message = error.get("message").and_then(Value::as_str).unwrap_or("RPC request failed").to_owned();
-                let _ = reply.send(Err(AgentError::ActionFailed(message)));
-            } else {
-                let _ = reply.send(Ok(envelope.get("result").cloned().unwrap_or(Value::Null)));
-            }
+            let result = match envelope.get("error") {
+                Some(err) => Err(AgentError::ActionFailed(err.str_or("message", "RPC request failed").to_owned())),
+                None => Ok(envelope.get("result").cloned().unwrap_or(Value::Null)),
+            };
+            let _ = reply.send(result);
         }
         (None, Some(method)) => {
             let params = envelope.get("params").cloned().unwrap_or(Value::Null);

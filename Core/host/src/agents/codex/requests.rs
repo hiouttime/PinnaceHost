@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use pinnace_protocol::codec::{AgentChoice, AgentQuestion, AgentRequest, Decision, FieldKind, RequestKind};
 use serde_json::{Map, Value, json};
 
-use crate::agents::items::{AgentRequestExt, new_request};
+use crate::agents::items::{AgentRequestExt, ValueExt, new_request};
 use crate::agents::{AgentError, now_ms};
 
 #[derive(Debug, Clone)]
@@ -38,12 +38,10 @@ pub fn held_request(
     host_id: String,
     files: impl FnOnce(&str, &str) -> Vec<String>,
 ) -> Option<HeldRequest> {
-    let str_field = |k| params.get(k).and_then(Value::as_str);
     match method {
         "item/commandExecution/requestApproval" => command_request(daemon_id, params, host_id),
         "item/fileChange/requestApproval" => {
-            let thread_id = str_field("threadId")?;
-            let item_id = str_field("itemId")?;
+            let (thread_id, item_id) = (params.str("threadId")?, params.str("itemId")?);
             let targets = files(thread_id, item_id);
             Some(file_request(daemon_id, thread_id.to_owned(), item_id.to_owned(), params, host_id, targets))
         }
@@ -51,27 +49,24 @@ pub fn held_request(
         "item/tool/requestUserInput" => user_input_request(daemon_id, params, host_id),
         "mcpServer/elicitation/request" => elicitation_request(daemon_id, params, host_id),
         "execCommandApproval" => {
-            let thread_id = str_field("conversationId")?.to_owned();
+            let thread_id = params.string("conversationId")?;
             let text = params
-                .get("command")
-                .and_then(Value::as_array)
+                .arr("command")
                 .map(|arr| arr.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
                 .unwrap_or_default();
-            let targets = str_field("cwd").map(|c| vec![c.to_owned()]).unwrap_or_default();
             Some(HeldRequest {
                 daemon_id,
                 thread_id,
                 request: new_request(host_id, RequestKind::Command, text, STANDARD_DECISIONS.to_vec())
-                    .with_detail(str_field("reason").map(ToOwned::to_owned))
-                    .with_targets(targets),
+                    .with_detail(params.string("reason"))
+                    .with_targets(params.string("cwd").into_iter().collect()),
                 ask: Ask::Fixed(legacy_results()),
             })
         }
         "applyPatchApproval" => {
-            let thread_id = str_field("conversationId")?.to_owned();
+            let thread_id = params.string("conversationId")?;
             let mut targets: Vec<String> = params
-                .get("fileChanges")
-                .and_then(Value::as_object)
+                .obj("fileChanges")
                 .map(|obj| obj.keys().cloned().collect())
                 .unwrap_or_default();
             targets.sort();
@@ -79,7 +74,7 @@ pub fn held_request(
                 daemon_id,
                 thread_id,
                 request: new_request(host_id, RequestKind::Edit, "", STANDARD_DECISIONS.to_vec())
-                    .with_detail(str_field("reason").map(ToOwned::to_owned))
+                    .with_detail(params.string("reason"))
                     .with_targets(targets),
                 ask: Ask::Fixed(legacy_results()),
             })
@@ -135,8 +130,7 @@ fn legacy_results() -> HashMap<Decision, Value> {
 }
 
 fn command_request(daemon_id: Value, params: &Value, host_id: String) -> Option<HeldRequest> {
-    let thread_id = params.get("threadId")?.as_str()?.to_owned();
-    let item_id = params.get("itemId")?.as_str()?.to_owned();
+    let (thread_id, item_id) = (params.string("threadId")?, params.string("itemId")?);
     let mut results = standard_results();
     if let Some(always) = allow_always(params) {
         results.insert(Decision::AllowAlways, json!({ "decision": always }));
@@ -147,21 +141,18 @@ fn command_request(daemon_id: Value, params: &Value, host_id: String) -> Option<
         .collect();
     let targets = params
         .get("networkApprovalContext")
-        .and_then(|ctx| ctx.get("host"))
-        .and_then(Value::as_str)
-        .map(|host| vec![host.to_owned()])
-        .unwrap_or_default();
+        .and_then(|ctx| ctx.string("host"))
+        .into_iter()
+        .collect();
     let rule = params
-        .get("proposedExecpolicyAmendment")
-        .and_then(Value::as_array)
+        .arr("proposedExecpolicyAmendment")
         .map(|arr| arr.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "));
-    let text = params.get("command").and_then(Value::as_str).unwrap_or_default();
     Some(HeldRequest {
         daemon_id,
         thread_id,
-        request: new_request(host_id, RequestKind::Command, text, decisions)
+        request: new_request(host_id, RequestKind::Command, params.str_or("command", ""), decisions)
             .with_item(Some(item_id))
-            .with_detail(params.get("reason").and_then(Value::as_str).map(ToOwned::to_owned))
+            .with_detail(params.string("reason"))
             .with_targets(targets)
             .with_rule(rule),
         ask: Ask::Fixed(results),
@@ -170,17 +161,17 @@ fn command_request(daemon_id: Value, params: &Value, host_id: String) -> Option<
 
 fn allow_always(params: &Value) -> Option<Value> {
     if params.get("networkApprovalContext").is_some_and(|v| !v.is_null()) {
-        let amendment = params.get("proposedNetworkPolicyAmendments")?.as_array()?.first()?;
+        let amendment = params.arr("proposedNetworkPolicyAmendments")?.first()?;
         return Some(json!({
             "applyNetworkPolicyAmendment": {
                 "network_policy_amendment": {
-                    "action": amendment.get("action")?.as_str()?,
-                    "host": amendment.get("host")?.as_str()?,
+                    "action": amendment.str("action")?,
+                    "host": amendment.str("host")?,
                 }
             }
         }));
     }
-    let prefix = params.get("proposedExecpolicyAmendment")?.as_array()?;
+    let prefix = params.arr("proposedExecpolicyAmendment")?;
     Some(json!({ "acceptWithExecpolicyAmendment": { "execpolicy_amendment": prefix } }))
 }
 
@@ -193,10 +184,10 @@ fn file_request(
     targets: Vec<String>,
 ) -> HeldRequest {
     let mut parts = Vec::new();
-    if let Some(reason) = params.get("reason").and_then(Value::as_str) {
-        parts.push(reason.to_owned());
+    if let Some(reason) = params.string("reason") {
+        parts.push(reason);
     }
-    if let Some(root) = params.get("grantRoot").and_then(Value::as_str) {
+    if let Some(root) = params.str("grantRoot") {
         parts.push(format!("grant root: {root}"));
     }
     HeldRequest {
@@ -211,18 +202,17 @@ fn file_request(
 }
 
 fn permissions_request(daemon_id: Value, params: &Value, host_id: String) -> Option<HeldRequest> {
-    let thread_id = params.get("threadId")?.as_str()?.to_owned();
-    let item_id = params.get("itemId")?.as_str()?.to_owned();
+    let (thread_id, item_id) = (params.string("threadId")?, params.string("itemId")?);
     let permissions = params.get("permissions")?.clone();
     let mut paths = Vec::new();
     if let Some(fs) = permissions.get("fileSystem") {
         for key in ["read", "write"] {
-            if let Some(arr) = fs.get(key).and_then(Value::as_array) {
+            if let Some(arr) = fs.arr(key) {
                 paths.extend(arr.iter().filter_map(Value::as_str).map(ToOwned::to_owned));
             }
         }
     }
-    if permissions.get("network").and_then(|n| n.get("enabled")).and_then(Value::as_bool) == Some(true) {
+    if permissions.get("network").is_some_and(|n| n.bool("enabled")) {
         paths.push("network".into());
     }
     let results = HashMap::from([
@@ -240,45 +230,41 @@ fn permissions_request(daemon_id: Value, params: &Value, host_id: String) -> Opt
             vec![Decision::Allow, Decision::AllowSession, Decision::Deny],
         )
         .with_item(Some(item_id))
-        .with_detail(params.get("reason").and_then(Value::as_str).map(ToOwned::to_owned))
+        .with_detail(params.string("reason"))
         .with_targets(paths),
         ask: Ask::Fixed(results),
     })
 }
 
 fn user_input_request(daemon_id: Value, params: &Value, host_id: String) -> Option<HeldRequest> {
-    let thread_id = params.get("threadId")?.as_str()?.to_owned();
-    let item_id = params.get("itemId")?.as_str()?.to_owned();
-    let list = params.get("questions")?.as_array()?;
+    let (thread_id, item_id) = (params.string("threadId")?, params.string("itemId")?);
+    let list = params.arr("questions")?;
     let mut ids = Vec::with_capacity(list.len());
     let mut questions = Vec::with_capacity(list.len());
     for entry in list {
-        ids.push(entry.get("id")?.as_str()?.to_owned());
+        ids.push(entry.string("id")?);
         let options: Vec<AgentChoice> = entry
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|opts| {
-                opts.iter()
-                    .map(|opt| {
-                        let label = opt.get("label").and_then(Value::as_str).unwrap_or_default();
-                        AgentChoice {
-                            label: label.to_owned(),
-                            value: label.to_owned(),
-                            detail: opt.get("description").and_then(Value::as_str).map(ToOwned::to_owned),
-                            preview: None,
-                        }
-                    })
-                    .collect()
+            .arr("options")
+            .unwrap_or(&[])
+            .iter()
+            .map(|opt| {
+                let label = opt.str_or("label", "");
+                AgentChoice {
+                    label: label.to_owned(),
+                    value: label.to_owned(),
+                    detail: opt.string("description"),
+                    preview: None,
+                }
             })
-            .unwrap_or_default();
+            .collect();
         questions.push(AgentQuestion {
             kind: if options.is_empty() { FieldKind::Text } else { FieldKind::Choice },
-            header: entry.get("header").and_then(Value::as_str).unwrap_or_default().to_owned(),
-            text: entry.get("question").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            header: entry.str_or("header", "").to_owned(),
+            text: entry.str_or("question", "").to_owned(),
             options,
             multiple: false,
-            other: entry.get("isOther").and_then(Value::as_bool).unwrap_or(false),
-            secret: entry.get("isSecret").and_then(Value::as_bool).unwrap_or(false),
+            other: entry.bool("isOther"),
+            secret: entry.bool("isSecret"),
             required: true,
             preset: None,
             min: None,
@@ -287,7 +273,7 @@ fn user_input_request(daemon_id: Value, params: &Value, host_id: String) -> Opti
         });
     }
     let summary = questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("\n");
-    let deadline = params.get("autoResolutionMs").and_then(Value::as_i64).map(|ms| now_ms() + ms);
+    let deadline = params.i64("autoResolutionMs").map(|ms| now_ms() + ms);
     Some(HeldRequest {
         daemon_id,
         thread_id,
@@ -300,37 +286,34 @@ fn user_input_request(daemon_id: Value, params: &Value, host_id: String) -> Opti
 }
 
 fn elicitation_request(daemon_id: Value, params: &Value, host_id: String) -> Option<HeldRequest> {
-    let thread_id = params.get("threadId")?.as_str()?.to_owned();
-    let server_name = params.get("serverName").and_then(Value::as_str).map(ToOwned::to_owned);
-    let message = params.get("message").and_then(Value::as_str).unwrap_or_default();
+    let thread_id = params.string("threadId")?;
+    let server_name = params.string("serverName");
+    let message = params.str_or("message", "");
     let decisions = vec![Decision::Allow, Decision::Deny, Decision::Cancel];
-    match params.get("mode")?.as_str()? {
+    match params.str("mode")? {
         "url" => {
             let results = HashMap::from([
                 (Decision::Allow, json!({ "action": "accept" })),
                 (Decision::Deny, json!({ "action": "decline" })),
                 (Decision::Cancel, json!({ "action": "cancel" })),
             ]);
-            let targets = params.get("url").and_then(Value::as_str).map(|u| vec![u.to_owned()]).unwrap_or_default();
             Some(HeldRequest {
                 daemon_id,
                 thread_id,
                 request: new_request(host_id, RequestKind::Mcp, message, decisions)
                     .with_detail(server_name)
-                    .with_targets(targets),
+                    .with_targets(params.string("url").into_iter().collect()),
                 ask: Ask::Fixed(results),
             })
         }
         "form" | "openai/form" | "openaiForm" => {
             let schema = params.get("requestedSchema");
             let required: Vec<&str> = schema
-                .and_then(|s| s.get("required"))
-                .and_then(Value::as_array)
+                .and_then(|s| s.arr("required"))
                 .map(|arr| arr.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
             let mut entries: Vec<(&String, &Value)> = schema
-                .and_then(|s| s.get("properties"))
-                .and_then(Value::as_object)
+                .and_then(|s| s.obj("properties"))
                 .map(|obj| obj.iter().collect())
                 .unwrap_or_default();
             entries.sort_by_key(|(key, _)| *key);
@@ -354,7 +337,7 @@ fn elicitation_request(daemon_id: Value, params: &Value, host_id: String) -> Opt
 
 fn form_field(key: &str, prop: &Value, required: bool) -> FormField {
     let options = property_choices(prop);
-    let prop_type = prop.get("type").and_then(Value::as_str);
+    let prop_type = prop.str("type");
     let kind = if !options.is_empty() {
         FieldKind::Choice
     } else {
@@ -382,16 +365,16 @@ fn form_field(key: &str, prop: &Value, required: bool) -> FormField {
         key: key.to_owned(),
         question: AgentQuestion {
             kind,
-            header: prop.get("title").and_then(Value::as_str).unwrap_or(key).to_owned(),
-            text: prop.get("description").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            header: prop.str_or("title", key).to_owned(),
+            text: prop.str_or("description", "").to_owned(),
             options,
             multiple: prop_type == Some("array"),
             other: false,
             secret: false,
             required,
             preset,
-            min: prop.get("minimum").and_then(Value::as_f64),
-            max: prop.get("maximum").and_then(Value::as_f64),
+            min: prop.f64("minimum"),
+            max: prop.f64("maximum"),
             detail: (!constraints.is_empty()).then(|| constraints.join(", ")),
         },
     }
@@ -399,22 +382,25 @@ fn form_field(key: &str, prop: &Value, required: bool) -> FormField {
 
 fn property_choices(prop: &Value) -> Vec<AgentChoice> {
     let items = prop.get("items");
-    if let Some(values) = items.and_then(|i| i.get("enum")).or_else(|| prop.get("enum")).and_then(Value::as_array) {
+    if let Some(values) = items.and_then(|i| i.arr("enum")).or_else(|| prop.arr("enum")) {
         return values
             .iter()
             .filter_map(Value::as_str)
             .map(|v| AgentChoice { label: v.to_owned(), value: v.to_owned(), detail: None, preview: None })
             .collect();
     }
-    [items.and_then(|i| i.get("oneOf")), items.and_then(|i| i.get("anyOf")), prop.get("oneOf")]
+    [items.and_then(|i| i.arr("oneOf")), items.and_then(|i| i.arr("anyOf")), prop.arr("oneOf")]
         .into_iter()
         .flatten()
-        .filter_map(Value::as_array)
         .flatten()
         .filter_map(|opt| {
-            let val = opt.get("const")?.as_str()?;
-            let label = opt.get("title").and_then(Value::as_str).unwrap_or(val);
-            Some(AgentChoice { label: label.to_owned(), value: val.to_owned(), detail: None, preview: None })
+            let val = opt.str("const")?;
+            Some(AgentChoice {
+                label: opt.str_or("title", val).to_owned(),
+                value: val.to_owned(),
+                detail: None,
+                preview: None,
+            })
         })
         .collect()
 }
