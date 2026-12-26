@@ -223,6 +223,10 @@ impl Vault for Sealed {
     }
 
     fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        if bytes.is_empty() {
+            let _ = std::fs::remove_file(data_dir().join(name));
+            return Ok(());
+        }
         write_sealed(name, bytes).map_err(std::io::Error::other)
     }
 }

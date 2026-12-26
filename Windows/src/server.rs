@@ -36,7 +36,7 @@ pub struct Host {
     /// Shared cross-platform coding-agent hub (Codex, Claude Code).
     pub agents: Arc<AgentHub>,
     pub updater: Arc<Updater>,
-    pub connections: Connections,
+    pub connections: Arc<Connections>,
     admitted: Mutex<HashMap<u64, mpsc::UnboundedSender<Frame>>>,
 }
 
@@ -52,7 +52,7 @@ impl Host {
             user_name,
             hub,
             agents,
-            connections: Connections::new(),
+            connections: Arc::new(Connections::new()),
             admitted: Mutex::new(HashMap::new()),
         });
         host.agents.set_sender(Arc::new(BroadcastSink(Arc::downgrade(&host))));

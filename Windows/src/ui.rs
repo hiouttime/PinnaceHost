@@ -13,10 +13,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use pinnace_protocol::cloudflare::{CloudflareRemote, RemotePhase};
+use pinnace_protocol::cloudflare::RemotePhase;
 use pinnace_protocol::nat::NatKind;
 use pinnace_protocol::trust::{PairingWindow, pairing_code_interval};
-use pinnace_host_common::Trust;
+use pinnace_host_common::{CloudflareAccess, TailnetAccess, TailnetPhase, Trust};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{
@@ -90,10 +90,10 @@ pub struct Panel {
     pub listening: Result<u16, String>,
     pub computer_name: String,
     /// Tailscale, for reaching this PC from afar.
-    pub tailnet: Arc<crate::tailnet::Access>,
+    pub tailnet: Arc<TailnetAccess>,
     /// Cloudflare, for reaching this PC from afar through the person's own account; none in a build without its
     /// OAuth client.
-    pub remote: Option<Arc<CloudflareRemote>>,
+    pub remote: Option<Arc<CloudflareAccess>>,
     pub updater: Arc<Updater>,
     /// Started at sign-in: the panel stays closed until the icon is clicked.
     pub background: bool,
@@ -392,12 +392,14 @@ fn wire(host: &Host, words: &Words, app: &App) {
         }
     });
     host.on_show_address(|ip, shown| act(move |app| *app.hidden.borrow_mut() = advertise::set_hidden(&ip, !shown)));
-    host.on_tailscale_sign_in(|| act(|app| app.panel.tailnet.sign_in()));
+    host.on_tailscale_sign_in(|| act(|app| app.panel.tailnet.sign_in(None, None)));
     host.on_tailscale_sign_out(|| act(|app| app.panel.tailnet.sign_out()));
-    host.on_cloudflare_sign_in(|| act_on_cloudflare(|remote| remote.confirm()));
-    host.on_cloudflare_cancel(|| act_on_cloudflare(|remote| remote.cancel()));
-    host.on_cloudflare_continue(|| act_on_cloudflare(CloudflareRemote::turn_on));
-    host.on_cloudflare_turn_off(|deleting_database| act_on_cloudflare(move |remote| remote.turn_off(deleting_database)));
+    host.on_cloudflare_sign_in(|| act_on_cloudflare(|remote| remote.remote.confirm()));
+    host.on_cloudflare_cancel(|| act_on_cloudflare(|remote| remote.remote.cancel()));
+    host.on_cloudflare_continue(|| act_on_cloudflare(|remote| remote.turn_on()));
+    host.on_cloudflare_turn_off(|deleting_database| {
+        act_on_cloudflare(move |remote| remote.remote.turn_off(deleting_database))
+    });
     host.on_probe(|| act(probe_nat));
     host.on_nat_help(|| {
         if let Err(error) = crate::system::open_for_user(NAT_HELP) {
@@ -437,7 +439,7 @@ fn act(action: impl FnOnce(&App)) {
 }
 
 /// Does what a Cloudflare button asks: a build without its OAuth client shows none.
-fn act_on_cloudflare(action: impl FnOnce(Arc<CloudflareRemote>)) {
+fn act_on_cloudflare(action: impl FnOnce(Arc<CloudflareAccess>)) {
     act(|app| {
         if let Some(remote) = &app.panel.remote {
             action(Arc::clone(remote));
@@ -553,31 +555,33 @@ fn lan_row(app: &App) -> (Channel, Vec<Address>) {
 }
 
 /// Tailscale's row, held open while signing in, and its controls, as the Mac's `TailscaleSection`.
-fn tailscale_row(tailnet: &crate::tailnet::Access) -> (Channel, TailscaleState) {
-    use crate::tailnet::Phase;
+fn tailscale_row(tailnet: &TailnetAccess) -> (Channel, TailscaleState) {
     let phase = tailnet.phase();
-    let busy = matches!(phase, Phase::SigningIn);
+    let busy = matches!(phase, TailnetPhase::SigningIn { .. });
+    let failed = matches!(&phase, TailnetPhase::Off { problem: Some(_) });
     let channel = Channel {
         subtitle: match &phase {
-            Phase::On(status) if !status.ipv4.is_empty() => status.ipv4.clone(),
-            Phase::On(status) => t(if status.connected { T::Connected } else { T::Reconnecting }).to_owned(),
-            Phase::SigningIn => t(T::SigningIn).to_owned(),
-            Phase::Off | Phase::Failed(_) => t(T::NotConnected).to_owned(),
+            TailnetPhase::On(status) if !status.ipv4.is_empty() => status.ipv4.clone(),
+            TailnetPhase::On(status) => t(if status.connected { T::Connected } else { T::Reconnecting }).to_owned(),
+            TailnetPhase::SigningIn { .. } => t(T::SigningIn).to_owned(),
+            TailnetPhase::Off { .. } => t(T::NotConnected).to_owned(),
         }
         .into(),
-        lit: matches!(&phase, Phase::On(status) if status.connected) || busy,
-        warns: matches!(&phase, Phase::On(status) if !status.connected) || matches!(phase, Phase::Failed(_)),
+        lit: matches!(&phase, TailnetPhase::On(status) if status.connected) || busy,
+        warns: matches!(&phase, TailnetPhase::On(status) if !status.connected) || failed,
         copy: match &phase {
-            Phase::On(status) => status.ipv4.as_str().into(),
+            TailnetPhase::On(status) => status.ipv4.as_str().into(),
             _ => SharedString::new(),
         },
         held: busy,
     };
     let state = match phase {
-        Phase::Off => TailscaleState::default(),
-        Phase::Failed(error) => TailscaleState { error: error.into(), ..Default::default() },
-        Phase::SigningIn => TailscaleState { phase: 1, ..Default::default() },
-        Phase::On(status) => TailscaleState {
+        TailnetPhase::Off { problem: None } => TailscaleState::default(),
+        TailnetPhase::Off { problem: Some(problem) } => {
+            TailscaleState { error: crate::remote::tailnet_failure(&problem).into(), ..Default::default() }
+        }
+        TailnetPhase::SigningIn { .. } => TailscaleState { phase: 1, ..Default::default() },
+        TailnetPhase::On(status) => TailscaleState {
             phase: 2,
             summary: match status.account.as_str() {
                 _ if !status.connected => t(T::Reconnecting).into(),
@@ -592,8 +596,8 @@ fn tailscale_row(tailnet: &crate::tailnet::Access) -> (Channel, TailscaleState) 
 
 /// Cloudflare's row, held open while something is under way or asked, and its controls, as the Mac's
 /// `RemoteSection`.
-fn cloudflare_row(remote: &CloudflareRemote) -> (Channel, CloudflareState) {
-    let (phase, failure) = (remote.phase(), crate::remote::failure(remote));
+fn cloudflare_row(remote: &CloudflareAccess) -> (Channel, CloudflareState) {
+    let (phase, failure) = (remote.remote.phase(), crate::remote::failure(&remote.remote));
     let busy = matches!(phase, RemotePhase::SigningIn | RemotePhase::SettingUp | RemotePhase::TurningOff);
     let channel = Channel {
         subtitle: t(match phase {

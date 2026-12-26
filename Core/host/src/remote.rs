@@ -37,6 +37,8 @@ pub trait Surroundings: Send + Sync {
     fn kind(&self) -> &'static str;
     /// Where phones on the host's own network reach it, the most preferred first.
     fn addresses(&self) -> Vec<String>;
+    /// Called when a browser sign-in page is ready; desktop hosts open it directly, while mobile hosts show the URL.
+    fn open_page(&self, _url: &str) {}
 }
 
 /// Where Tailscale stands, for the host's panel.
@@ -176,6 +178,7 @@ impl TailnetAccess {
             if !page.starts_with("https://") && !page.starts_with("http://") {
                 return Err(tailnet::Error::Auth(Problem::NoLoginLink));
             }
+            self.surroundings.open_page(&page);
             self.update(|state| state.phase = TailnetPhase::SigningIn { page: Some(page) });
         }
         login.wait_authorized().await
@@ -264,7 +267,7 @@ impl CloudflareAccess {
     ) -> Option<Arc<Self>> {
         let client_id = client_id.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty())?;
         let responder = Responder::new(answerer?);
-        let saved = vault.read(CLOUDFLARE_FILE);
+        let saved = vault.read(CLOUDFLARE_FILE).filter(|bytes| !bytes.is_empty());
         let kind = surroundings.kind().to_owned();
         let shown = Arc::<Mutex<Shown>>::default();
         let host = Arc::new(HostSide { connections, surroundings, vault, shown: Arc::clone(&shown) });
@@ -322,6 +325,9 @@ impl RemoteAccessHost for HostSide {
     fn changed(&self) {}
 
     fn open_sign_in(&self, url: String) {
+        if url.starts_with("https://") {
+            self.surroundings.open_page(&url);
+        }
         locked(&self.shown).page = Some(url);
     }
 

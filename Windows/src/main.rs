@@ -35,7 +35,6 @@ mod session;
 mod stream;
 mod system;
 mod remote;
-mod tailnet;
 mod taskbar;
 mod ui;
 mod updater;
@@ -45,7 +44,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use pinnace_ffi::Listener;
-use pinnace_host_common::{Trust, load_identity};
+use pinnace_host_common::{CloudflareAccess, TailnetAccess, Trust, load_identity};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -165,9 +164,9 @@ struct Started {
     listening: Result<u16, String>,
     computer_name: String,
     key: String,
-    tailnet: Arc<tailnet::Access>,
+    tailnet: Arc<TailnetAccess>,
     /// Cloudflare, when this build has an OAuth client for it and the host listens.
-    remote: Option<Arc<pinnace_protocol::cloudflare::CloudflareRemote>>,
+    remote: Option<Arc<CloudflareAccess>>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -359,8 +358,8 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
     if options.pair {
         trust.open_pairing_window();
     }
-    let remote = remote::start(bound.as_ref(), key.clone(), computer_name.clone(), Arc::clone(&host.hub));
-    let tailnet = tailnet::Access::start(bound, computer_name.clone());
+    let (tailnet, remote) =
+        remote::start(bound.as_ref(), key.clone(), computer_name.clone(), Arc::clone(&host.connections));
     Ok(Started { host, trust, listening, computer_name, key, tailnet, remote })
 }
 

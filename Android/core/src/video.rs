@@ -3,36 +3,51 @@
 
 use pinnace_protocol::codec::VideoCodec;
 
-/// The access unit as length-prefixed units, without the access unit delimiters and filler the phone's decoder doesn't
-/// read.
+/// The access unit as length-prefixed units in a single pre-sized buffer, without the access unit delimiters and
+/// filler the phone's decoder doesn't read.
 pub fn pack(codec: VideoCodec, annexb: &[u8]) -> Vec<u8> {
-    nal_units(annexb)
-        .into_iter()
-        .filter(|unit| match codec {
-            VideoCodec::H264 => !matches!(unit[0] & 0x1f, 9 | 12),
-            VideoCodec::Hevc => !matches!((unit[0] >> 1) & 0x3f, 35 | 38),
-        })
-        .flat_map(|unit| (unit.len() as u32).to_be_bytes().into_iter().chain(unit.iter().copied()))
-        .collect()
+    let mut out = Vec::with_capacity(annexb.len() + 16);
+    let mut cursor = match next_start_code(annexb, 0) {
+        Some(start) => start + 3,
+        None => return out,
+    };
+    while cursor <= annexb.len() {
+        let next = next_start_code(annexb, cursor);
+        let end = next.unwrap_or(annexb.len());
+        let raw = &annexb[cursor..end];
+        let trimmed = raw.iter().rposition(|&byte| byte != 0).map_or(0, |last| last + 1);
+        if trimmed > 0 {
+            let unit = &raw[..trimmed];
+            let keep = match codec {
+                VideoCodec::H264 => !matches!(unit[0] & 0x1f, 9 | 12),
+                VideoCodec::Hevc => !matches!((unit[0] >> 1) & 0x3f, 35 | 38),
+            };
+            if keep {
+                out.extend_from_slice(&(unit.len() as u32).to_be_bytes());
+                out.extend_from_slice(unit);
+            }
+        }
+        match next {
+            Some(pos) => cursor = pos + 3,
+            None => break,
+        }
+    }
+    out
 }
 
-/// The units of an Annex B byte stream, without their start codes. A unit's trailing zero bytes belong to the next
-/// start code (the four-byte form) or are filler, so they go.
-fn nal_units(annexb: &[u8]) -> Vec<&[u8]> {
-    let starts: Vec<usize> = (0..annexb.len().saturating_sub(2))
-        .filter(|&i| annexb[i..i + 3] == [0, 0, 1])
-        .map(|i| i + 3)
-        .collect();
-    starts
-        .iter()
-        .enumerate()
-        .filter_map(|(n, &start)| {
-            let end = starts.get(n + 1).map_or(annexb.len(), |next| next - 3);
-            let unit = &annexb[start..end];
-            let trimmed = unit.iter().rposition(|&byte| byte != 0).map_or(0, |last| last + 1);
-            (trimmed > 0).then(|| &unit[..trimmed])
-        })
-        .collect()
+/// Index of the next `00 00 01` three-byte start code suffix at or after `from`. A four-byte `00 00 00 01` start code
+/// leaves its leading zero byte to be stripped with the preceding unit's trailing zeros.
+fn next_start_code(bytes: &[u8], mut from: usize) -> Option<usize> {
+    let limit = bytes.len().saturating_sub(2);
+    while from < limit {
+        let Some(rel) = bytes[from..limit].iter().position(|&b| b == 1) else { return None };
+        let at = from + rel;
+        if at >= 2 && bytes[at - 2] == 0 && bytes[at - 1] == 0 {
+            return Some(at - 2);
+        }
+        from = at + 1;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -42,7 +57,7 @@ mod tests {
     #[test]
     fn splits_units_at_either_start_code() {
         let annexb = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 1, 0x65, 9];
-        assert_eq!(nal_units(&annexb), vec![&[0x67, 1, 2][..], &[0x68, 3][..], &[0x65, 9][..]]);
+        assert_eq!(pack(VideoCodec::H264, &annexb), [0, 0, 0, 3, 0x67, 1, 2, 0, 0, 0, 2, 0x68, 3, 0, 0, 0, 2, 0x65, 9]);
     }
 
     #[test]

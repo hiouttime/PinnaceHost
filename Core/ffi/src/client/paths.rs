@@ -16,7 +16,10 @@ use tokio::task::{JoinHandle, JoinSet};
 use super::afar::{self, OnStage};
 use super::mailbox::Mailbox;
 use super::{AfarStage, ClientError, PathChoice, Route, rank};
-use crate::{ActivePath, Connection, Identity, PathGroup, PathKind, RUNTIME, SavedAddress, Tailnet, UpdateStream, on_runtime};
+use crate::{
+    ActivePath, Connection, Identity, PathGroup, PathKind, RUNTIME, SavedAddress, Tailnet, UpdateStage, UpdateStream,
+    on_runtime,
+};
 
 /// A look from afar waits this long first: a way nearby that answers in the meantime makes it unneeded.
 const AFAR_AFTER: Duration = Duration::from_millis(250);
@@ -81,6 +84,35 @@ struct State {
     reached: HashMap<PathChoice, AfarStage>,
     /// The last look from afar found no mailbox that knows the host.
     unknown_afar: bool,
+}
+
+/// Receives progress stages while an approved host updates itself over the `v0` bootstrap stream.
+#[uniffi::export(with_foreign)]
+pub trait UpdateProgress: Send + Sync {
+    fn stage(&self, stage: UpdateStage);
+}
+
+/// How a remote self-update of an approved host over the `v0` bootstrap stream ended.
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum HostUpdateOutcome {
+    /// The host replaced its bundle, relaunched, and answered again (or stayed silent for ~15 s).
+    Restarted,
+    /// The host is already running the latest release.
+    UpToDate,
+    /// The host hasn't approved this device's key yet.
+    Refused,
+    /// Another device is using the host, so it won't restart now.
+    Busy,
+    /// Checking, downloading, verifying, or reaching the host failed.
+    Failed { error: Option<ClientError> },
+}
+
+struct CloseUpdateOnDrop(Arc<UpdateStream>);
+
+impl Drop for CloseUpdateOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 /// Holds a look from afar for as long as it lives, so the connections waiting for one keep it going.
@@ -194,6 +226,68 @@ impl HostPaths {
         on_runtime(async {
             self.0.await_way(true).await?;
             Ok(self.0.group.update().await?)
+        })
+        .await
+    }
+
+    /// Updates an approved host over the `v0` bootstrap stream, reporting each stage to `progress`, and once it restarts,
+    /// waits for it to answer again on the relay port.
+    pub async fn update_and_wait(&self, progress: Arc<dyn UpdateProgress>) -> HostUpdateOutcome {
+        on_runtime(async {
+            let _hold = self.0.hold_afar();
+            let stream = match self.0.await_way(true).await {
+                Ok(()) => match self.0.group.update().await {
+                    Ok(stream) => stream,
+                    Err(error) => return HostUpdateOutcome::Failed { error: Some(ClientError::from(error)) },
+                },
+                Err(error) => return HostUpdateOutcome::Failed { error: Some(error) },
+            };
+            let guard = CloseUpdateOnDrop(Arc::clone(&stream));
+            let mut saw_installing = false;
+            let outcome = loop {
+                match stream.next().await {
+                    Ok(Some(stage)) => {
+                        progress.stage(stage);
+                        match stage {
+                            UpdateStage::Checking => {}
+                            UpdateStage::Installing => saw_installing = true,
+                            UpdateStage::Restarting => break HostUpdateOutcome::Restarted,
+                            UpdateStage::UpToDate => break HostUpdateOutcome::UpToDate,
+                            UpdateStage::Refused => break HostUpdateOutcome::Refused,
+                            UpdateStage::Busy => break HostUpdateOutcome::Busy,
+                            UpdateStage::Failed => break HostUpdateOutcome::Failed { error: None },
+                        }
+                    }
+                    Ok(None) => {
+                        break if saw_installing {
+                            HostUpdateOutcome::Restarted
+                        } else {
+                            HostUpdateOutcome::Failed { error: None }
+                        };
+                    }
+                    Err(error) => {
+                        break if saw_installing {
+                            HostUpdateOutcome::Restarted
+                        } else {
+                            HostUpdateOutcome::Failed { error: Some(ClientError::from(error)) }
+                        };
+                    }
+                }
+            };
+            drop(guard);
+            if !matches!(outcome, HostUpdateOutcome::Restarted) {
+                return outcome;
+            }
+            progress.stage(UpdateStage::Restarting);
+            tokio::time::sleep(Duration::from_millis(1600)).await;
+            for _ in 0..5 {
+                self.0.network_changed();
+                if self.reach(2000).await.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(600)).await;
+            }
+            outcome
         })
         .await
     }

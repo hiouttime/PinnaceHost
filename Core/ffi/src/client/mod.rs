@@ -3,8 +3,9 @@
 //! `RelayClient` and `check_host`. This module holds what they share, and the rules that need no sockets.
 
 pub mod afar;
-pub mod mailbox;
 pub mod check;
+pub mod diagnose;
+pub mod mailbox;
 pub mod paths;
 pub mod relay;
 pub mod session;
