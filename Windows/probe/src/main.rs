@@ -15,12 +15,12 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, anyhow, bail};
 use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
-    AudioCodec, Blob, ClientInfo, ControlRequest, ControlResponse, DeviceKind, DisplaySize, InputEvent, Integer,
-    MagnifyPhase, MenuSource, PasskeyRole, ROUNDS, ScrollGesturePhase, SessionOptions, SessionRole, VideoCodec,
-    decode_blob, decode_response, decode_video_header, passkey_bit, passkey_commitment, passkey_opens,
+    AdmissionRequest, AdmissionResponse, AudioCodec, Blob, ClientCodeExchange, ClientInfo, CodeEnd, ControlRequest,
+    ControlResponse, DeviceKind, DisplayMode, DisplayRequest, DisplaySize, InputEvent, Integer, MagnifyPhase,
+    MenuRequest, MenuSource, ScrollPhase, SessionOptions, SessionRole, StageRequest, StageWindow, StreamOptions,
+    VideoCodec, decode_blob, decode_response, decode_video_header,
 };
 use pinnace_ffi::{Connection, Frame, Identity, PathGroup, PinnaceError};
-use rand::RngCore;
 use tokio::sync::oneshot;
 
 /// ⌘, which a PC takes as Ctrl.
@@ -147,6 +147,23 @@ fn client() -> ClientInfo {
     ClientInfo { name: "Pinnace Probe".into(), kind: DeviceKind::Iphone }
 }
 
+/// A display of `width` by `height` points, as a phone at two pixels a point asks for it.
+fn display(width: i64, height: i64) -> DisplayRequest {
+    let size = DisplaySize { width: Integer(width), height: Integer(height) };
+    DisplayRequest { size, mode: DisplayMode::Windowed, scale: 2.0 }
+}
+
+fn stream(max_bitrate: i64, max_fps: Option<i64>, audio: bool) -> StreamOptions {
+    StreamOptions {
+        max_bitrate: Integer(max_bitrate),
+        max_fps: max_fps.map(Integer),
+        frame_spread: Integer(1),
+        fits_content: false,
+        audio,
+        porthole: None,
+    }
+}
+
 /// The phone's own key, kept between runs so that the second run comes back as a paired device.
 fn identity(path: &Path) -> anyhow::Result<Arc<Identity>> {
     if let Ok(text) = fs::read_to_string(path) {
@@ -211,24 +228,26 @@ async fn read_code(path: &Path, after: SystemTime, log: &Log) -> anyhow::Result<
     }
 }
 
-async fn passkey(connection: &Connection, log: &Log, phone_key: &str, host_key: &str, code: &str) -> anyhow::Result<()> {
-    for round in 0..ROUNDS {
-        let bit = passkey_bit(round, code.to_owned()).ok_or_else(|| anyhow!("{code} is not a six-digit code"))?;
-        let mut nonce = vec![0u8; 16];
-        rand::rng().fill_bytes(&mut nonce);
-        let commitment =
-            passkey_commitment(PasskeyRole::Phone, phone_key.into(), host_key.into(), round, nonce.clone(), bit);
-        send(connection, ControlRequest::PasskeyCommit { round: Integer(round.into()), commitment }).await?;
-        let ControlResponse::PasskeyCommit { commitment: host_commitment, .. } = reply(connection, log).await? else {
-            bail!("no commitment from the host in round {round}");
-        };
-        send(connection, ControlRequest::PasskeyReveal { round: Integer(round.into()), nonce }).await?;
-        let ControlResponse::PasskeyReveal { nonce: host_nonce, .. } = reply(connection, log).await? else {
-            bail!("no reveal from the host in round {round}");
-        };
-        if !passkey_opens(host_commitment, PasskeyRole::Host, phone_key.into(), host_key.into(), round, host_nonce, bit) {
-            bail!("the host's commitment in round {round} doesn't open: the code is wrong, or the host is not who it says");
-        }
+async fn check_code(
+    connection: &Connection,
+    log: &Log,
+    phone_key: &str,
+    host_key: &str,
+    code: &str,
+) -> anyhow::Result<()> {
+    let (exchange, message) = ClientCodeExchange::start(code, phone_key, host_key);
+    send(connection, ControlRequest::Admission(AdmissionRequest::CodeExchange { message })).await?;
+    let ControlResponse::Admission(AdmissionResponse::CodeExchange { message }) = reply(connection, log).await? else {
+        bail!("no answer to the code exchange");
+    };
+    let key = exchange.finish(&message).ok_or_else(|| anyhow!("the host's message of the exchange is malformed"))?;
+    send(connection, ControlRequest::Admission(AdmissionRequest::CodeConfirm { confirmation: key.confirmation(CodeEnd::Client) }))
+        .await?;
+    let ControlResponse::Admission(AdmissionResponse::CodeConfirm { confirmation }) = reply(connection, log).await? else {
+        bail!("the code is wrong");
+    };
+    if !key.confirms(CodeEnd::Host, &confirmation) {
+        bail!("the host's confirmation is wrong: it is not who it says");
     }
     Ok(())
 }
@@ -281,20 +300,23 @@ async fn main() -> anyhow::Result<()> {
                 log.line(format!("let in after {} ms: {host:?}", pairing_started.elapsed().as_millis()));
                 break;
             }
-            ControlResponse::PairingRequired {} => send(&connection, ControlRequest::RequestCode { client: client() }).await?,
-            ControlResponse::EnterCode {} => {
+            ControlResponse::Admission(AdmissionResponse::PairingRequired {}) => {
+                send(&connection, ControlRequest::Admission(AdmissionRequest::RequestCode { client: client() })).await?
+            }
+            ControlResponse::Admission(AdmissionResponse::EnterCode {}) => {
                 let host_key = args.host_key.as_deref().ok_or_else(|| anyhow!("pairing needs --host-key"))?;
                 let path = args.code_file.as_deref().ok_or_else(|| anyhow!("pairing needs --code-file"))?;
                 let code = read_code(path, SystemTime::now() - Duration::from_secs(1), &log).await?;
-                passkey(&connection, &log, &phone_key, host_key, &code).await?;
-                log.line("passkey rounds done");
+                check_code(&connection, &log, &phone_key, host_key, &code).await?;
+                log.line("the code passed");
             }
-            ControlResponse::PasswordRequired { .. } => {
+            ControlResponse::Admission(AdmissionResponse::PasswordRequired { .. }) => {
                 let password = args.password.clone().ok_or_else(|| anyhow!("the host asks for a password: --password"))?;
-                send(&connection, ControlRequest::Authenticate { password, client: client() }).await?;
+                send(&connection, ControlRequest::Admission(AdmissionRequest::Authenticate { password, client: client() }))
+                    .await?;
             }
-            ControlResponse::AuthenticationFailed { reason } => bail!("turned away: {reason:?}"),
-            ControlResponse::PasswordRejected {} => bail!("the password was rejected"),
+            ControlResponse::Admission(AdmissionResponse::Failed { reason }) => bail!("turned away: {reason:?}"),
+            ControlResponse::Admission(AdmissionResponse::PasswordRejected {}) => bail!("the password was rejected"),
             _ => {}
         }
     }
@@ -314,16 +336,13 @@ async fn main() -> anyhow::Result<()> {
 
     // The session.
     let options = SessionOptions {
-        display: DisplaySize { width: Integer(1180), height: Integer(820) },
-        max_bitrate: Integer(8_000_000),
+        display: display(1180, 820),
+        stream: stream(8_000_000, args.fps, args.audio),
         full_chroma: false,
         hdr: false,
-        max_fps: args.fps.map(Integer),
-        fits_content: false,
         video_codecs: if args.h264 { vec![VideoCodec::H264] } else { vec![VideoCodec::Hevc, VideoCodec::H264] },
         audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
-        audio: args.audio,
-        frame_spread: Integer(1),
+        captures: vec![],
     };
     send(&connection, ControlRequest::BeginSession { options, role: SessionRole::Control }).await?;
     let session_asked = Instant::now();
@@ -634,18 +653,18 @@ where
     checkpoint("typed").await?;
 
     log.line("scroll: a finger dragging down, so the text moves down and the top comes back");
-    input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.0, phase: ScrollGesturePhase::Began }).await?;
+    input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.0, phase: ScrollPhase::Began }).await?;
     for _ in 0..15 {
-        input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.02, phase: ScrollGesturePhase::Changed })
+        input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.02, phase: ScrollPhase::Changed })
             .await?;
         pause(16).await;
     }
-    input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.0, phase: ScrollGesturePhase::Ended }).await?;
+    input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.0, phase: ScrollPhase::Ended }).await?;
     pause(500).await;
     checkpoint("scrolled-up").await?;
 
     log.line("flick up: the glide carries the text back toward the end");
-    input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: -3.0, phase: ScrollGesturePhase::MomentumBegan })
+    input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: -3.0, phase: ScrollPhase::MomentumBegan })
         .await?;
     pause(2500).await;
     checkpoint("flicked").await?;
@@ -674,11 +693,11 @@ where
     pause(300).await;
 
     log.line("a lower bitrate, then a keyframe");
-    send(connection, ControlRequest::SetMaxBitrate { bitrate: Integer(1_000_000), max_fps: None, frame_spread: Integer(1) }).await?;
+    send(connection, ControlRequest::SetStream(stream(1_000_000, None, false))).await?;
     pause(800).await;
     checkpoint("low-bitrate").await?;
-    send(connection, ControlRequest::SetMaxBitrate { bitrate: Integer(8_000_000), max_fps: None, frame_spread: Integer(1) }).await?;
-    send(connection, ControlRequest::ResizeDisplay(DisplaySize { width: Integer(932), height: Integer(430) })).await?;
+    send(connection, ControlRequest::SetStream(stream(8_000_000, None, false))).await?;
+    send(connection, ControlRequest::ResizeDisplay(display(932, 430))).await?;
 
     log.line("⌘S: save, so the typing can be read back from the file");
     click(connection, 0.5, 0.5, 1).await?;
@@ -790,9 +809,9 @@ where
 
     // The launcher: lists, then icons and previews.
     let at = mark(told);
-    send(connection, ControlRequest::FetchLauncher { cached_icons: vec![] }).await?;
-    let Some(ControlResponse::Launcher { contents }) =
-        wait_for(told, at, 20, |response| matches!(response, ControlResponse::Launcher { .. })).await
+    send(connection, ControlRequest::Stage(StageRequest::Launcher { cached_icons: vec![] })).await?;
+    let Some(ControlResponse::Launcher(contents)) =
+        wait_for(told, at, 20, |response| matches!(response, ControlResponse::Launcher(_))).await
     else {
         verdict("launcher listed", false);
         bail!("no launcher");
@@ -820,25 +839,32 @@ where
     // The test file's window, shown on the stage.
     let Some(notepad) = notepad else { bail!("no window with \"typing\" in its title") };
     let at = mark(told);
-    send(connection, ControlRequest::ShowWindow { id: notepad }).await?;
-    let shown = wait_for(told, at, 5, |response| matches!(response, ControlResponse::Launched {} | ControlResponse::LaunchFailed { .. })).await;
-    verdict(&format!("show the test window: {shown:?}"), matches!(shown, Some(ControlResponse::Launched {})));
+    send(connection, ControlRequest::Stage(StageRequest::ShowWindow { id: notepad })).await?;
+    let shown = wait_for(told, at, 5, |response| {
+        matches!(response, ControlResponse::StageWindow(StageWindow::Shown {} | StageWindow::LaunchFailed { .. }))
+    })
+    .await;
+    verdict(&format!("show the test window: {shown:?}"), matches!(shown, Some(ControlResponse::StageWindow(StageWindow::Shown {}))));
     pause(500).await;
     checkpoint("shown").await?;
 
-    // The menu bar, and every menu of it.
-    let at = mark(told);
-    send(connection, ControlRequest::FetchMenuBar {}).await?;
-    let bar = wait_for(told, at, 10, |response| matches!(response, ControlResponse::MenuBar(_))).await;
+    // The menu bar (pushed automatically by the host), and every menu of it.
+    let bar = wait_for(told, 0, 10, |response| matches!(response, ControlResponse::MenuBar(_))).await;
     let Some(ControlResponse::MenuBar(bar)) = bar else { bail!("no menu bar") };
     verdict(&format!("menu bar of {:?}: {:?}", bar.app_name, bar.titles), !bar.titles.is_empty());
     let mut select_all = None;
     for index in 0..bar.titles.len() {
         let at = mark(told);
-        send(connection, ControlRequest::FetchMenu { source: MenuSource::Bar { pid: bar.pid, index: Integer(index as i64) } }).await?;
-        let menu = wait_for(told, at, 15, |response| matches!(response, ControlResponse::Menu { .. } | ControlResponse::MenuFailed { .. })).await;
+        send(
+            connection,
+            ControlRequest::Menu(MenuRequest::Fetch {
+                source: MenuSource::Bar { pid: bar.pid, index: Integer(index as i64) },
+            }),
+        )
+        .await?;
+        let menu = wait_for(told, at, 15, |response| matches!(response, ControlResponse::Menu { .. })).await;
         match menu {
-            Some(ControlResponse::Menu { items, .. }) => {
+            Some(ControlResponse::Menu { items, failure: None, .. }) => {
                 verdict(&format!("menu {:?}: {} items", bar.titles[index], items.len()), !items.is_empty());
                 for (position, item) in items.iter().enumerate() {
                     let submenu = item.submenu.as_ref().map(|items| format!(" ▸ {:?}", items.iter().map(|item| item.title.clone()).collect::<Vec<_>>())).unwrap_or_default();
@@ -857,27 +883,31 @@ where
     // Text focus: a click in the text, typing, the phone leaving it, and a click taking it back in.
     let at = mark(told);
     click(connection, 0.5, 0.5, 1).await?;
-    let focus = wait_for(told, at, 3, |response| matches!(response, ControlResponse::TextInputFocus { state: Some(_) })).await;
+    let focus = wait_for(told, at, 3, |response| matches!(response, ControlResponse::TextInput { state: Some(_), focused: true })).await;
     verdict(&format!("click in the text: {focus:?}"), focus.is_some());
     let at = mark(told);
     type_keys(connection, "focus test").await?;
-    let moved = wait_for(told, at, 3, |response| matches!(response, ControlResponse::TextInputMoved { .. })).await;
+    let moved = wait_for(told, at, 3, |response| matches!(response, ControlResponse::TextInput { state: Some(_), focused: false })).await;
     verdict(&format!("typing moves the caret: {moved:?}"), moved.is_some());
     let at = mark(told);
     send(connection, ControlRequest::LeaveTextInput {}).await?;
-    let left = wait_for(told, at, 3, |response| matches!(response, ControlResponse::TextInputFocus { state: None })).await;
+    let left = wait_for(told, at, 3, |response| matches!(response, ControlResponse::TextInput { state: None, .. })).await;
     verdict("leaving the input", left.is_some());
     let at = mark(told);
     click(connection, 0.5, 0.6, 1).await?;
-    let back = wait_for(told, at, 3, |response| matches!(response, ControlResponse::TextInputFocus { state: Some(_) })).await;
+    let back = wait_for(told, at, 3, |response| matches!(response, ControlResponse::TextInput { state: Some(_), focused: true })).await;
     verdict("a click takes it back in", back.is_some());
 
     // A menu item pressed: Select All, then the typing is cleared.
     match select_all {
         Some((index, item)) => {
             let at = mark(told);
-            send(connection, ControlRequest::PressMenuItem { source: MenuSource::Bar { pid: bar.pid, index }, item }).await?;
-            let failed = wait_for(told, at, 2, |response| matches!(response, ControlResponse::MenuFailed { .. })).await;
+            send(
+                connection,
+                ControlRequest::Menu(MenuRequest::Press { source: MenuSource::Bar { pid: bar.pid, index }, item }),
+            )
+            .await?;
+            let failed = wait_for(told, at, 2, |response| matches!(response, ControlResponse::ActionFailed { .. })).await;
             verdict(&format!("press Select All: {failed:?}"), failed.is_none());
             pause(500).await;
             checkpoint("selected-by-menu").await?;
@@ -892,25 +922,34 @@ where
     match (calculator, calculator_open) {
         (Some(path), false) => {
             let at = mark(told);
-            send(connection, ControlRequest::OpenApp { path: path.clone() }).await?;
-            let awaiting = wait_for(told, at, 5, |response| matches!(response, ControlResponse::AwaitingWindow { .. } | ControlResponse::LaunchFailed { .. })).await;
-            verdict(&format!("open {path}: {awaiting:?}"), matches!(awaiting, Some(ControlResponse::AwaitingWindow { .. })));
-            let launched = wait_for(told, at, 12, |response| matches!(response, ControlResponse::Launched {} | ControlResponse::NoWindowOpened {} | ControlResponse::LaunchFailed { .. })).await;
-            verdict(&format!("its window: {launched:?}"), matches!(launched, Some(ControlResponse::Launched {})));
+            send(connection, ControlRequest::Stage(StageRequest::OpenApp { path: path.clone() })).await?;
+            let awaiting = wait_for(told, at, 5, |response| {
+                matches!(response, ControlResponse::StageWindow(StageWindow::Awaiting { .. } | StageWindow::LaunchFailed { .. }))
+            })
+            .await;
+            verdict(&format!("open {path}: {awaiting:?}"), matches!(awaiting, Some(ControlResponse::StageWindow(StageWindow::Awaiting { .. }))));
+            let launched = wait_for(told, at, 12, |response| {
+                matches!(
+                    response,
+                    ControlResponse::StageWindow(StageWindow::Shown {} | StageWindow::NoWindow {} | StageWindow::LaunchFailed { .. })
+                )
+            })
+            .await;
+            verdict(&format!("its window: {launched:?}"), matches!(launched, Some(ControlResponse::StageWindow(StageWindow::Shown {}))));
             pause(1500).await;
             checkpoint("calculator").await?;
             let at = mark(told);
-            send(connection, ControlRequest::FetchLauncher { cached_icons: vec![] }).await?;
-            let Some(ControlResponse::Launcher { contents }) = wait_for(told, at, 20, |response| matches!(response, ControlResponse::Launcher { .. })).await else { bail!("no launcher") };
+            send(connection, ControlRequest::Stage(StageRequest::Launcher { cached_icons: vec![] })).await?;
+            let Some(ControlResponse::Launcher(contents)) = wait_for(told, at, 20, |response| matches!(response, ControlResponse::Launcher(_))).await else { bail!("no launcher") };
             let window = contents.windows.iter().find(|window| window.app_path.as_deref().is_some_and(|path| path.contains("Calculator")));
             log.line(format!("  calculator's window: {window:?}"));
             if let Some(window) = window {
                 pause(3000).await;
                 let at = mark(told);
-                send(connection, ControlRequest::CloseWindow { id: Some(window.id) }).await?;
-                let closed = wait_for(told, at, 6, |response| matches!(response, ControlResponse::Launcher { .. } | ControlResponse::CloseFailed { .. })).await;
-                verdict("close it: the launcher comes back", matches!(closed, Some(ControlResponse::Launcher { .. })));
-                let gone = wait_for(told, at, 3, |response| matches!(response, ControlResponse::WindowClosed {})).await;
+                send(connection, ControlRequest::Stage(StageRequest::CloseWindow { id: Some(window.id) })).await?;
+                let closed = wait_for(told, at, 6, |response| matches!(response, ControlResponse::Launcher(_) | ControlResponse::ActionFailed { .. })).await;
+                verdict("close it: the launcher comes back", matches!(closed, Some(ControlResponse::Launcher(_))));
+                let gone = wait_for(told, at, 3, |response| matches!(response, ControlResponse::StageWindow(StageWindow::Closed {}))).await;
                 verdict("the phone hears its window closed", gone.is_some());
             } else {
                 verdict("calculator listed among the windows", false);
@@ -922,9 +961,12 @@ where
 
     // Back to the test file.
     let at = mark(told);
-    send(connection, ControlRequest::ShowWindow { id: notepad }).await?;
-    let shown = wait_for(told, at, 5, |response| matches!(response, ControlResponse::Launched {} | ControlResponse::LaunchFailed { .. })).await;
-    verdict("the test window again", matches!(shown, Some(ControlResponse::Launched {})));
+    send(connection, ControlRequest::Stage(StageRequest::ShowWindow { id: notepad })).await?;
+    let shown = wait_for(told, at, 5, |response| {
+        matches!(response, ControlResponse::StageWindow(StageWindow::Shown {} | StageWindow::LaunchFailed { .. }))
+    })
+    .await;
+    verdict("the test window again", matches!(shown, Some(ControlResponse::StageWindow(StageWindow::Shown {}))));
     pause(800).await;
     checkpoint("end").await?;
     Ok(())

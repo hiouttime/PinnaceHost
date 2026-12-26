@@ -55,7 +55,21 @@ final class FrontAppFeed {
     touchBarReader?.invalidate()
   }
 
-  /// Answers `fetchTouchBar` with the frontmost app's Touch Bar and every tab preview kept for it.
+  /// Sends the frontmost app's current menu bar, Touch Bar, and tab previews to a newly-ready session.
+  func sync(to reply: Reply) async {
+    guard let app = target ?? TargetApp.frontmost else { return }
+    target = app
+    let owner = TargetApp.dockApp(of: app) ?? app
+    let menuBar = (try? await menuBar(of: owner))
+      ?? MenuBar(pid: owner.processIdentifier, appName: owner.localizedName, titles: [])
+    reply(.menuBar(menuBar))
+    let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: false)
+    lastSentTouchBar = (app.processIdentifier, snapshot.items)
+    reply(.touchBar(pid: app.processIdentifier, items: snapshot.items))
+    snapshot.previews.forEach(reply.blob)
+  }
+
+  /// Answers `TouchBarRequest.fetch` with the frontmost app's Touch Bar and every tab preview kept for it.
   func fetchTouchBar(reply: Reply) async {
     guard let app = target ?? TargetApp.frontmost else { return }
     let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: true)
@@ -71,7 +85,7 @@ final class FrontAppFeed {
     do throws(TouchBarReadError) {
       try await touchBarReader.press(path, in: processIdentifier)
     } catch {
-      return reply(.touchBarFailed(failure: Failure(error)))
+      return reply(.actionFailed(failure: Failure(error)))
     }
     try? await Task.sleep(for: .milliseconds(35))
     let snapshot = await touchBar(of: app, withEveryPreview: false, capturePreview: false)
@@ -86,7 +100,7 @@ final class FrontAppFeed {
     do throws(TouchBarReadError) {
       try await touchBarReader.setValue(value, at: path, in: processIdentifier)
     } catch {
-      return reply(.touchBarFailed(failure: Failure(error)))
+      return reply(.actionFailed(failure: Failure(error)))
     }
     scheduleTouchBarSync(delay: .milliseconds(90), capturePreview: false)
   }
@@ -106,25 +120,27 @@ final class FrontAppFeed {
     }
   }
 
-  /// Answers the phone's menu requests. Presses reply only when they fail.
-  func menuResponse(to request: ControlRequest) async -> ControlResponse? {
-    do throws(MenuBarError) {
-      switch request {
-      case .fetchMenuBar:
-        guard let app = target ?? TargetApp.frontmost else { return nil }
-        return .menuBar(try await menuBar(of: TargetApp.dockApp(of: app) ?? app))
-      case .fetchMenu(source: .bar(let processIdentifier, let index)):
+  /// Answers the client's menu bar requests. Presses reply only when they fail.
+  func menuResponse(to request: MenuRequest) async -> ControlResponse? {
+    switch request {
+    case .fetch(source: .bar(let processIdentifier, let index)):
+      let source = MenuSource.bar(pid: processIdentifier, index: index)
+      do throws(MenuBarError) {
         let items = try await menuReader.items(ofMenu: index, in: processIdentifier)
-        return .menu(source: .bar(pid: processIdentifier, index: index), items: items)
-      case .pressMenuItem(source: .bar(let processIdentifier, let index), let item):
+        return .menu(source: source, items: items, failure: nil)
+      } catch {
+        return .menu(source: source, items: [], failure: Failure(error))
+      }
+    case .press(source: .bar(let processIdentifier, let index), let item):
+      do throws(MenuBarError) {
         try await menuReader.press([index] + item, in: processIdentifier)
         scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
         return nil
-      default:
-        return nil
+      } catch {
+        return .actionFailed(failure: Failure(error))
       }
-    } catch {
-      return .menuFailed(failure: Failure(error))
+    case .fetch(source: .dock), .press(source: .dock, _):
+      return nil
     }
   }
 
@@ -260,13 +276,13 @@ final class FrontAppFeed {
     guard let state else {
       guard sentState != nil else { return }
       sentState = nil
-      tellController(.textInputFocus(state: nil))
+      tellController(.textInput(state: nil, focused: false))
       return
     }
     let isFocus = newFocus || sentState == nil
     guard isFocus || state != sentState else { return }
     sentState = state
-    tellController(isFocus ? .textInputFocus(state: state) : .textInputMoved(state: state))
+    tellController(.textInput(state: state, focused: isFocus))
   }
 
   private func state(of location: FocusedText.Location) -> TextInputState? {

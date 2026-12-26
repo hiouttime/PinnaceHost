@@ -89,7 +89,7 @@ final class StageWindows {
     }
   }
 
-  /// Chooses item `item` of the Dock menu of the app at `path`, replying `menuFailed` when it can't, and puts on the
+  /// Chooses item `item` of the Dock menu of the app at `path`, replying `actionFailed` when it can't, and puts on the
   /// stage the window it brings forward within 10 s, as Parallels Desktop's Control Center or a virtual machine it
   /// resumes: a new one, or one of that app's.
   func pressDockMenuItem(_ item: [Int], ofAppAt path: String, reply: (ControlResponse) -> Void) async {
@@ -101,7 +101,7 @@ final class StageWindows {
     do throws(MenuBarError) {
       try await DockMenuReader().press(item, ofAppAt: path)
     } catch {
-      return reply(.menuFailed(failure: Failure(error)))
+      return reply(.actionFailed(failure: Failure(error)))
     }
     let start = ContinuousClock.now
     while ContinuousClock.now - start < .seconds(10) {
@@ -109,7 +109,7 @@ final class StageWindows {
       guard let focus = await frontmostStandardWindow(), focus.id != focusBefore, focus.id != placement?.windowID,
             !windowsBefore.contains(focus.id) || focus.app.bundleURL?.path == path
       else { continue }
-      reply(.awaitingWindow(appName: focus.app.localizedName ?? ""))
+      reply(.stageWindow(.awaiting(appName: focus.app.localizedName ?? "")))
       return await show(window: focus.id, reply: reply)
     }
   }
@@ -200,13 +200,13 @@ final class StageWindows {
       windowsAtPlacement = WindowServer.windowIDs()
       // The window is on the phone's display, already filled to it, so the phone stops waiting. A window that needs more
       // room gets it after: its app is often too busy right after the move to be asked again for seconds.
-      reply(.launched)
+      reply(.stageWindow(.shown))
       step("launched sent")
       settle()
       // An input focused before the window came over is now on the phone's display, though focus never moved.
       onPlaced()
     } catch {
-      reply(.launchFailed(failure: Failure(error)))
+      reply(.stageWindow(.launchFailed(failure: Failure(error))))
       step("failed: \(error.description)")
     }
   }
@@ -231,12 +231,12 @@ final class StageWindows {
   private func resumeUnderlyingWindow() async {
     while placement == nil, launching == 0, let underlying = kept.last(where: isOnStage) {
       await show(window: underlying.windowID) { [self] response in
-        if case .launched = response { tellController(.launched) }
+        if case .stageWindow(.shown) = response { tellController(.stageWindow(.shown)) }
       }
       if placement == nil { kept.removeAll { $0.windowID == underlying.windowID } }
     }
     if placement == nil, launching == 0 {
-      tellController(.windowClosed)
+      tellController(.stageWindow(.closed))
     }
   }
 
@@ -303,7 +303,7 @@ final class StageWindows {
     }
     guard close != closeButton else { return }
     closeButton = close
-    tellController(.closeButton(rect: close))
+    tellController(.stageWindow(.closeButton(rect: close)))
   }
 
   private func clearAuxiliary() {
@@ -462,7 +462,7 @@ final class StageWindows {
   /// existing focused window (such as Safari opening a new tab) comes over after `350 ms` if no new window opens first.
   private func awaitWindow(of app: NSRunningApplication, replacing shownID: CGWindowID) async {
     let pid = app.processIdentifier
-    tellController(.awaitingWindow(appName: app.localizedName ?? ""))
+    tellController(.stageWindow(.awaiting(appName: app.localizedName ?? "")))
     let start = ContinuousClock.now
     var reusableSince: ContinuousClock.Instant?
     while ContinuousClock.now - start < .seconds(10) || !app.isFinishedLaunching && ContinuousClock.now - start < .seconds(30) {
@@ -481,14 +481,14 @@ final class StageWindows {
     }
     guard !Task.isCancelled, follow?.pid == pid, placement?.windowID == shownID, launching == 0 else { return }
     follow = nil
-    tellController(.noWindowOpened)
+    tellController(.stageWindow(.noWindow))
   }
 
   private func cancelFollow(uncover: Bool) {
     guard let active = follow else { return }
     follow = nil
     active.task.cancel()
-    if uncover { tellController(.noWindowOpened) }
+    if uncover { tellController(.stageWindow(.noWindow)) }
   }
 
   private func isStillShowing(_ placed: WindowPlacement) -> Bool {

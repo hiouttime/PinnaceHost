@@ -17,7 +17,7 @@ nonisolated enum LocalMac {
   }
 
   /// Whose password the phone is asked for: this Mac's user, with their account picture made small enough to send.
-  @concurrent static func user() async -> MacUser {
+  @concurrent static func user() async -> HostUser {
     let node = try? ODNode(session: .default(), type: ODNodeType(kODNodeTypeAuthentication))
     let record = try? node?.record(
       withRecordType: kODRecordTypeUsers, name: NSUserName(),
@@ -36,7 +36,7 @@ nonisolated enum LocalMac {
       ] as CFDictionary)
     }
     let fullName = NSFullUserName()
-    return MacUser(
+    return HostUser(
       name: fullName.isEmpty ? NSUserName() : fullName, picture: thumbnail?.encoded(as: .jpeg, quality: 0.8), computerName: name
     )
   }

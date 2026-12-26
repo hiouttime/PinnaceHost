@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
 use pinnace_protocol::codec::{
-    AudioCodec, AuthenticationFailure, Blob, ControlRequest, ControlResponse, Controller, DisplaySize, Failure,
-    HostFeature, HostInfo, HostPlatform, InputEvent, Integer, LauncherContents, MacUser, RelayPhase, SessionOptions,
-    SessionRole, ThreadAction, UnlockFailure, UnlockTarget, VideoHeader, decode_input, decode_receiver_report,
-    decode_request,
+    AdmissionRequest, AdmissionResponse, AudioCodec, AuthenticationFailure, Blob, ControlRequest, ControlResponse,
+    Controller, DisplaySize, Failure, HostFeature, HostInfo, HostPlatform, HostUser, InputEvent, Integer,
+    LauncherContents, SessionOptions, SessionPhase, SessionRole, StageRequest, StageWindow, UnlockFailure,
+    UnlockTarget, VideoHeader, decode_input, decode_receiver_report, decode_request,
 };
+use pinnace_protocol::rate::RateControl;
 use pinnace_ffi::{Connection, Frame};
 use pinnace_host_common::agents::AgentReplySink;
 use pinnace_host_common::{ADMISSION_TIMEOUT, Admission, CLOSING_TIMEOUT, Step, request_name, unserved};
@@ -28,6 +29,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
 
 use crate::host::Host;
 use crate::platform::{Picture, Platform, Size, TextInput};
@@ -36,7 +38,16 @@ use crate::stage::{Rate, Told, Viewer};
 const VIDEO_QUEUE: usize = 2;
 /// 100 ms of sound.
 const AUDIO_QUEUE: usize = 10;
-const CONGESTION_FLOOR: usize = 256 << 10;
+/// How long pictures may queue on their way to the phone before the encoder waits.
+const QUEUE_MS: usize = 100;
+/// The least that may be on the way whatever the bitrate: a picture or two of a moving screen.
+const ROOM_FLOOR: usize = 48 << 10;
+/// What may be on the way beyond that before pictures are dropped: a keyframe, and what the encoder had begun.
+const KEYFRAME_ROOM: usize = 256 << 10;
+/// How often a phone whose pictures were held back is looked at.
+const LOOK_AFTER: Duration = Duration::from_millis(10);
+/// How long a keyframe asked for may take before it is asked for again.
+const KEYFRAME_WAIT: Duration = Duration::from_secs(1);
 /// The most text that goes between the clipboards either way, as on the other hosts.
 const MAX_PASTEBOARD: usize = 128 << 10;
 
@@ -49,6 +60,15 @@ enum Event {
     SendFailed,
     /// What the stage tells this session.
     Told(Told),
+}
+
+/// How the pictures to one phone go.
+enum Flow {
+    Synced,
+    /// A keyframe was asked for then, and nothing else is of use before it.
+    Syncing(Instant),
+    /// Too much waits to go out, and nothing is added to it.
+    Behind,
 }
 
 struct Session {
@@ -186,25 +206,53 @@ async fn send_frames(
     }
 }
 
-/// Sends each picture the platform encodes, from a keyframe on. A picture that would queue behind too much is dropped,
-/// and the next keyframe resyncs the phone.
+/// Sends each picture the platform encodes, from a keyframe on. Once as much is on its way as the link carries in time,
+/// the encoder waits until half of it has arrived (`Stage::crowd`), so what the phone sees stays current. Where that
+/// isn't enough, as for a phone that only watches, nothing is sent, a
+/// keyframe neither, until then; then one keyframe resyncs the phone. A keyframe asked for at once would be
+/// the largest picture on the longest queue, and each takes the place of the one before it, so on a slow link none would
+/// ever arrive whole.
 async fn send_pictures(
     mut pictures: broadcast::Receiver<Arc<Picture>>,
-    platform: Arc<Platform>,
+    host: Arc<Host>,
+    id: u64,
     video: mpsc::Sender<Frame>,
     connection: Arc<Connection>,
     events: mpsc::UnboundedSender<Event>,
-    bitrate: u32,
+    bitrate: Arc<RateControl>,
 ) {
-    let congestion = CONGESTION_FLOOR.max(bitrate as usize / 32);
-    let mut synced = false;
+    let mut flow = Flow::Syncing(Instant::now());
+    let mut crowded = false;
     let mut sequence = 0u32;
+    let mut sent = (Instant::now(), 0usize, 0u32);
+    let mut looks = tokio::time::interval(LOOK_AFTER);
+    looks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        let picture = match pictures.recv().await {
+        let received = tokio::select! {
+            received = pictures.recv() => received,
+            // A still screen or a waiting encoder brings no picture to look by.
+            _ = looks.tick(), if crowded || !matches!(flow, Flow::Synced) => {
+                let cleared = connection.video_in_flight() as usize <= room(&connection, &bitrate) / 2;
+                if crowded && cleared {
+                    crowded = false;
+                    host.stage.crowd(id, false);
+                }
+                let due = match flow {
+                    Flow::Synced => false,
+                    Flow::Syncing(asked) => asked.elapsed() >= KEYFRAME_WAIT,
+                    Flow::Behind => cleared,
+                };
+                if due {
+                    host.platform.keyframe();
+                    flow = Flow::Syncing(Instant::now());
+                }
+                continue;
+            }
+        };
+        let picture = match received {
             Ok(picture) => picture,
             Err(RecvError::Lagged(_)) => {
-                synced = false;
-                platform.keyframe();
+                flow = Flow::Behind;
                 continue;
             }
             Err(RecvError::Closed) => {
@@ -212,28 +260,52 @@ async fn send_pictures(
                 return;
             }
         };
-        if !picture.keyframe && !synced {
+        if matches!(flow, Flow::Behind) || !picture.keyframe && matches!(flow, Flow::Syncing(_)) {
             continue;
         }
-        if !picture.keyframe && connection.video_backlog() as usize >= congestion {
-            synced = false;
-            platform.keyframe();
+        let on_the_way = connection.video_in_flight() as usize;
+        let room = room(&connection, &bitrate);
+        if !crowded && on_the_way + picture.packed.len() >= room {
+            crowded = true;
+            host.stage.crowd(id, true);
+        }
+        if on_the_way >= room + KEYFRAME_ROOM {
+            flow = Flow::Behind;
             continue;
         }
-        synced = true;
         let mut payload =
             VideoHeader { keyframe: picture.keyframe, sequence, sent_at: EPOCH.elapsed().as_micros() as u64 }.encode();
         payload.extend_from_slice(&picture.packed);
-        sequence = sequence.wrapping_add(1);
+        let length = payload.len();
         match video.try_send(Frame { channel: Channel::Video, payload, took_us: 0, lost: 0 }) {
-            Ok(()) => {}
+            Ok(()) => flow = Flow::Synced,
             Err(TrySendError::Full(_)) => {
-                synced = false;
-                platform.keyframe();
+                flow = Flow::Behind;
+                continue;
             }
             Err(TrySendError::Closed(_)) => return,
         }
+        sequence = sequence.wrapping_add(1);
+        bitrate.sent(length as i64);
+        sent.1 += length;
+        sent.2 += 1;
+        if sent.0.elapsed() >= Duration::from_secs(10) {
+            let seconds = sent.0.elapsed().as_secs_f64();
+            log::info!(
+                "Sent {:.0} kbps in {:.1} fps",
+                sent.1 as f64 * 8.0 / seconds / 1000.0,
+                f64::from(sent.2) / seconds
+            );
+            sent = (Instant::now(), 0, 0);
+        }
     }
+}
+
+/// How many bytes of pictures may be on their way to the phone: what the link carries in a round trip with nothing
+/// queued, and in `QUEUE_MS`.
+fn room(connection: &Connection, bitrate: &RateControl) -> usize {
+    let round_trip = connection.rtt_ms().saturating_sub(connection.path_queue_ms().unwrap_or(0));
+    ROOM_FLOOR.max((round_trip as usize + QUEUE_MS) * bitrate.bitrate() as usize / 8000)
 }
 
 /// Sends the device's sound as it comes. A packet that finds the queue full is dropped, sound that late being no use.
@@ -267,7 +339,7 @@ async fn send_launcher(platform: &Platform, control: &mpsc::UnboundedSender<Fram
         .filter(|path| seen.insert(path.clone()))
         .collect();
     let windows: Vec<u32> = contents.windows.iter().map(|window| window.id).collect();
-    if control.send(control_frame(ControlResponse::Launcher { contents })).is_err() {
+    if control.send(control_frame(ControlResponse::Launcher(contents))).is_err() {
         return;
     }
     for path in paths {
@@ -285,11 +357,11 @@ async fn send_launcher(platform: &Platform, control: &mpsc::UnboundedSender<Fram
 }
 
 impl Session {
-    fn phase(&self) -> RelayPhase {
+    fn phase(&self) -> SessionPhase {
         match (self.admission.admitted(), self.session_ready) {
-            (true, true) => RelayPhase::Session,
-            (true, false) => RelayPhase::Admitted,
-            (false, _) => RelayPhase::Admission,
+            (true, true) => SessionPhase::Session,
+            (true, false) => SessionPhase::Admitted,
+            (false, _) => SessionPhase::Admission,
         }
     }
 
@@ -313,7 +385,9 @@ impl Session {
         if !request.phases().contains(&self.phase()) {
             return self.violation(&format!("{} outside its phase", request_name(&request)));
         }
-        if !self.admission.admitted() || matches!(request, ControlRequest::RequestPairing {}) {
+        if !self.admission.admitted()
+            || matches!(request, ControlRequest::Admission(AdmissionRequest::RequestPairing {}))
+        {
             let step = self.admission.handle(request);
             return self.take(step);
         }
@@ -329,10 +403,11 @@ impl Session {
                 self.host.stage.show_as(self.id, request.mode);
                 self.resize(request.size);
             }
-            // One encoder serves every phone, at the rate the operating one asks for; each hears the sound or not.
+            // One encoder serves every phone, at the operating one's rate; each hears the sound or not.
             ControlRequest::SetStream(options) => {
+                let Some(display) = self.host.platform.display() else { return };
                 let hears = self.hear(options.audio);
-                self.host.stage.set_stream(self.id, Rate::of(&options), hears);
+                self.host.stage.set_stream(self.id, Rate::of(&options, display), hears);
             }
             ControlRequest::Text(text) if self.operating => self.host.platform.text(&text),
             ControlRequest::LeaveTextInput {} if self.operating => self.host.platform.leave_text_input(),
@@ -340,84 +415,60 @@ impl Session {
             ControlRequest::SetPasteboard { text } if self.operating && text.len() <= MAX_PASTEBOARD => {
                 self.host.platform.put_clipboard(&text);
             }
-            ControlRequest::OpenApp { path } if self.operating => {
+            ControlRequest::Stage(StageRequest::Launcher { cached_icons }) => self.fetch_launcher(cached_icons),
+            ControlRequest::Stage(StageRequest::OpenApp { path }) if self.operating => {
                 let platform = Arc::clone(&self.host.platform);
                 self.reply_later(async move {
-                    let response = match platform.open(&path).await {
-                        Ok(()) => ControlResponse::Launched {},
-                        Err(failure) => ControlResponse::LaunchFailed { failure },
+                    let event = match platform.open(&path).await {
+                        Ok(()) => StageWindow::Shown {},
+                        Err(failure) => StageWindow::LaunchFailed { failure },
                     };
-                    Some(control_frame(response))
+                    Some(control_frame(ControlResponse::StageWindow(event)))
                 });
             }
-            ControlRequest::ShowWindow { id } if self.operating => {
+            ControlRequest::Stage(StageRequest::ShowWindow { id }) if self.operating => {
                 let platform = Arc::clone(&self.host.platform);
                 self.reply_later(async move {
-                    let response = match platform.show(id).await {
-                        true => ControlResponse::Launched {},
-                        false => ControlResponse::LaunchFailed { failure: Failure::WindowGone {} },
+                    let event = match platform.show(id).await {
+                        true => StageWindow::Shown {},
+                        false => StageWindow::LaunchFailed { failure: Failure::WindowGone {} },
                     };
-                    Some(control_frame(response))
+                    Some(control_frame(ControlResponse::StageWindow(event)))
                 });
             }
             // A window closed by its id is answered with the launcher as it is without it.
-            ControlRequest::CloseWindow { id } if self.operating => {
+            ControlRequest::Stage(StageRequest::CloseWindow { id }) if self.operating => {
                 let platform = Arc::clone(&self.host.platform);
                 self.reply_later(async move {
                     let closed = platform.close(id).await;
                     id?;
                     if !closed {
-                        return Some(control_frame(ControlResponse::CloseFailed { failure: Failure::StillOpen {} }));
+                        return Some(control_frame(ControlResponse::ActionFailed { failure: Failure::StillOpen {} }));
                     }
-                    Some(control_frame(ControlResponse::Launcher { contents: platform.launcher().await? }))
+                    Some(control_frame(ControlResponse::Launcher(platform.launcher().await?)))
                 });
             }
-            // An observing phone's typing, unlocking, clipboard and windows are ignored until it takes control.
+            // An observing client's typing, unlocking, clipboard and windows are ignored until it takes control.
             ControlRequest::Text(_)
             | ControlRequest::LeaveTextInput {}
             | ControlRequest::Unlock { .. }
             | ControlRequest::SetPasteboard { .. }
-            | ControlRequest::OpenApp { .. }
-            | ControlRequest::ShowWindow { .. }
-            | ControlRequest::CloseWindow { .. } => {}
-            ControlRequest::FetchLauncher { cached_icons } => self.fetch_launcher(cached_icons),
-            // A keyframe for one phone is one for every phone: they share the encoder.
+            | ControlRequest::Stage(_) => {}
+            // A keyframe for one client is one for every client: they share the encoder.
             ControlRequest::RequestKeyframe {} => self.host.platform.keyframe(),
             ControlRequest::Leave {} => {
                 self.left = true;
                 self.stopped = true;
             }
-            ControlRequest::FetchThreads { provider } => {
-                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
-                tokio::spawn(async move {
-                    agents.fetch_threads(provider.as_deref(), reply.as_ref()).await;
-                });
-            }
-            ControlRequest::StartThread { provider, cwd } => {
-                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
-                tokio::spawn(async move {
-                    agents.start_thread(&provider, cwd, reply.as_ref()).await;
-                });
-            }
-            ControlRequest::FetchModels { provider } => {
-                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
-                tokio::spawn(async move {
-                    agents.fetch_models(&provider, reply.as_ref()).await;
-                });
-            }
-            ControlRequest::Thread { provider, id, action } => {
+            ControlRequest::Agent(command) => {
+                let agents = Arc::clone(&self.host.agents);
                 let reply: Arc<dyn AgentReplySink> = Arc::new(SessionReplySink(self.control.clone()));
                 let session_id = self.id.to_string();
-                if matches!(action, ThreadAction::Watch {}) {
-                    self.host.agents.watch(session_id, provider, id, reply);
-                } else {
-                    let agents = Arc::clone(&self.host.agents);
-                    tokio::spawn(async move {
-                        agents.thread_action(&session_id, &provider, &id, action, reply).await;
-                    });
-                }
+                tokio::spawn(async move {
+                    agents.handle(&session_id, command, reply).await;
+                });
             }
-            // The phone asks every host; this one has no developer tools to relay to it.
+            // The client asks every host; this one has no developer tools to relay to it.
             ControlRequest::BridgeDevice(_) => {}
             request => {
                 log::info!("Client {} asked for {}, which this host doesn't serve", self.id, request_name(&request));
@@ -434,13 +485,16 @@ impl Session {
             Step::Send(response) => self.send_control(response, false),
             Step::AskPassword(confirmation) => {
                 self.send_control(confirmation, false);
-                self.send_control(ControlResponse::PasswordRequired { user: self.user() }, false);
+                self.send_control(
+                    ControlResponse::Admission(AdmissionResponse::PasswordRequired { user: self.user() }),
+                    false,
+                );
             }
             Step::Check(checking) => {
                 let events = self.events.clone();
                 tokio::spawn(async move { events.send(Event::Checked(checking.await)).ok() });
             }
-            Step::Refuse(reason) => self.refuse(ControlResponse::AuthenticationFailed { reason }),
+            Step::Refuse(reason) => self.refuse(ControlResponse::Admission(AdmissionResponse::Failed { reason })),
             Step::LetIn => self.let_in(),
             Step::Violation => self.stopped = true,
         }
@@ -482,7 +536,6 @@ impl Session {
             .into_iter()
             .find(|device| device.key == self.peer)
             .map_or_else(|| "Another device".to_owned(), |device| device.shown_name().to_owned());
-        let rate = Rate::of(&options.stream);
         self.opus = options.audio_codecs.contains(&AudioCodec::Opus);
         self.wide = shape(options.display.size);
         // Subscribed before joining, so the keyframe a join asks for is among this session's pictures, and the sound
@@ -493,7 +546,8 @@ impl Session {
         let tell = Box::new(move |told| {
             events.send(Event::Told(told)).ok();
         });
-        let viewer = Viewer { key: self.peer.clone(), name, rate, hears, tell };
+        let viewer = Viewer::new(self.peer.clone(), name, Rate::of(&options.stream, size), hears, tell);
+        let bitrate = viewer.bitrate();
         let operate = role == SessionRole::Control;
         let Some(joined) = self.host.stage.join(self.id, viewer, &options.video_codecs, operate, options.display.mode)
         else {
@@ -508,11 +562,12 @@ impl Session {
         self.send_control(ControlResponse::ScreenLock { user: self.lock_user() }, false);
         self.picture = Some(tokio::spawn(send_pictures(
             pictures,
-            Arc::clone(&self.host.platform),
+            Arc::clone(&self.host),
+            self.id,
             self.video.clone(),
             Arc::clone(&self.connection),
             self.events.clone(),
-            rate.bitrate(),
+            bitrate,
         )));
     }
 
@@ -527,6 +582,7 @@ impl Session {
         self.operating = operating;
         self.told_text_input = TextInput::default();
         if !operating {
+            self.host.platform.lift();
             return;
         }
         if let Some(wide) = self.wide {
@@ -630,19 +686,21 @@ impl Session {
                 self.host.platform.magnify(x as f32, y as f32, amount as f32, phase as u8);
             }
             InputEvent::Key { keysym, down } => self.host.platform.key(keysym, down),
-            // Touch isn't turned into input on Android yet. It is dropped, not a reason to close the client.
-            InputEvent::Touch { .. } => {}
+            InputEvent::Touch { x, y, finger, phase } => {
+                self.host.platform.touch(x as f32, y as f32, finger, phase as u8);
+            }
         }
     }
 
-    /// Receiver reports would drive bitrate control, which is not written yet. They are checked and dropped.
+    /// The phone's report of how the pictures arrived, every quarter second, which the encoder's bitrate follows.
     fn handle_report(&mut self, payload: Vec<u8>) {
         if !self.session_ready {
             return self.violation("report before the session started");
         }
-        if decode_receiver_report(payload).is_none() {
-            self.violation("unreadable report");
-        }
+        let Some(report) = decode_receiver_report(payload) else {
+            return self.violation("unreadable report");
+        };
+        self.host.stage.report(self.id, report, self.connection.path_queue_ms());
     }
 
     fn on_event(&mut self, event: Event) {
@@ -662,59 +720,57 @@ impl Session {
         }
     }
 
-    /// Tells the phone the display's size after it turned.
+    /// Tells the client the display's size after it turned, for which the platform starts the encoder again.
     fn display_changed(&mut self, size: Option<Size>) {
         if let Some(size) = size
-            && self.phase() == RelayPhase::Session
+            && self.phase() == SessionPhase::Session
         {
+            self.host.stage.restarted();
             self.send_control(ControlResponse::Display(display_size(size)), false);
         }
     }
 
-    /// Gives the operating phone what was copied on the device, for its own pasteboard.
+    /// Gives the operating client what was copied on the device, for its own pasteboard.
     fn copied(&mut self, text: String) {
-        if self.phase() == RelayPhase::Session && self.operating && !text.is_empty() && text.len() <= MAX_PASTEBOARD {
+        if self.phase() == SessionPhase::Session && self.operating && !text.is_empty() && text.len() <= MAX_PASTEBOARD {
             self.send_control(ControlResponse::Pasteboard { text }, false);
         }
     }
 
     fn lock_changed(&mut self) {
-        if self.phase() == RelayPhase::Session {
+        if self.phase() == SessionPhase::Session {
             self.send_control(ControlResponse::ScreenLock { user: self.lock_user() }, false);
         }
     }
 
-    /// Tells the operating phone when focus moves into an editor, out of every one, or the same editor's caret moves.
+    /// Tells the operating client when focus moves into an editor, out of every one, or the same editor's caret moves.
     fn text_input_changed(&mut self, input: TextInput) {
-        if self.phase() != RelayPhase::Session || !self.operating {
+        if self.phase() != SessionPhase::Session || !self.operating {
             return;
         }
         let told = std::mem::replace(&mut self.told_text_input, input);
         if input == told || (input.state.is_none() && told.state.is_none()) {
             return;
         }
-        let response = match (input.state, told.state) {
-            (Some(state), Some(_)) if input.focuses == told.focuses => ControlResponse::TextInputMoved { state },
-            (state, _) => ControlResponse::TextInputFocus { state },
-        };
-        self.send_control(response, false);
+        let focused = input.state.is_some() && !(told.state.is_some() && input.focuses == told.focuses);
+        self.send_control(ControlResponse::TextInput { state: input.state, focused }, false);
     }
 
     fn check_deadlines(&mut self) {
         if self.closing_since.is_some_and(|since| since.elapsed() >= CLOSING_TIMEOUT) {
             self.stopped = true;
         }
-        if self.phase() == RelayPhase::Admission && self.began.elapsed() >= ADMISSION_TIMEOUT {
+        if self.phase() == SessionPhase::Admission && self.began.elapsed() >= ADMISSION_TIMEOUT {
             self.stopped = true;
         }
     }
 
     /// Whose password the host takes: the device's lock screen's, which has no user name of its own to show.
-    fn user(&self) -> MacUser {
-        MacUser { name: self.host.computer_name.clone(), picture: None, computer_name: self.host.computer_name.clone() }
+    fn user(&self) -> HostUser {
+        HostUser { name: self.host.computer_name.clone(), picture: None, computer_name: self.host.computer_name.clone() }
     }
 
-    fn lock_user(&self) -> Option<MacUser> {
+    fn lock_user(&self) -> Option<HostUser> {
         self.host.platform.locked().then(|| self.user())
     }
 
@@ -745,6 +801,9 @@ impl Session {
         });
         for task in [self.picture.take(), self.sound.take()].into_iter().flatten() {
             task.abort();
+        }
+        if self.operating {
+            self.host.platform.lift();
         }
         self.host.stage.leave(self.id, !self.left);
         self.connection.close();

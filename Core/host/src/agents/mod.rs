@@ -17,8 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use pinnace_protocol::codec::{
-    AgentCapability, AgentConfigOption, AgentItem, AgentModel, AgentReviewTarget, AgentSettings, AgentThread, Blob,
-    ControlResponse, Decision, Failure, ThreadAction, ThreadState,
+    AgentCapability, AgentCommand, AgentConfigOption, AgentEvent, AgentItem, AgentModel, AgentReviewTarget,
+    AgentSettings, AgentThread, Blob, ControlResponse, Decision, Failure, ThreadAction, ThreadState,
 };
 use rand::RngCore;
 use tokio::sync::{broadcast, mpsc};
@@ -402,6 +402,29 @@ impl AgentHub {
         (combined, failures)
     }
 
+    pub async fn handle(
+        self: &Arc<Self>,
+        session_id: &str,
+        command: AgentCommand,
+        reply: Arc<dyn AgentReplySink>,
+    ) -> Vec<String> {
+        match command {
+            AgentCommand::Threads { provider } => self.fetch_threads(provider.as_deref(), reply.as_ref()).await,
+            AgentCommand::Start { provider, cwd } => {
+                self.start_thread(&provider, cwd, reply.as_ref()).await;
+                Vec::new()
+            }
+            AgentCommand::Models { provider } => {
+                self.fetch_models(&provider, reply.as_ref()).await;
+                Vec::new()
+            }
+            AgentCommand::Thread { provider, id, action } => {
+                self.thread_action(session_id, &provider, &id, action, reply).await;
+                Vec::new()
+            }
+        }
+    }
+
     pub async fn fetch_threads(&self, provider: Option<&str>, reply: &dyn AgentReplySink) -> Vec<String> {
         let (threads, failures) = self.threads(provider).await;
         let mut icons = Vec::new();
@@ -411,47 +434,51 @@ impl AgentHub {
                 icons.push(path.clone());
             }
         }
-        reply.control(ControlResponse::Threads { threads });
+        reply.control(ControlResponse::Agent(AgentEvent::Threads { threads }));
         for (failed_provider, failure) in failures {
-            reply.control(ControlResponse::ThreadError { provider: failed_provider, id: None, failure });
+            reply.control(ControlResponse::Agent(AgentEvent::Error {
+                provider: failed_provider,
+                id: None,
+                failure,
+            }));
         }
         icons
     }
 
     pub async fn start_thread(&self, provider: &str, cwd: Option<String>, reply: &dyn AgentReplySink) {
-        let response = match self.plugin(provider) {
+        let event = match self.plugin(provider) {
             Ok(plugin) => match plugin.start(cwd).await {
-                Ok(thread) => ControlResponse::ThreadStarted { thread },
-                Err(err) => ControlResponse::ThreadError { provider: provider.into(), id: None, failure: err.to_failure() },
+                Ok(thread) => AgentEvent::ThreadStarted { thread },
+                Err(err) => AgentEvent::Error { provider: provider.into(), id: None, failure: err.to_failure() },
             },
-            Err(err) => ControlResponse::ThreadError { provider: provider.into(), id: None, failure: err.to_failure() },
+            Err(err) => AgentEvent::Error { provider: provider.into(), id: None, failure: err.to_failure() },
         };
-        reply.control(response);
+        reply.control(ControlResponse::Agent(event));
     }
 
     pub async fn fetch_models(&self, provider: &str, reply: &dyn AgentReplySink) {
-        let response = match self.plugin(provider) {
+        let event = match self.plugin(provider) {
             Ok(plugin) => match plugin.models().await {
-                Ok(res) => ControlResponse::Models {
+                Ok(res) => AgentEvent::Models {
                     provider: provider.into(),
                     models: res.models,
                     capabilities: res.capabilities,
                     config_options: res.config_options,
                 },
-                Err(err) => ControlResponse::ThreadError { provider: provider.into(), id: None, failure: err.to_failure() },
+                Err(err) => AgentEvent::Error { provider: provider.into(), id: None, failure: err.to_failure() },
             },
-            Err(err) => ControlResponse::ThreadError { provider: provider.into(), id: None, failure: err.to_failure() },
+            Err(err) => AgentEvent::Error { provider: provider.into(), id: None, failure: err.to_failure() },
         };
-        reply.control(response);
+        reply.control(ControlResponse::Agent(event));
     }
 
     pub fn watch(self: &Arc<Self>, session_id: String, provider: String, id: String, reply: Arc<dyn AgentReplySink>) {
         let Ok(plugin) = self.plugin(&provider) else {
-            reply.control(ControlResponse::ThreadError {
+            reply.control(ControlResponse::Agent(AgentEvent::Error {
                 provider: provider.clone(),
                 id: Some(id),
                 failure: Failure::UnknownProvider { provider },
-            });
+            }));
             return;
         };
         let key = thread_key(&provider, &id);
@@ -463,20 +490,20 @@ impl AgentHub {
                 match item {
                     Ok(update) => {
                         let thread = update.thread.clone();
-                        reply.control(ControlResponse::ThreadUpdate {
+                        reply.control(ControlResponse::Agent(AgentEvent::ThreadUpdate {
                             thread: update.thread,
                             reset: update.reset,
                             items: update.items,
-                        });
+                        }));
                         let Some(hub) = weak.upgrade() else { break };
                         hub.note_thread(thread, &task_key);
                     }
                     Err(error) => {
-                        reply.control(ControlResponse::ThreadError {
+                        reply.control(ControlResponse::Agent(AgentEvent::Error {
                             provider: task_provider.clone(),
                             id: Some(task_id.clone()),
                             failure: error.to_failure(),
-                        });
+                        }));
                     }
                 }
             }
@@ -518,11 +545,11 @@ impl AgentHub {
         let plugin = match self.plugin(provider) {
             Ok(plugin) => plugin,
             Err(err) => {
-                reply.control(ControlResponse::ThreadError {
+                reply.control(ControlResponse::Agent(AgentEvent::Error {
                     provider: provider.into(),
                     id: Some(id.into()),
                     failure: err.to_failure(),
-                });
+                }));
                 return;
             }
         };
@@ -535,12 +562,12 @@ impl AgentHub {
             ThreadAction::Interrupt {} => plugin.interrupt(id).await,
             ThreadAction::Rename { title } => plugin.rename(id, &title).await,
             ThreadAction::Fork {} => plugin.fork(id).await.map(|thread| {
-                reply.control(ControlResponse::ThreadStarted { thread });
+                reply.control(ControlResponse::Agent(AgentEvent::ThreadStarted { thread }));
             }),
             ThreadAction::Revert { before_item } => plugin.revert(id, &before_item).await,
             ThreadAction::Compact {} => plugin.compact(id).await,
             ThreadAction::Review { target } => plugin.review(id, target).await.map(|thread| {
-                reply.control(ControlResponse::ThreadStarted { thread });
+                reply.control(ControlResponse::Agent(AgentEvent::ThreadStarted { thread }));
             }),
             ThreadAction::FetchImage { path } => plugin.image(id, &path).await.map(|data| {
                 reply.blob(Blob::AgentImage { path, data });
@@ -550,11 +577,11 @@ impl AgentHub {
             ThreadAction::TakeOver {} => plugin.take_over(id).await,
         };
         if let Err(err) = result {
-            reply.control(ControlResponse::ThreadError {
+            reply.control(ControlResponse::Agent(AgentEvent::Error {
                 provider: provider.into(),
                 id: Some(id.into()),
                 failure: err.to_failure(),
-            });
+            }));
         }
     }
 
@@ -602,7 +629,7 @@ impl AgentHub {
             };
             if let Some(sender) = sender {
                 let (threads, _) = hub.threads(None).await;
-                sender.send(ControlResponse::Threads { threads });
+                sender.send(ControlResponse::Agent(AgentEvent::Threads { threads }));
             }
         }));
     }

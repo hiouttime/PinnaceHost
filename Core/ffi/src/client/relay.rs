@@ -12,7 +12,8 @@ use tokio::task::JoinHandle;
 use super::paths::{AfarHold, AfarProgress, HostPaths};
 use super::{AfarStage, ClientError, NetworkLink, NetworkSnapshot, NetworkStatus, Route, StreamSample, network_link, rank};
 use crate::codec::{
-    Blob, ControlRequest, ControlResponse, FileMessage, InputEvent, Integer, ReceiverReport, RelayPhase, TunnelMessage,
+    Blob, ControlRequest, ControlResponse, FileMessage, InputEvent, Integer, ReceiverReport, SessionPhase,
+    TunnelMessage,
     VIDEO_HEADER_LEN, VideoHeader, decode_blob, decode_file, decode_response, decode_tunnel,
 };
 use crate::{Carrier, Channel, Connection, Frame, PathKind, RUNTIME};
@@ -366,7 +367,7 @@ impl Actor {
 
     fn request(&mut self, request: ControlRequest) {
         let frame = outgoing(Channel::Control, request.encode());
-        if !self.session_ready && request.phases() == [RelayPhase::Session] {
+        if !self.session_ready && request.phases() == [SessionPhase::Session] {
             self.held.push(frame);
             return;
         }

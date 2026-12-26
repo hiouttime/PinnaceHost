@@ -588,6 +588,8 @@ const fn os_name() -> &'static str {
         "macOS"
     } else if cfg!(target_os = "windows") {
         "windows"
+    } else if cfg!(target_os = "android") {
+        "android"
     } else {
         "linux"
     }

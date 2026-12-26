@@ -271,7 +271,7 @@ final class HostModel {
     touchedDevice?.end()
     controller = id
     announceController()
-    tellController(.closeButton(rect: windows.closeButton))
+    tellController(.stageWindow(.closeButton(rect: windows.closeButton)))
     // A session just starting hears of it with `sessionReady`, from `SessionStart.cursor`.
     pointerShape.handOver()
     // The new one's keyboard follows the input focus is in, which it has not been told of.
@@ -501,30 +501,32 @@ final class HostModel {
   /// the protocol doesn't build until it has been decided who may make it and what answers it.
   func handleControl(_ request: ControlRequest, from id: UUID, reply: Reply) async {
     switch request {
-    // A Dock menu shows on the Mac as it is read, so only the operating phone opens one.
-    case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .touchBarItem,
-      .unlock, .fetchMenu(source: .dock), .setPasteboard:
+    // A Dock menu shows on the Mac as it is read, so only the operating session opens one.
+    case .leaveTextInput, .stage(.openApp), .stage(.showWindow), .stage(.closeWindow),
+      .menu(.press), .menu(.fetch(source: .dock)), .touchBar(.press), .touchBar(.setValue),
+      .unlock, .setPasteboard:
       guard id == controller else { return }
-    case .thread(_, _, .watch), .thread(_, _, .unwatch), .thread(_, _, .fetchImage):
+    case .agent(.threads), .agent(.models),
+      .agent(.thread(_, _, .watch)), .agent(.thread(_, _, .unwatch)), .agent(.thread(_, _, .fetchImage)):
       break
-    case .startThread, .thread:
-      // Headless admitted connections act directly; in a display session only the operating phone acts.
+    case .agent(.start), .agent(.thread):
+      // Headless admitted connections act directly; in a display session only the operating session acts.
       if viewers[id] != nil { guard id == controller else { return } }
     case .takeControl:
       return takeControl(for: id)
-    // Reads, which any phone may make. A porthole tells its own reads from the rest.
-    case .fetchLauncher, .fetchMenuBar, .fetchMenu(source: .bar), .fetchTouchBar, .fetchThreads, .fetchModels, .porthole:
+    // Reads, which any session may make. A porthole tells its own reads from the rest.
+    case .stage(.launcher), .menu(.fetch(source: .bar)), .touchBar(.fetch), .porthole:
       break
-    case .requestCode, .codeExchange, .codeConfirm, .authenticate, .requestPairing, .fetchPreview, .beginSession,
-      .resizeDisplay, .requestKeyframe, .setStream, .text, .captureFailed, .leave, .bridgeDevice:
+    case .admission, .fetchPreview, .beginSession, .resizeDisplay, .requestKeyframe, .setStream, .text,
+      .captureFailed, .leave, .bridgeDevice:
       // The relay session's own; it never hands them on.
       return
     }
     switch request {
-    case .fetchLauncher(let cachedIcons):
+    case .stage(.launcher(let cachedIcons)):
       let start = ContinuousClock.now
       let contents = await launcher.contents()
-      reply(.launcher(contents: contents))
+      reply(.launcher(contents))
       log.notice("Launcher listed \(contents.windows.count) windows, \(contents.apps.count) apps in \(ContinuousClock.now - start, privacy: .public)")
       // The icons, in the launcher's order from the top: the windows' apps, the Dock, the grid. The window previews,
       // slower to capture and larger, come after, and each window shows its app's icon until its own arrives.
@@ -537,21 +539,21 @@ final class HostModel {
       log.notice("Launcher sent window previews by \(ContinuousClock.now - start, privacy: .public)")
     case .leaveTextInput:
       await frontApp?.leaveTextInput()
-    case .openApp(let path):
+    case .stage(.openApp(let path)):
       await windows.open(appAt: path, reply: reply.control)
-    case .showWindow(let windowID):
+    case .stage(.showWindow(let windowID)):
       await windows.show(window: windowID, reply: reply.control)
-    case .closeWindow(let windowID):
+    case .stage(.closeWindow(let windowID)):
       do throws(LaunchError) {
         guard let windowID else {
           return try await windows.closeActiveWindow()
         }
         guard try await launcher.close(window: windowID) else {
-          return reply(.closeFailed(failure: .stillOpen))
+          return reply(.actionFailed(failure: .stillOpen))
         }
-        reply(.launcher(contents: await launcher.contents()))
+        reply(.launcher(await launcher.contents()))
       } catch {
-        reply(.closeFailed(failure: Failure(error)))
+        reply(.actionFailed(failure: Failure(error)))
       }
     case .unlock(let password, let target):
       // Checked first, so a wrong password is never typed into the lock screen or the Mac's prompt, and only as often as a
@@ -570,46 +572,39 @@ final class HostModel {
         // Typed in, the prompt going away is the answer: `AuthPromptFeed` tells the phone when it does.
         guard await AuthPromptDialog.enterPassword(password) else { return reply(.unlockFailed(reason: .promptGone)) }
       }
-    case .fetchMenu(source: .dock(let path)):
+    case .menu(.fetch(source: .dock(let path))):
+      let source = MenuSource.dock(path: path)
       do throws(MenuBarError) {
-        reply(.menu(source: .dock(path: path), items: try await DockMenuReader().items(ofAppAt: path)))
+        reply(.menu(source: source, items: try await DockMenuReader().items(ofAppAt: path), failure: nil))
       } catch {
-        reply(.menuFailed(failure: Failure(error)))
+        reply(.menu(source: source, items: [], failure: Failure(error)))
       }
-    case .pressMenuItem(source: .dock(let path), let item):
+    case .menu(.press(source: .dock(let path), let item)):
       await windows.pressDockMenuItem(item, ofAppAt: path, reply: reply.control)
+    case .menu(let menuRequest):
+      guard let response = await frontApp?.menuResponse(to: menuRequest) else { return }
+      reply(response)
     case .setPasteboard(let text):
       pasteboard?.write(text)
-    case .fetchTouchBar:
+    case .touchBar(.fetch):
       await frontApp?.fetchTouchBar(reply: reply)
-    case .touchBarItem(let processIdentifier, let path, .press):
+    case .touchBar(.press(let processIdentifier, let path)):
       await frontApp?.pressTouchBarItem(at: path, in: processIdentifier, reply: reply)
-    case .touchBarItem(let processIdentifier, let path, .setValue(let value)):
+    case .touchBar(.setValue(let processIdentifier, let path, let value)):
       await frontApp?.setTouchBarValue(value, at: path, in: processIdentifier, reply: reply)
-    case .fetchThreads(let provider):
-      let iconPaths = await agents.fetchThreads(provider: provider, reply: AgentReplyBox(reply.control, reply.blob))
+    case .agent(let command):
+      let iconPaths = await agents.handle(
+        sessionId: id.uuidString,
+        command: command,
+        reply: AgentReplyBox(reply.control, reply.blob)
+      )
       if !iconPaths.isEmpty {
         await launcher.icons(iconPaths) { reply.blob(.appIcon(path: $0, png: $1)) }
       }
-    case .startThread(let provider, let cwd):
-      await agents.startThread(provider: provider, cwd: cwd, reply: AgentReplyBox(reply.control, reply.blob))
-    case .fetchModels(let provider):
-      await agents.fetchModels(provider: provider, reply: AgentReplyBox(reply.control, reply.blob))
-    case .thread(let provider, let threadID, let action):
-      await agents.threadAction(
-        sessionId: id.uuidString,
-        provider: provider,
-        id: threadID,
-        action: action,
-        reply: AgentReplyBox(reply.control, reply.blob)
-      )
-    case .fetchMenuBar, .fetchMenu(source: .bar), .pressMenuItem(source: .bar, _):
-      guard let response = await frontApp?.menuResponse(to: request) else { return }
-      reply(response)
     case .porthole(let porthole, let message):
       portholes.first { $0.info.id == porthole }?.receive(message, from: id, operating: id == controller)
-    case .takeControl, .requestCode, .codeExchange, .codeConfirm, .authenticate, .requestPairing, .fetchPreview,
-      .beginSession, .resizeDisplay, .requestKeyframe, .setStream, .text, .captureFailed, .leave, .bridgeDevice:
+    case .takeControl, .admission, .fetchPreview, .beginSession, .resizeDisplay, .requestKeyframe, .setStream,
+      .text, .captureFailed, .leave, .bridgeDevice:
       // Answered above, or the relay session's own.
       break
     }
@@ -672,6 +667,7 @@ final class HostModel {
         guard let self else { throw CancellationError() }
         return try await self.beginSession(id: id, options: options, role: role, key: key)
       },
+      onSessionReady: { [weak self] _, reply in await self?.frontApp?.sync(to: reply) },
       onResize: { [weak self] id, display in await self?.resize(session: id, to: display) },
       onEndSession: { [weak self] id, deliberate in await self?.endSession(id: id, deliberate: deliberate) },
       onInput: { [weak self] id, input in self?.handleInput(input, from: id) },

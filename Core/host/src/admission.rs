@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pinnace_protocol::codec::{
-    AuthenticationFailure, ClientInfo, CodeRejection, ControlRequest, ControlResponse, HostCodeExchange,
-    answer_code_exchange, device_name,
+    AdmissionRequest, AdmissionResponse, AuthenticationFailure, ClientInfo, CodeRejection, ControlRequest,
+    ControlResponse, HostCodeExchange, answer_code_exchange, device_name,
 };
 use pinnace_protocol::trust::CodeAttempt;
 
@@ -29,7 +29,7 @@ pub enum Step {
     AskPassword(ControlResponse),
     /// Checks the password the device gave, off the session's task, and hands the result to `Admission::checked`.
     Check(Pin<Box<dyn Future<Output = Option<AuthenticationFailure>> + Send>>),
-    /// Sends `authenticationFailed` for this reason, and closes the connection after `CLOSING_TIMEOUT` at the latest.
+    /// Sends `Admission(Failed)` for this reason, and closes the connection after `CLOSING_TIMEOUT` at the latest.
     Refuse(AuthenticationFailure),
     /// Says `hello`: from here on the device may send the requests of a session, and no longer counts toward the limits
     /// on connections not let in.
@@ -84,21 +84,27 @@ impl Admission {
 
     /// The next request of the exchange, before the device is let in; once it is, only `requestPairing` comes here.
     pub fn handle(&mut self, request: ControlRequest) -> Step {
-        match (self.state.clone(), request) {
-            (State::PairingOffered, ControlRequest::RequestCode { client }) if is_own_name(&client) => {
-                self.offer_code(&client)
+        let ControlRequest::Admission(step) = &request else {
+            log::error!("Protocol violation from client {}: {} out of turn", self.id, request_name(&request));
+            return Step::Violation;
+        };
+        match (self.state.clone(), step) {
+            (State::PairingOffered, AdmissionRequest::RequestCode { client }) if is_own_name(client) => {
+                self.offer_code(client)
             }
-            (State::AwaitingCode, ControlRequest::CodeExchange { message }) => self.begin_code_attempt(message),
-            (State::CheckingCode(exchange), ControlRequest::CodeConfirm { confirmation }) => {
-                self.confirm_code(&exchange, confirmation)
+            (State::AwaitingCode, AdmissionRequest::CodeExchange { message }) => {
+                self.begin_code_attempt(message.clone())
             }
-            (State::AwaitingPassword, ControlRequest::Authenticate { password, client }) if is_own_name(&client) => {
-                self.check_password(password, client)
+            (State::CheckingCode(exchange), AdmissionRequest::CodeConfirm { confirmation }) => {
+                self.confirm_code(&exchange, confirmation.clone())
+            }
+            (State::AwaitingPassword, AdmissionRequest::Authenticate { password, client }) if is_own_name(client) => {
+                self.check_password(password.clone(), client.clone())
             }
             // A device that doesn't know this host's key anymore asks to pair though the host knows it, which needs
             // the window too.
-            (State::Admitted, ControlRequest::RequestPairing {}) => self.offer_pairing(),
-            (_, request) => {
+            (State::Admitted, AdmissionRequest::RequestPairing {}) => self.offer_pairing(),
+            _ => {
                 log::error!("Protocol violation from client {}: {} out of turn", self.id, request_name(&request));
                 Step::Violation
             }
@@ -114,7 +120,7 @@ impl Admission {
             }
             Some(AuthenticationFailure::WrongPassword) => {
                 self.state = State::AwaitingPassword;
-                Step::Send(ControlResponse::PasswordRejected {})
+                Step::Send(ControlResponse::Admission(AdmissionResponse::PasswordRejected {}))
             }
             Some(failure) => {
                 self.trust.password_abandoned();
@@ -161,7 +167,7 @@ impl Admission {
             return self.refuse(AuthenticationFailure::PairingClosed);
         }
         self.state = State::PairingOffered;
-        Step::Send(ControlResponse::PairingRequired {})
+        Step::Send(ControlResponse::Admission(AdmissionResponse::PairingRequired {}))
     }
 
     fn offer_code(&mut self, client: &ClientInfo) -> Step {
@@ -170,7 +176,7 @@ impl Admission {
             return self.refuse(failure);
         }
         self.state = State::AwaitingCode;
-        Step::Send(ControlResponse::EnterCode {})
+        Step::Send(ControlResponse::Admission(AdmissionResponse::EnterCode {}))
     }
 
     /// Starts an attempt: the host picks the code to check, which the attempt uses up, and answers with its own message
@@ -179,7 +185,9 @@ impl Admission {
         let code = match self.trust.begin_code_attempt(self.id) {
             CodeAttempt::Check { code } => code,
             CodeAttempt::TooSoon => {
-                return Step::Send(ControlResponse::CodeRejected { reason: CodeRejection::TooSoon });
+                return Step::Send(ControlResponse::Admission(AdmissionResponse::CodeRejected {
+                    reason: CodeRejection::TooSoon,
+                }));
             }
             CodeAttempt::Closed => return self.refuse(AuthenticationFailure::PairingClosed),
             CodeAttempt::Exhausted => return self.refuse(AuthenticationFailure::CodesUsedUp),
@@ -189,7 +197,7 @@ impl Admission {
         };
         let message = exchange.message();
         self.state = State::CheckingCode(exchange);
-        Step::Send(ControlResponse::CodeExchange { message })
+        Step::Send(ControlResponse::Admission(AdmissionResponse::CodeExchange { message }))
     }
 
     /// The client's confirmation, which is right only if its person typed the code.
@@ -197,14 +205,12 @@ impl Admission {
         let Some(confirmation) = exchange.confirm(client_confirmation) else {
             return self.fail_code_attempt("another code was typed");
         };
-        // The host's confirmation goes out only if this is still the attempt the host is running: one that ran out of
-        // time was counted as failed, and its code may not let anyone in.
         if !self.trust.code_attempt_passed(self.id) {
             return self.refuse(AuthenticationFailure::Denied);
         }
         log::info!("Client {} typed the right code", self.id);
         self.state = State::AwaitingPassword;
-        Step::AskPassword(ControlResponse::CodeConfirm { confirmation })
+        Step::AskPassword(ControlResponse::Admission(AdmissionResponse::CodeConfirm { confirmation }))
     }
 
     /// The attempt didn't pass: its code is used up, and the device may try the next one, unless that was the last.
@@ -214,7 +220,7 @@ impl Admission {
             return self.refuse(AuthenticationFailure::CodesUsedUp);
         }
         self.state = State::AwaitingCode;
-        Step::Send(ControlResponse::CodeRejected { reason: CodeRejection::Wrong })
+        Step::Send(ControlResponse::Admission(AdmissionResponse::CodeRejected { reason: CodeRejection::Wrong }))
     }
 
     fn check_password(&mut self, password: String, client: ClientInfo) -> Step {
@@ -234,7 +240,10 @@ fn is_own_name(client: &ClientInfo) -> bool {
 /// not even formatted.
 pub fn request_name(request: &ControlRequest) -> String {
     match request {
-        ControlRequest::Authenticate { .. } => return "Authenticate".to_owned(),
+        ControlRequest::Admission(AdmissionRequest::Authenticate { .. }) => return "Authenticate".to_owned(),
+        ControlRequest::Admission(step) => {
+            return format!("{step:?}").split([' ', '(', '{']).next().unwrap_or_default().to_owned();
+        }
         ControlRequest::Unlock { .. } => return "Unlock".to_owned(),
         _ => {}
     }
@@ -290,26 +299,28 @@ mod tests {
         Admission::begin(Arc::clone(trust), 1, HOST.into(), PHONE.into(), "10.0.0.2".into())
     }
 
-    /// Types `code` as the phone would, and returns the step after its confirmation.
     fn type_code(admission: &mut Admission, code: &str) -> Step {
         let (exchange, message) = ClientCodeExchange::start(code, PHONE, HOST);
-        let Step::Send(ControlResponse::CodeExchange { message }) =
-            admission.handle(ControlRequest::CodeExchange { message })
+        let Step::Send(ControlResponse::Admission(AdmissionResponse::CodeExchange { message })) =
+            admission.handle(ControlRequest::Admission(AdmissionRequest::CodeExchange { message }))
         else {
             panic!("no message of the exchange");
         };
         let key = exchange.finish(&message).unwrap();
-        let step = admission.handle(ControlRequest::CodeConfirm { confirmation: key.confirmation(CodeEnd::Client) });
-        if let Step::AskPassword(ControlResponse::CodeConfirm { confirmation }) = &step {
+        let step = admission.handle(ControlRequest::Admission(AdmissionRequest::CodeConfirm {
+            confirmation: key.confirmation(CodeEnd::Client),
+        }));
+        if let Step::AskPassword(ControlResponse::Admission(AdmissionResponse::CodeConfirm { confirmation })) = &step {
             assert!(key.confirms(CodeEnd::Host, confirmation));
         }
         step
     }
 
     async fn check(admission: &mut Admission, password: &str) -> Step {
-        let Step::Check(checking) =
-            admission.handle(ControlRequest::Authenticate { password: password.into(), client: client() })
-        else {
+        let Step::Check(checking) = admission.handle(ControlRequest::Admission(AdmissionRequest::Authenticate {
+            password: password.into(),
+            client: client(),
+        })) else {
             panic!("no password check");
         };
         admission.checked(checking.await)
@@ -326,12 +337,15 @@ mod tests {
         let trust = trust();
         trust.open_pairing_window();
         let (mut admission, step) = begin(&trust);
-        assert!(matches!(step, Step::Send(ControlResponse::PairingRequired {})));
-        let step = admission.handle(ControlRequest::RequestCode { client: client() });
-        assert!(matches!(step, Step::Send(ControlResponse::EnterCode {})));
+        assert!(matches!(step, Step::Send(ControlResponse::Admission(AdmissionResponse::PairingRequired {}))));
+        let step = admission.handle(ControlRequest::Admission(AdmissionRequest::RequestCode { client: client() }));
+        assert!(matches!(step, Step::Send(ControlResponse::Admission(AdmissionResponse::EnterCode {}))));
         let code = trust.window().unwrap().code;
         assert!(matches!(type_code(&mut admission, &code), Step::AskPassword(_)));
-        assert!(matches!(check(&mut admission, "wrong").await, Step::Send(ControlResponse::PasswordRejected {})));
+        assert!(matches!(
+            check(&mut admission, "wrong").await,
+            Step::Send(ControlResponse::Admission(AdmissionResponse::PasswordRejected {}))
+        ));
         assert!(matches!(check(&mut admission, "right").await, Step::LetIn));
         assert!(admission.admitted() && trust.is_approved(PHONE) && trust.window().is_none());
         let (_, step) = begin(&trust);
@@ -343,14 +357,16 @@ mod tests {
         let trust = trust();
         trust.open_pairing_window();
         let (mut admission, _) = begin(&trust);
-        admission.handle(ControlRequest::RequestCode { client: client() });
+        admission.handle(ControlRequest::Admission(AdmissionRequest::RequestCode { client: client() }));
         let code = trust.window().unwrap().code;
         let other = if code == "000000" { "000001" } else { "000000" };
         let step = type_code(&mut admission, other);
-        assert!(matches!(step, Step::Send(ControlResponse::CodeRejected { reason: CodeRejection::Wrong })));
+        assert!(matches!(
+            step,
+            Step::Send(ControlResponse::Admission(AdmissionResponse::CodeRejected { reason: CodeRejection::Wrong }))
+        ));
         assert_ne!(trust.window().unwrap().code, code);
         let next = trust.window().unwrap().code;
-        // Attempts start a second apart.
         std::thread::sleep(Duration::from_millis(1100));
         assert!(matches!(type_code(&mut admission, &next), Step::AskPassword(_)));
     }
@@ -362,7 +378,10 @@ mod tests {
         let (mut admission, _) = begin(&trust);
         trust.close_pairing_window();
         assert!(matches!(admission.window_closed(), Some(Step::Refuse(AuthenticationFailure::PairingClosed))));
-        assert!(matches!(admission.handle(ControlRequest::RequestPairing {}), Step::Violation));
+        assert!(matches!(
+            admission.handle(ControlRequest::Admission(AdmissionRequest::RequestPairing {})),
+            Step::Violation
+        ));
     }
 
     #[test]
@@ -370,15 +389,21 @@ mod tests {
         let trust = trust();
         trust.open_pairing_window();
         let (mut admission, _) = begin(&trust);
-        let step = admission.handle(ControlRequest::Authenticate { password: "right".into(), client: client() });
+        let step = admission.handle(ControlRequest::Admission(AdmissionRequest::Authenticate {
+            password: "right".into(),
+            client: client(),
+        }));
         assert!(matches!(step, Step::Violation));
     }
 
     #[test]
     fn names_leave_out_the_fields() {
-        let authenticate = ControlRequest::Authenticate { password: "secret".into(), client: client() };
+        let authenticate = ControlRequest::Admission(AdmissionRequest::Authenticate {
+            password: "secret".into(),
+            client: client(),
+        });
         assert_eq!(request_name(&authenticate), "Authenticate");
         assert_eq!(request_name(&ControlRequest::Text("typed".into())), "Text");
-        assert_eq!(request_name(&ControlRequest::RequestPairing {}), "RequestPairing");
+        assert_eq!(request_name(&ControlRequest::Admission(AdmissionRequest::RequestPairing {})), "RequestPairing");
     }
 }

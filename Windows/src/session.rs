@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
 use pinnace_protocol::codec::{
-    AudioCodec, AuthenticationFailure, Blob, ControlRequest, ControlResponse, Controller, DisplayMode, Failure,
-    HostFeature, HostInfo, HostPlatform, InputEvent, MacUser, MenuSource, RelayPhase as Phase, SessionOptions,
-    SessionRole, ThreadAction, UnlockFailure, UnlockTarget, VideoCodec, decode_input, decode_receiver_report,
-    decode_request,
+    AdmissionRequest, AdmissionResponse, AudioCodec, AuthenticationFailure, Blob, ControlRequest, ControlResponse,
+    Controller, DisplayMode, Failure, HostFeature, HostInfo, HostPlatform, HostUser, InputEvent, MenuRequest,
+    MenuSource, SessionOptions, SessionPhase as Phase, SessionRole, StageRequest, UnlockFailure, UnlockTarget,
+    VideoCodec, decode_input, decode_receiver_report, decode_request,
 };
 use pinnace_ffi::{Connection, Frame};
 use pinnace_host_common::agents::AgentReplySink;
@@ -329,8 +329,10 @@ impl Session {
         if !request.phases().contains(&self.phase()) {
             return self.violation(&request);
         }
-        // Pairing up to `hello`, and a phone that no longer knows this PC's key asking to pair again.
-        if !self.admission.admitted() || matches!(request, ControlRequest::RequestPairing {}) {
+        // Pairing up to `hello`, and a client that no longer knows this PC's key asking to pair again.
+        if !self.admission.admitted()
+            || matches!(request, ControlRequest::Admission(AdmissionRequest::RequestPairing {}))
+        {
             let step = self.admission.handle(request);
             return self.take(step);
         }
@@ -388,20 +390,19 @@ impl Session {
                 self.left = true;
                 self.stopped = true;
             }
-            ControlRequest::FetchLauncher { cached_icons } => self.fetch_launcher(cached_icons),
-            ControlRequest::FetchMenuBar {} => self.tell_desk(desk::Request::FetchMenuBar),
-            ControlRequest::FetchMenu { source: MenuSource::Bar { pid, index } } => {
+            ControlRequest::Stage(StageRequest::Launcher { cached_icons }) => self.fetch_launcher(cached_icons),
+            ControlRequest::Stage(StageRequest::OpenApp { path }) => self.tell_desk(desk::Request::OpenApp(path)),
+            ControlRequest::Stage(StageRequest::ShowWindow { id }) => self.tell_desk(desk::Request::ShowWindow(id)),
+            ControlRequest::Stage(StageRequest::CloseWindow { id }) => self.tell_desk(desk::Request::CloseWindow(id)),
+            ControlRequest::Menu(MenuRequest::Fetch { source: MenuSource::Bar { pid, index } }) => {
                 self.tell_desk(desk::Request::FetchMenu { pid, index: index.0.max(0) as usize })
             }
             // The item's path starts in its top-level menu; the desk's starts at the menu bar.
-            ControlRequest::PressMenuItem { source: MenuSource::Bar { pid, index }, item } => {
+            ControlRequest::Menu(MenuRequest::Press { source: MenuSource::Bar { pid, index }, item }) => {
                 let path = std::iter::once(index).chain(item).map(|index| index.0.max(0) as usize).collect();
                 self.tell_desk(desk::Request::PressMenuItem { pid, path })
             }
             ControlRequest::LeaveTextInput {} => self.tell_desk(desk::Request::LeaveTextInput),
-            ControlRequest::OpenApp { path } => self.tell_desk(desk::Request::OpenApp(path)),
-            ControlRequest::ShowWindow { id } => self.tell_desk(desk::Request::ShowWindow(id)),
-            ControlRequest::CloseWindow { id } => self.tell_desk(desk::Request::CloseWindow(id)),
             ControlRequest::SetPasteboard { text } => {
                 if !self.observing && text.len() <= crate::clipboard::MAX_TEXT {
                     tokio::task::spawn_blocking(move || {
@@ -430,35 +431,13 @@ impl Session {
                 };
                 self.send_control(reply, false);
             }
-            ControlRequest::FetchThreads { provider } => {
-                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
-                tokio::spawn(async move {
-                    agents.fetch_threads(provider.as_deref(), reply.as_ref()).await;
-                });
-            }
-            ControlRequest::StartThread { provider, cwd } => {
-                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
-                tokio::spawn(async move {
-                    agents.start_thread(&provider, cwd, reply.as_ref()).await;
-                });
-            }
-            ControlRequest::FetchModels { provider } => {
-                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
-                tokio::spawn(async move {
-                    agents.fetch_models(&provider, reply.as_ref()).await;
-                });
-            }
-            ControlRequest::Thread { provider, id, action } => {
+            ControlRequest::Agent(command) => {
+                let agents = Arc::clone(&self.host.agents);
                 let reply: Arc<dyn AgentReplySink> = Arc::new(SessionReplySink(self.control.clone()));
                 let session_id = self.id.to_string();
-                if matches!(action, ThreadAction::Watch {}) {
-                    self.host.agents.watch(session_id, provider, id, reply);
-                } else {
-                    let agents = Arc::clone(&self.host.agents);
-                    tokio::spawn(async move {
-                        agents.thread_action(&session_id, &provider, &id, action, reply).await;
-                    });
-                }
+                tokio::spawn(async move {
+                    agents.handle(&session_id, command, reply).await;
+                });
             }
             ControlRequest::CaptureFailed { source, reason } => log::info!("Client {} can't send its {source:?}: {reason:?}", self.id),
             // A host with no relay for a phone's developer tools ignores it (section 8).
@@ -483,7 +462,7 @@ impl Session {
             Step::AskPassword(confirmation) => {
                 self.send_control(confirmation, false);
                 let user = self.user();
-                self.send_control(ControlResponse::PasswordRequired { user }, false);
+                self.send_control(ControlResponse::Admission(AdmissionResponse::PasswordRequired { user }), false);
             }
             Step::Check(checking) => {
                 let events = self.events.clone();
@@ -491,7 +470,7 @@ impl Session {
                     let _ = events.send(Event::Checked(checking.await));
                 });
             }
-            Step::Refuse(reason) => self.refuse(ControlResponse::AuthenticationFailed { reason }),
+            Step::Refuse(reason) => self.refuse(ControlResponse::Admission(AdmissionResponse::Failed { reason })),
             Step::LetIn => self.let_in(),
             Step::Violation => self.stopped = true,
         }
@@ -527,10 +506,10 @@ impl Session {
     }
 
     /// Whose login password the PC takes.
-    fn user(&self) -> MacUser {
+    fn user(&self) -> HostUser {
         // The system service's host serves whoever is signed in at the console, which changes as people sign in and out.
         let name = if crate::system::is_agent() { crate::system::user_name() } else { self.host.user_name.clone() };
-        MacUser { name, picture: None, computer_name: self.host.computer_name.clone() }
+        HostUser { name, picture: None, computer_name: self.host.computer_name.clone() }
     }
 
     /// Checks `password` as the login password, then types it into the lock screen. The screen unlocking is the answer,
@@ -858,7 +837,7 @@ impl Session {
                         .filter(|path| seen.insert(path.clone()))
                         .collect();
                     let windows: Vec<u32> = contents.windows.iter().map(|window| window.id).collect();
-                    if events.send(Event::Tell(ControlResponse::Launcher { contents })).is_err() {
+                    if events.send(Event::Tell(ControlResponse::Launcher(contents))).is_err() {
                         return;
                     }
                     let icons = paths.len();

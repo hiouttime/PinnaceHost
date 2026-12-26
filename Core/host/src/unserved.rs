@@ -1,26 +1,21 @@
-//! The answers to requests a Rust host doesn't serve (yet), so a phone that asks anyway hears back instead of waiting.
+//! The answers to requests a Rust host doesn't serve (yet), so a client that asks anyway hears back instead of waiting.
 
-use pinnace_protocol::codec::{ControlRequest, ControlResponse, Failure, MenuSource};
+use pinnace_protocol::codec::{ControlRequest, ControlResponse, Failure, MenuRequest, MenuSource, TouchBarRequest};
 
-/// The answer to `request` if this host serves none of it, else `None`: no Touch Bar, no Dock menus, and no agent
-/// provider, which `hello` offers none of.
+/// The answer to `request` if this host serves none of it, else `None`: no Touch Bar and no Dock menus.
 pub fn unserved(request: ControlRequest) -> Option<ControlResponse> {
-    let unknown = |provider: &String| Failure::UnknownProvider { provider: provider.clone() };
     match request {
-        ControlRequest::FetchTouchBar {} => Some(ControlResponse::TouchBar { pid: 0, items: vec![] }),
-        ControlRequest::TouchBarItem { .. } => {
-            Some(ControlResponse::TouchBarFailed { failure: Failure::Other { detail: "this host has no Touch Bar".into() } })
+        ControlRequest::TouchBar(TouchBarRequest::Fetch {}) => {
+            Some(ControlResponse::TouchBar { pid: 0, items: vec![] })
         }
-        ControlRequest::FetchMenu { source: MenuSource::Dock { .. } }
-        | ControlRequest::PressMenuItem { source: MenuSource::Dock { .. }, .. } => {
-            Some(ControlResponse::MenuFailed { failure: Failure::NotInDock {} })
+        ControlRequest::TouchBar(_) => Some(ControlResponse::ActionFailed {
+            failure: Failure::Other { detail: "this host has no Touch Bar".into() },
+        }),
+        ControlRequest::Menu(MenuRequest::Fetch { source: source @ MenuSource::Dock { .. } }) => {
+            Some(ControlResponse::Menu { source, items: vec![], failure: Some(Failure::NotInDock {}) })
         }
-        ControlRequest::FetchThreads { .. } => Some(ControlResponse::Threads { threads: vec![] }),
-        ControlRequest::Thread { provider, id, .. } => {
-            Some(ControlResponse::ThreadError { failure: unknown(&provider), provider, id: Some(id) })
-        }
-        ControlRequest::StartThread { provider, .. } | ControlRequest::FetchModels { provider } => {
-            Some(ControlResponse::ThreadError { failure: unknown(&provider), provider, id: None })
+        ControlRequest::Menu(MenuRequest::Press { source: MenuSource::Dock { .. }, .. }) => {
+            Some(ControlResponse::ActionFailed { failure: Failure::NotInDock {} })
         }
         _ => None,
     }

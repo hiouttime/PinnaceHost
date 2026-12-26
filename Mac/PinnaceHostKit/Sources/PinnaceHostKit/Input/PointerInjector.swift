@@ -56,7 +56,7 @@ public struct PointerInjector {
 
   /// Scrolls the content under `location` by `delta` points, positive right and down, as one event of a trackpad
   /// gesture in `phase`.
-  public mutating func scroll(at location: CGPoint, by delta: CGVector, phase: ScrollGesturePhase) {
+  public mutating func scroll(at location: CGPoint, by delta: CGVector, phase: ScrollPhase) {
     // The scroll goes to the window under the pointer, so the pointer goes there first.
     if held == 0, phase == .began { post(.mouseMoved, at: location, button: .left) }
     // Events carry whole points; the rest waits for the next one so slow scrolls still move.

@@ -7,7 +7,7 @@ use pinnace_core::wire::{MAX_FILE_DATA, MAX_TUNNEL_DATA, REPORT_LEN};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[repr(u8)]
-pub enum ScrollGesturePhase {
+pub enum ScrollPhase {
     Began = 0,
     Changed = 1,
     Ended = 2,
@@ -19,9 +19,9 @@ pub enum ScrollGesturePhase {
     MomentumEnded = 5,
 }
 
-impl ScrollGesturePhase {
+impl ScrollPhase {
     fn from_byte(byte: u8) -> Option<Self> {
-        use ScrollGesturePhase::*;
+        use ScrollPhase::*;
         [Began, Changed, Ended, MomentumBegan, Momentum, MomentumEnded].into_iter().find(|phase| *phase as u8 == byte)
     }
 }
@@ -74,12 +74,12 @@ const TOUCH: u8 = 0x05;
 pub enum InputEvent {
     /// `buttons`: bit 0 left, bit 1 right, bit 2 middle.
     Pointer { x: f64, y: f64, buttons: u8 },
-    Scroll { x: f64, y: f64, dx: f64, dy: f64, phase: ScrollGesturePhase },
+    Scroll { x: f64, y: f64, dx: f64, dy: f64, phase: ScrollPhase },
     Magnify { x: f64, y: f64, amount: f64, phase: MagnifyPhase },
     /// `keysym` is an X11 keysym.
     Key { keysym: u32, down: bool },
-    /// One finger on the porthole's picture the stream shows, at `x`, `y` as fractions of it. `finger` tells the fingers
-    /// apart until they lift.
+    /// One finger on the porthole's picture the stream shows, or on an Android host's display, at `x`, `y` as fractions
+    /// of it. `finger` tells the fingers apart until they lift.
     Touch { x: f64, y: f64, finger: u8, phase: TouchPhase },
 }
 
@@ -129,7 +129,7 @@ impl InputEvent {
                 y: float(4),
                 dx: float(8),
                 dy: float(12),
-                phase: ScrollGesturePhase::from_byte(body[16])?,
+                phase: ScrollPhase::from_byte(body[16])?,
             }),
             (MAGNIFY, 13) => Some(InputEvent::Magnify {
                 x: float(0),
@@ -445,8 +445,8 @@ mod tests {
     fn every_kind_round_trips() {
         let events = [
             InputEvent::Pointer { x: 0.25, y: 0.75, buttons: 1 },
-            InputEvent::Scroll { x: 0.125, y: 0.25, dx: -3.5, dy: 12.0, phase: ScrollGesturePhase::MomentumEnded },
-            InputEvent::Scroll { x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, phase: ScrollGesturePhase::Began },
+            InputEvent::Scroll { x: 0.125, y: 0.25, dx: -3.5, dy: 12.0, phase: ScrollPhase::MomentumEnded },
+            InputEvent::Scroll { x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, phase: ScrollPhase::Began },
             InputEvent::Magnify { x: 0.5, y: 0.5, amount: 0.0625, phase: MagnifyPhase::Changed },
             InputEvent::Key { keysym: 0xFF0D, down: true },
             InputEvent::Key { keysym: 0x61, down: false },
@@ -469,7 +469,7 @@ mod tests {
         magnify[13] = 3;
         assert_eq!(InputEvent::decode(&magnify), None);
         let mut scroll =
-            InputEvent::Scroll { x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, phase: ScrollGesturePhase::Ended }.encode();
+            InputEvent::Scroll { x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, phase: ScrollPhase::Ended }.encode();
         scroll[17] = 6;
         assert_eq!(InputEvent::decode(&scroll), None);
     }

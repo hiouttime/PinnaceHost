@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
 use pinnace_protocol::codec::{
-    AudioCodec, AuthenticationFailure, Blob, ClientCodeExchange, ClientInfo, CodeEnd, ControlRequest, ControlResponse,
-    Controller, DeviceKind, DisplayMode, DisplayRequest, DisplaySize, HostPlatform, Integer, SessionOptions, SessionRole,
-    StreamOptions, VideoCodec, decode_blob, decode_response, decode_video_header,
+    AdmissionRequest, AdmissionResponse, AudioCodec, AuthenticationFailure, Blob, ClientCodeExchange, ClientInfo,
+    CodeEnd, ControlRequest, ControlResponse, Controller, DeviceKind, DisplayMode, DisplayRequest, DisplaySize,
+    HostPlatform, Integer, SessionOptions, SessionRole, StageWindow, StreamOptions, VideoCodec, decode_blob,
+    decode_response, decode_video_header,
 };
 use pinnace_ffi::{Connection, Frame, Identity, Listener, PathGroup};
 use pinnace_host_common::{Trust, Vault};
@@ -117,30 +118,48 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
     let stranger = connect(Identity::generate().unwrap(), "127.0.0.1".into(), port, None).await;
     assert!(matches!(
         reply(&stranger).await,
-        ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::PairingClosed }
+        ControlResponse::Admission(AdmissionResponse::Failed { reason: AuthenticationFailure::PairingClosed })
     ));
 
     // Pairing: the code the PC shows, checked without sending it.
     trust.open_pairing_window();
     let connection = connect(Arc::clone(&phone), "127.0.0.1".into(), port, Some(host_key.clone())).await;
-    assert!(matches!(reply(&connection).await, ControlResponse::PairingRequired {}));
-    send(&connection, ControlRequest::RequestCode { client: client() }).await;
-    assert!(matches!(reply(&connection).await, ControlResponse::EnterCode {}));
+    assert!(matches!(reply(&connection).await, ControlResponse::Admission(AdmissionResponse::PairingRequired {})));
+    send(&connection, ControlRequest::Admission(AdmissionRequest::RequestCode { client: client() })).await;
+    assert!(matches!(reply(&connection).await, ControlResponse::Admission(AdmissionResponse::EnterCode {})));
     let code = trust.window().expect("the window is open").code;
     let (exchange, message) = ClientCodeExchange::start(&code, &phone_key, &host_key);
-    send(&connection, ControlRequest::CodeExchange { message }).await;
-    let ControlResponse::CodeExchange { message } = reply(&connection).await else { panic!("the host answers") };
+    send(&connection, ControlRequest::Admission(AdmissionRequest::CodeExchange { message })).await;
+    let ControlResponse::Admission(AdmissionResponse::CodeExchange { message }) = reply(&connection).await else {
+        panic!("the host answers")
+    };
     let key = exchange.finish(&message).expect("the host's message is well formed");
-    send(&connection, ControlRequest::CodeConfirm { confirmation: key.confirmation(CodeEnd::Client) }).await;
-    let ControlResponse::CodeConfirm { confirmation } = reply(&connection).await else { panic!("the code passes") };
+    send(
+        &connection,
+        ControlRequest::Admission(AdmissionRequest::CodeConfirm { confirmation: key.confirmation(CodeEnd::Client) }),
+    )
+    .await;
+    let ControlResponse::Admission(AdmissionResponse::CodeConfirm { confirmation }) = reply(&connection).await else {
+        panic!("the code passes")
+    };
     assert!(key.confirms(CodeEnd::Host, &confirmation), "the host proves it holds the same code");
-    let ControlResponse::PasswordRequired { user } = reply(&connection).await else { panic!("the password is asked") };
+    let ControlResponse::Admission(AdmissionResponse::PasswordRequired { user }) = reply(&connection).await else {
+        panic!("the password is asked")
+    };
     assert_eq!(user.computer_name, "Test PC");
 
     // A wrong password is turned back, and the right one lets the phone in.
-    send(&connection, ControlRequest::Authenticate { password: "wrong".into(), client: client() }).await;
-    assert!(matches!(reply(&connection).await, ControlResponse::PasswordRejected {}));
-    send(&connection, ControlRequest::Authenticate { password: PASSWORD.into(), client: client() }).await;
+    send(
+        &connection,
+        ControlRequest::Admission(AdmissionRequest::Authenticate { password: "wrong".into(), client: client() }),
+    )
+    .await;
+    assert!(matches!(reply(&connection).await, ControlResponse::Admission(AdmissionResponse::PasswordRejected {})));
+    send(
+        &connection,
+        ControlRequest::Admission(AdmissionRequest::Authenticate { password: PASSWORD.into(), client: client() }),
+    )
+    .await;
     let ControlResponse::Hello { host } = reply(&connection).await else { panic!("the phone is let in") };
     assert_eq!(host.platform, HostPlatform::Windows);
     assert!(host.features.contains(&pinnace_protocol::codec::HostFeature::Launcher));
@@ -172,6 +191,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
         hdr: false,
         video_codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
         audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
+        captures: vec![],
     };
     send(&connection, ControlRequest::BeginSession { options: options.clone(), role: SessionRole::Control }).await;
     let ControlResponse::SessionReady { display, video_codec, audio_codec } = reply(&connection).await else {
@@ -204,10 +224,9 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
                     matches!(
                         told,
                         ControlResponse::Quality(_)
-                            | ControlResponse::CloseButton { .. }
+                            | ControlResponse::StageWindow(StageWindow::CloseButton { .. })
                             | ControlResponse::MenuBar(_)
-                            | ControlResponse::TextInputFocus { .. }
-                            | ControlResponse::TextInputMoved { .. }
+                            | ControlResponse::TextInput { .. }
                     ),
                     "only quality and the desktop come now, not {told:?}"
                 );

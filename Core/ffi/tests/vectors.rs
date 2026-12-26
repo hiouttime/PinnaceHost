@@ -40,10 +40,43 @@ fn vectors_file_is_what_the_encoders_write() {
 #[test]
 fn every_case_has_a_vector() {
     let requests = requests();
+    let responses = responses();
     assert_every_case::<ControlRequest>(requests.iter().map(ControlRequest::encode));
-    assert_every_case::<ControlResponse>(responses().iter().map(ControlResponse::encode));
+    assert_every_case::<ControlResponse>(responses.iter().map(ControlResponse::encode));
+    assert_every_case::<AdmissionRequest>(requests.iter().filter_map(|request| match request {
+        ControlRequest::Admission(step) => Some(cbor::to_vec(step).unwrap()),
+        _ => None,
+    }));
+    assert_every_case::<AdmissionResponse>(responses.iter().filter_map(|response| match response {
+        ControlResponse::Admission(step) => Some(cbor::to_vec(step).unwrap()),
+        _ => None,
+    }));
+    assert_every_case::<StageRequest>(requests.iter().filter_map(|request| match request {
+        ControlRequest::Stage(step) => Some(cbor::to_vec(step).unwrap()),
+        _ => None,
+    }));
+    assert_every_case::<StageWindow>(responses.iter().filter_map(|response| match response {
+        ControlResponse::StageWindow(step) => Some(cbor::to_vec(step).unwrap()),
+        _ => None,
+    }));
+    assert_every_case::<MenuRequest>(requests.iter().filter_map(|request| match request {
+        ControlRequest::Menu(step) => Some(cbor::to_vec(step).unwrap()),
+        _ => None,
+    }));
+    assert_every_case::<TouchBarRequest>(requests.iter().filter_map(|request| match request {
+        ControlRequest::TouchBar(step) => Some(cbor::to_vec(step).unwrap()),
+        _ => None,
+    }));
+    assert_every_case::<AgentCommand>(requests.iter().filter_map(|request| match request {
+        ControlRequest::Agent(command) => Some(cbor::to_vec(command).unwrap()),
+        _ => None,
+    }));
+    assert_every_case::<AgentEvent>(responses.iter().filter_map(|response| match response {
+        ControlResponse::Agent(event) => Some(cbor::to_vec(event).unwrap()),
+        _ => None,
+    }));
     assert_every_case::<ThreadAction>(requests.iter().filter_map(|request| match request {
-        ControlRequest::Thread { action, .. } => Some(cbor::to_vec(action).unwrap()),
+        ControlRequest::Agent(AgentCommand::Thread { action, .. }) => Some(cbor::to_vec(action).unwrap()),
         _ => None,
     }));
     assert_every_case::<SimulatorsRequest>(simulators_requests().iter().map(SimulatorsRequest::encode));
@@ -176,20 +209,18 @@ fn deflated_payloads_are_responses() {
 
 /// The whole file. Its key order is serde_json's, sorted.
 fn make() -> Value {
-    let launcher = ControlResponse::Launcher {
-        contents: LauncherContents {
-            windows: vec![],
-            dock: vec![],
-            apps: ["Calendar", "Mail", "Maps", "Music", "Notes", "Photos", "Reminders", "Safari"]
-                .map(|name| LauncherApp {
-                    path: format!("/System/Applications/{name}.app"),
-                    name: name.into(),
-                    file_name: name.into(),
-                })
-                .to_vec(),
-            notice: None,
-        },
-    }
+    let launcher = ControlResponse::Launcher(LauncherContents {
+        windows: vec![],
+        dock: vec![],
+        apps: ["Calendar", "Mail", "Maps", "Music", "Notes", "Photos", "Reminders", "Safari"]
+            .map(|name| LauncherApp {
+                path: format!("/System/Applications/{name}.app"),
+                name: name.into(),
+                file_name: name.into(),
+            })
+            .to_vec(),
+        notice: None,
+    })
     .encode();
     let deflated = Frame::new(Channel::Control, launcher.clone()).unwrap().encode();
     assert_eq!(deflated[0], Channel::Control as u8 | wire::DEFLATE_FLAG, "vectors: the launcher is big enough to deflate");
@@ -291,7 +322,7 @@ fn frames() -> Vec<(&'static str, Frame)> {
             features: vec![HostFeature::Launcher, HostFeature::MenuBar],
             agent_providers: vec![],
             controller: None,
-            locked: Some(MacUser { name: "Ann".into(), picture: None, computer_name: "Studio".into() }),
+            locked: Some(HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into() }),
             update: None,
             portholes: vec![],
         },
@@ -344,16 +375,18 @@ fn requests() -> Vec<ControlRequest> {
         CaptureFailure::Off,
     ];
     clients
-        .map(|(name, kind)| ControlRequest::RequestCode { client: ClientInfo { name: name.into(), kind } })
+        .map(|(name, kind)| {
+            ControlRequest::Admission(AdmissionRequest::RequestCode { client: ClientInfo { name: name.into(), kind } })
+        })
         .into_iter()
         .chain([
-            ControlRequest::CodeExchange { message: vec![0xAB; 33] },
-            ControlRequest::CodeConfirm { confirmation: vec![0x11; 32] },
-            ControlRequest::Authenticate {
+            ControlRequest::Admission(AdmissionRequest::RequestPairing {}),
+            ControlRequest::Admission(AdmissionRequest::CodeExchange { message: vec![0xAB; 33] }),
+            ControlRequest::Admission(AdmissionRequest::CodeConfirm { confirmation: vec![0x11; 32] }),
+            ControlRequest::Admission(AdmissionRequest::Authenticate {
                 password: "pw".into(),
                 client: ClientInfo { name: "iPad".into(), kind: DeviceKind::Ipad },
-            },
-            ControlRequest::RequestPairing {},
+            }),
             ControlRequest::FetchPreview {},
             ControlRequest::BeginSession {
                 options: SessionOptions {
@@ -363,6 +396,7 @@ fn requests() -> Vec<ControlRequest> {
                     hdr: false,
                     video_codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
                     audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
+                    captures: vec![CaptureSource::Camera, CaptureSource::Microphone],
                 },
                 role: SessionRole::Control,
             },
@@ -374,13 +408,14 @@ fn requests() -> Vec<ControlRequest> {
                     hdr: true,
                     video_codecs: vec![VideoCodec::Hevc],
                     audio_codecs: vec![AudioCodec::Opus],
+                    captures: vec![],
                 },
                 role: SessionRole::Observe,
             },
+            ControlRequest::Leave {},
             ControlRequest::TakeControl {},
             ControlRequest::ResizeDisplay(display(1180, 2556, DisplayMode::FullScreen, 2.0)),
             ControlRequest::ResizeDisplay(display(1640, 2360, DisplayMode::Extended, 1.15)),
-            ControlRequest::RequestKeyframe {},
             ControlRequest::SetStream(stream),
             ControlRequest::SetStream(StreamOptions {
                 max_bitrate: Integer(1_500_000),
@@ -390,52 +425,47 @@ fn requests() -> Vec<ControlRequest> {
                 audio: false,
                 porthole: Some(PortholeView { id: "simulators".into(), item: device.into() }),
             }),
+            ControlRequest::RequestKeyframe {},
             ControlRequest::Text("Hello, 世界 👋".into()),
             ControlRequest::LeaveTextInput {},
-            ControlRequest::FetchMenuBar {},
-            ControlRequest::FetchMenu { source: bar.clone() },
-            ControlRequest::PressMenuItem { source: bar, item: path(&[3, 0]) },
-            ControlRequest::FetchMenu { source: dock.clone() },
-            ControlRequest::PressMenuItem { source: dock, item: path(&[0, 1]) },
-            ControlRequest::FetchTouchBar {},
-            ControlRequest::TouchBarItem { pid: 501, path: path(&[0, 1]), action: TouchBarAction::Press {} },
-            ControlRequest::TouchBarItem {
-                pid: 501,
-                path: path(&[0, 2]),
-                action: TouchBarAction::SetValue { value: 0.5 },
-            },
-            ControlRequest::FetchLauncher { cached_icons: vec![] },
-            ControlRequest::FetchLauncher { cached_icons: vec!["/System/Applications/Notes.app".into()] },
-            ControlRequest::OpenApp { path: "/System/Applications/Notes.app".into() },
-            ControlRequest::ShowWindow { id: 4242 },
-            ControlRequest::CloseWindow { id: Some(4242) },
-            ControlRequest::CloseWindow { id: None },
+            ControlRequest::Stage(StageRequest::Launcher { cached_icons: vec![] }),
+            ControlRequest::Stage(StageRequest::Launcher {
+                cached_icons: vec!["/System/Applications/Notes.app".into()],
+            }),
+            ControlRequest::Stage(StageRequest::OpenApp { path: "/System/Applications/Notes.app".into() }),
+            ControlRequest::Stage(StageRequest::ShowWindow { id: 4242 }),
+            ControlRequest::Stage(StageRequest::CloseWindow { id: Some(4242) }),
+            ControlRequest::Stage(StageRequest::CloseWindow { id: None }),
+            ControlRequest::Menu(MenuRequest::Fetch { source: bar.clone() }),
+            ControlRequest::Menu(MenuRequest::Press { source: bar, item: path(&[3, 0]) }),
+            ControlRequest::Menu(MenuRequest::Fetch { source: dock.clone() }),
+            ControlRequest::Menu(MenuRequest::Press { source: dock, item: path(&[0, 1]) }),
+            ControlRequest::TouchBar(TouchBarRequest::Fetch {}),
+            ControlRequest::TouchBar(TouchBarRequest::Press { pid: 501, path: path(&[0, 1]) }),
+            ControlRequest::TouchBar(TouchBarRequest::SetValue { pid: 501, path: path(&[0, 2]), value: 0.5 }),
             ControlRequest::Unlock { password: "pw".into(), target: UnlockTarget::Screen },
             ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Prompt },
+            ControlRequest::SetPasteboard { text: "从手机复制".into() },
         ])
         .chain(failures.map(|reason| ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason }))
         .chain([ControlRequest::CaptureFailed { source: CaptureSource::Microphone, reason: CaptureFailure::Busy }])
         .chain([
-            ControlRequest::FetchThreads { provider: None },
-            ControlRequest::FetchThreads { provider: Some("codex".into()) },
-            ControlRequest::StartThread { provider: "codex".into(), cwd: Some("/tmp".into()) },
-            ControlRequest::StartThread { provider: "claude".into(), cwd: None },
+            ControlRequest::Agent(AgentCommand::Threads { provider: None }),
+            ControlRequest::Agent(AgentCommand::Threads { provider: Some("codex".into()) }),
+            ControlRequest::Agent(AgentCommand::Start { provider: "codex".into(), cwd: Some("/tmp".into()) }),
+            ControlRequest::Agent(AgentCommand::Start { provider: "claude".into(), cwd: None }),
+            ControlRequest::Agent(AgentCommand::Models { provider: "codex".into() }),
         ])
-        .chain(thread_actions().into_iter().map(|action| ControlRequest::Thread {
-            provider: "codex".into(),
-            id: "thr_1".into(),
-            action,
+        .chain(thread_actions().into_iter().map(|action| {
+            ControlRequest::Agent(AgentCommand::Thread { provider: "codex".into(), id: "thr_1".into(), action })
         }))
         .chain([
-            ControlRequest::FetchModels { provider: "codex".into() },
-            ControlRequest::Leave {},
-            ControlRequest::SetPasteboard { text: "从手机复制".into() },
-            ControlRequest::Porthole { id: "simulators".into(), message: SimulatorsRequest::List {}.encode() },
             ControlRequest::BridgeDevice(PairingAdvert {
                 name: device.into(),
                 port: 49152,
                 txt: vec![format!("identifier={device}"), "authTag=k3Vq9xZa".into(), "ver=26".into()],
             }),
+            ControlRequest::Porthole { id: "simulators".into(), message: SimulatorsRequest::List {}.encode() },
         ])
         .collect()
 }
@@ -486,7 +516,7 @@ fn thread_actions() -> Vec<ThreadAction> {
 }
 
 fn responses() -> Vec<ControlResponse> {
-    let ann = MacUser { name: "Ann".into(), picture: None, computer_name: "Studio".into() };
+    let ann = HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into() };
     let bar = MenuSource::Bar { pid: 501, index: Integer(2) };
     let dock = MenuSource::Dock { path: "/Applications/Safari.app".into() };
     let rect = |x, y, width, height| WireRect { x, y, width, height };
@@ -537,19 +567,19 @@ fn responses() -> Vec<ControlResponse> {
                 portholes: vec![],
             },
         },
-        ControlResponse::PairingRequired {},
-        ControlResponse::PasswordRequired {
-            user: MacUser { name: "Ann".into(), picture: Some(vec![0xFF, 0xD8]), computer_name: "Studio".into() },
-        },
-        ControlResponse::PasswordRejected {},
-        ControlResponse::EnterCode {},
-        ControlResponse::CodeExchange { message: vec![0xCD; 33] },
-        ControlResponse::CodeConfirm { confirmation: vec![0x22; 32] },
-        ControlResponse::CodeRejected { reason: CodeRejection::Wrong },
-        ControlResponse::CodeRejected { reason: CodeRejection::TooSoon },
+        ControlResponse::Admission(AdmissionResponse::PairingRequired {}),
+        ControlResponse::Admission(AdmissionResponse::PasswordRequired {
+            user: HostUser { name: "Ann".into(), picture: Some(vec![0xFF, 0xD8]), computer_name: "Studio".into() },
+        }),
+        ControlResponse::Admission(AdmissionResponse::PasswordRejected {}),
+        ControlResponse::Admission(AdmissionResponse::EnterCode {}),
+        ControlResponse::Admission(AdmissionResponse::CodeExchange { message: vec![0xCD; 33] }),
+        ControlResponse::Admission(AdmissionResponse::CodeConfirm { confirmation: vec![0x22; 32] }),
+        ControlResponse::Admission(AdmissionResponse::CodeRejected { reason: CodeRejection::Wrong }),
+        ControlResponse::Admission(AdmissionResponse::CodeRejected { reason: CodeRejection::TooSoon }),
     ]
     .into_iter()
-    .chain(authentication.map(|reason| ControlResponse::AuthenticationFailed { reason }))
+    .chain(authentication.map(|reason| ControlResponse::Admission(AdmissionResponse::Failed { reason })))
     .chain([
         ControlResponse::SessionReady { display: size(1180, 2556), video_codec: VideoCodec::Hevc, audio_codec: AudioCodec::AacEld },
         ControlResponse::Controller { controller: Controller::You {}, shows_window: true },
@@ -574,13 +604,14 @@ fn responses() -> Vec<ControlResponse> {
             titles: vec!["Apple".into(), "Safari".into(), "File".into()],
         }),
         ControlResponse::MenuBar(MenuBar { pid: 77, app_name: None, titles: vec![] }),
-        ControlResponse::Menu { source: bar, items: vec![menu_item("New Tab")] },
+        ControlResponse::Menu { source: bar, items: vec![menu_item("New Tab")], failure: None },
         ControlResponse::Menu {
             source: MenuSource::Bar { pid: 501, index: Integer(3) },
             items: vec![MenuItem { shortcut: Some("⌘N".into()), ..menu_item("New Window") }],
+            failure: None,
         },
         ControlResponse::Menu {
-            source: dock,
+            source: dock.clone(),
             items: vec![
                 MenuItem {
                     submenu: Some(vec![MenuItem { mark: Some("✓".into()), ..menu_item("Open at Login") }]),
@@ -589,39 +620,42 @@ fn responses() -> Vec<ControlResponse> {
                 MenuItem { is_enabled: false, ..menu_item("") },
                 menu_item("Quit"),
             ],
+            failure: None,
         },
-        ControlResponse::MenuFailed { failure: Failure::NotInDock {} },
-        ControlResponse::Launcher {
-            contents: LauncherContents {
-                windows: vec![LauncherWindow {
-                    id: 4242,
-                    pid: 501,
-                    title: "Pinnace".into(),
-                    app_name: "Safari".into(),
-                    app_path: Some("/Applications/Safari.app".into()),
-                    width: 1280.0,
-                    height: 800.0,
-                }],
-                dock: vec![DockApp {
-                    path: "/System/Applications/Mail.app".into(),
-                    name: "Mail".into(),
-                    is_running: true,
-                    badge: Some("3".into()),
-                }],
-                apps: vec![LauncherApp {
-                    path: "/System/Applications/Notes.app".into(),
-                    name: "备忘录".into(),
-                    file_name: "Notes".into(),
-                }],
-                notice: Some(Failure::ScreenRecording {}),
-            },
-        },
-        ControlResponse::Launched {},
-        ControlResponse::LaunchFailed { failure: Failure::OpenFailed { detail: "The application can’t be opened.".into() } },
-        ControlResponse::AwaitingWindow { app_name: "Safari".into() },
-        ControlResponse::NoWindowOpened {},
-        ControlResponse::WindowClosed {},
-        ControlResponse::CloseFailed { failure: Failure::StillOpen {} },
+        ControlResponse::Menu { source: dock, items: vec![], failure: Some(Failure::NotInDock {}) },
+        ControlResponse::Launcher(LauncherContents {
+            windows: vec![LauncherWindow {
+                id: 4242,
+                pid: 501,
+                title: "Pinnace".into(),
+                app_name: "Safari".into(),
+                app_path: Some("/Applications/Safari.app".into()),
+                width: 1280.0,
+                height: 800.0,
+            }],
+            dock: vec![DockApp {
+                path: "/System/Applications/Mail.app".into(),
+                name: "Mail".into(),
+                is_running: true,
+                badge: Some("3".into()),
+            }],
+            apps: vec![LauncherApp {
+                path: "/System/Applications/Notes.app".into(),
+                name: "备忘录".into(),
+                file_name: "Notes".into(),
+            }],
+            notice: Some(Failure::ScreenRecording {}),
+        }),
+        ControlResponse::StageWindow(StageWindow::Shown {}),
+        ControlResponse::StageWindow(StageWindow::LaunchFailed {
+            failure: Failure::OpenFailed { detail: "The application can’t be opened.".into() },
+        }),
+        ControlResponse::StageWindow(StageWindow::Awaiting { app_name: "Safari".into() }),
+        ControlResponse::StageWindow(StageWindow::NoWindow {}),
+        ControlResponse::StageWindow(StageWindow::Closed {}),
+        ControlResponse::StageWindow(StageWindow::CloseButton { rect: Some(rect(0.025, 0.015, 0.09, 0.02)) }),
+        ControlResponse::StageWindow(StageWindow::CloseButton { rect: None }),
+        ControlResponse::ActionFailed { failure: Failure::StillOpen {} },
         ControlResponse::TouchBar {
             pid: 501,
             items: vec![
@@ -659,10 +693,10 @@ fn responses() -> Vec<ControlResponse> {
                 },
             ],
         },
-        ControlResponse::TouchBarFailed { failure: Failure::Changed {} },
-        ControlResponse::TextInputFocus { state: Some(field) },
-        ControlResponse::TextInputFocus { state: None },
-        ControlResponse::TextInputMoved { state: TextInputState { caret: None, ..field } },
+        ControlResponse::ActionFailed { failure: Failure::Changed {} },
+        ControlResponse::TextInput { state: Some(field), focused: true },
+        ControlResponse::TextInput { state: None, focused: false },
+        ControlResponse::TextInput { state: Some(TextInputState { caret: None, ..field }), focused: false },
         ControlResponse::ScreenLock { user: Some(ann) },
         ControlResponse::ScreenLock { user: None },
     ])
@@ -674,16 +708,14 @@ fn responses() -> Vec<ControlResponse> {
         },
         ControlResponse::CaptureWanted { camera: None, microphone: true },
         ControlResponse::RequestCameraKeyframe {},
-        ControlResponse::CloseButton { rect: Some(rect(0.025, 0.015, 0.09, 0.02)) },
-        ControlResponse::CloseButton { rect: None },
-        ControlResponse::Threads { threads: vec![codex_thread()] },
-        ControlResponse::Threads {
+        ControlResponse::Agent(AgentEvent::Threads { threads: vec![codex_thread()] }),
+        ControlResponse::Agent(AgentEvent::Threads {
             threads: vec![AgentThread { read_only: true, in_terminal: true, ..claude_thread() }],
-        },
+        }),
     ])
     .chain(thread_updates())
     .chain([
-        ControlResponse::ThreadStarted {
+        ControlResponse::Agent(AgentEvent::ThreadStarted {
             thread: AgentThread {
                 provider: "codex".into(),
                 id: "thr_2".into(),
@@ -698,8 +730,8 @@ fn responses() -> Vec<ControlResponse> {
                 capabilities: vec![],
                 config_options: vec![],
             },
-        },
-        ControlResponse::Models {
+        }),
+        ControlResponse::Agent(AgentEvent::Models {
             provider: "codex".into(),
             models: vec![AgentModel {
                 id: "gpt-5".into(),
@@ -735,8 +767,8 @@ fn responses() -> Vec<ControlResponse> {
                 ],
                 default_value: Some("on-request".into()),
             }],
-        },
-        ControlResponse::Models {
+        }),
+        ControlResponse::Agent(AgentEvent::Models {
             provider: "codex".into(),
             models: vec![
                 AgentModel {
@@ -779,9 +811,17 @@ fn responses() -> Vec<ControlResponse> {
                 ],
                 default_value: Some("workspace".into()),
             }],
-        },
-        ControlResponse::ThreadError { provider: "codex".into(), id: Some("thr_1".into()), failure: Failure::ReadOnly {} },
-        ControlResponse::ThreadError { provider: "claude".into(), id: None, failure: Failure::RequestGone {} },
+        }),
+        ControlResponse::Agent(AgentEvent::Error {
+            provider: "codex".into(),
+            id: Some("thr_1".into()),
+            failure: Failure::ReadOnly {},
+        }),
+        ControlResponse::Agent(AgentEvent::Error {
+            provider: "claude".into(),
+            id: None,
+            failure: Failure::RequestGone {},
+        }),
         ControlResponse::AuthPrompt { text: Some("“Safari”正在尝试自动填充密码。".into()) },
         ControlResponse::AuthPrompt { text: None },
         ControlResponse::Pasteboard { text: "Copied on the Mac".into() },
@@ -895,7 +935,7 @@ fn thread_updates() -> [ControlResponse; 2] {
         questions: vec![question.clone()],
         deadline: None,
     };
-    let codex = ControlResponse::ThreadUpdate {
+    let codex = ControlResponse::Agent(AgentEvent::ThreadUpdate {
         thread: AgentThread {
             app_path: None,
             settings: AgentSettings {
@@ -949,7 +989,7 @@ fn thread_updates() -> [ControlResponse; 2] {
                 ..item("p", ItemKind::Todo, ItemState::Done, "Plan")
             },
         ],
-    };
+    });
     let edit = AgentRequest {
         id: "toolu_1".into(),
         kind: RequestKind::Edit,
@@ -982,7 +1022,7 @@ fn thread_updates() -> [ControlResponse; 2] {
         max: Some(10.0),
         detail: Some("0 to 10".into()),
     };
-    let claude = ControlResponse::ThreadUpdate {
+    let claude = ControlResponse::Agent(AgentEvent::ThreadUpdate {
         thread: AgentThread {
             status: AgentStatus {
                 requests: vec![
@@ -1023,7 +1063,7 @@ fn thread_updates() -> [ControlResponse; 2] {
             item("n", ItemKind::Notice, ItemState::Done, "Model changed to opus"),
             item("k", ItemKind::Compaction, ItemState::Done, "Context compacted"),
         ],
-    };
+    });
     [codex, claude]
 }
 
@@ -1110,8 +1150,8 @@ fn inputs() -> Vec<InputEvent> {
     vec![
         // The left button.
         InputEvent::Pointer { x: 0.25, y: 1.0, buttons: 1 },
-        InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: -0.125, phase: ScrollGesturePhase::Changed },
-        InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.5, phase: ScrollGesturePhase::MomentumBegan },
+        InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: -0.125, phase: ScrollPhase::Changed },
+        InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.5, phase: ScrollPhase::MomentumBegan },
         InputEvent::Magnify { x: 0.5, y: 0.5, amount: -0.5, phase: MagnifyPhase::Ended },
         // Return.
         InputEvent::Key { keysym: 0xFF0D, down: false },

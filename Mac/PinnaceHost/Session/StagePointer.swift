@@ -32,7 +32,7 @@ final class StagePointer {
     injector.move(to: point, pressed: 0)
   }
 
-  func scroll(x: Double, y: Double, dx: Double, dy: Double, phase: ScrollGesturePhase, on stage: VirtualDisplay) {
+  func scroll(x: Double, y: Double, dx: Double, dy: Double, phase: ScrollPhase, on stage: VirtualDisplay) {
     let area = stage.area
     let at = location(x, y, in: area)
     let delta = CGVector(dx: dx * area.width, dy: dy * area.height)

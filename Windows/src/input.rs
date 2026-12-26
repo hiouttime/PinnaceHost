@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use pinnace_protocol::codec::{InputEvent, MagnifyPhase, ScrollGesturePhase};
+use pinnace_protocol::codec::{InputEvent, MagnifyPhase, ScrollPhase};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC_EX, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
@@ -160,11 +160,11 @@ impl Pointer {
                 let points = self.stage.points();
                 let delta = (dx * points.width.0 as f64, dy * points.height.0 as f64);
                 match phase {
-                    ScrollGesturePhase::MomentumBegan => {
+                    ScrollPhase::MomentumBegan => {
                         self.glide = Some(Glide { velocity: delta, last: Instant::now() });
                         send(&[self.move_to(x, y)]);
                     }
-                    ScrollGesturePhase::MomentumEnded => self.glide = None,
+                    ScrollPhase::MomentumEnded => self.glide = None,
                     _ => {
                         self.glide = None;
                         send(&[self.move_to(x, y)]);

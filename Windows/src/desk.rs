@@ -13,7 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use pinnace_protocol::codec::{CgRect, ControlResponse, DisplayMode, Failure, Integer, MacUser, MenuBar, MenuSource, TextInputState, WireRect};
+use pinnace_protocol::codec::{
+    CgRect, ControlResponse, DisplayMode, Failure, HostUser, Integer, MenuBar, MenuSource, StageWindow,
+    TextInputState, WireRect,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -53,7 +56,6 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const FOLLOWS_INPUT: Duration = Duration::from_secs(3);
 
 pub enum Request {
-    FetchMenuBar,
     FetchMenu { pid: i32, index: usize },
     PressMenuItem { pid: i32, path: Vec<usize> },
     LeaveTextInput,
@@ -83,7 +85,7 @@ impl Desk {
         stage: Stage,
         mode: DisplayMode,
         controlling: bool,
-        user: MacUser,
+        user: HostUser,
         send: Box<dyn Fn(ControlResponse) + Send>,
     ) -> Desk {
         let (requests, received) = mpsc::channel();
@@ -122,7 +124,7 @@ struct Worker {
     stage: Stage,
     mode: DisplayMode,
     controlling: bool,
-    user: MacUser,
+    user: HostUser,
     send: Box<dyn Fn(ControlResponse) + Send>,
     automation: Option<IUIAutomation>,
     /// The front app's process, whose menu bar the phone was told.
@@ -153,7 +155,7 @@ impl Worker {
         stage: Stage,
         mode: DisplayMode,
         controlling: bool,
-        user: MacUser,
+        user: HostUser,
         send: Box<dyn Fn(ControlResponse) + Send>,
     ) -> Self {
         // SAFETY: a COM call on this thread's apartment.
@@ -213,24 +215,15 @@ impl Worker {
             return;
         }
         match request {
-            Request::FetchMenuBar => {
-                if let Some(front) = front_window() {
-                    self.front_pid = Some(launcher::window_app(front).0);
-                    let bar = self.menu_bar(front);
-                    (self.send)(ControlResponse::MenuBar(bar));
-                }
-            }
             Request::FetchMenu { pid, index } => {
+                let source = MenuSource::Bar { pid, index: Integer(index as i64) };
                 let response = match self.app_window(pid) {
-                    None => ControlResponse::MenuFailed { failure: Failure::Changed {} },
+                    None => ControlResponse::Menu { source, items: Vec::new(), failure: Some(Failure::Changed {}) },
                     Some(window) => match menus::find(self.automation.as_ref(), window) {
-                        None => ControlResponse::MenuFailed { failure: Failure::NoMenuBar {} },
+                        None => ControlResponse::Menu { source, items: Vec::new(), failure: Some(Failure::NoMenuBar {}) },
                         Some(bar) => match menus::items(self.automation.as_ref(), &bar, index) {
-                            Ok(items) => {
-                                let source = MenuSource::Bar { pid, index: Integer(index as i64) };
-                                ControlResponse::Menu { source, items }
-                            }
-                            Err(failure) => ControlResponse::MenuFailed { failure },
+                            Ok(items) => ControlResponse::Menu { source, items, failure: None },
+                            Err(failure) => ControlResponse::Menu { source, items: Vec::new(), failure: Some(failure) },
                         },
                     },
                 };
@@ -246,7 +239,7 @@ impl Worker {
                 };
                 // A press answers only when it fails.
                 if let Some(failure) = failure {
-                    (self.send)(ControlResponse::MenuFailed { failure });
+                    (self.send)(ControlResponse::ActionFailed { failure });
                 }
             }
             Request::LeaveTextInput => {
@@ -269,18 +262,18 @@ impl Worker {
             Request::OpenApp(path) => self.open(&path),
             Request::Restage(stage, mode) => self.restage(stage, mode),
             Request::ShowWindow(id) => {
-                let response = match self.show(HWND(id as usize as *mut _)) {
-                    Ok(()) => ControlResponse::Launched {},
-                    Err(failure) => ControlResponse::LaunchFailed { failure },
+                let event = match self.show(HWND(id as usize as *mut _)) {
+                    Ok(()) => StageWindow::Shown {},
+                    Err(failure) => StageWindow::LaunchFailed { failure },
                 };
-                (self.send)(response);
+                (self.send)(ControlResponse::StageWindow(event));
             }
             Request::CloseWindow(Some(id)) => {
                 let window = HWND(id as usize as *mut _);
                 let response = if close(window, true) {
-                    ControlResponse::Launcher { contents: launcher::contents(self.stage.scale) }
+                    ControlResponse::Launcher(launcher::contents(self.stage.scale))
                 } else {
-                    ControlResponse::CloseFailed { failure: Failure::StillOpen {} }
+                    ControlResponse::ActionFailed { failure: Failure::StillOpen {} }
                 };
                 (self.send)(response);
             }
@@ -373,10 +366,8 @@ impl Worker {
         if wanted == self.told {
             return;
         }
-        let response = match (&wanted, &self.told) {
-            (Some(state), Some(_)) if same => ControlResponse::TextInputMoved { state: *state },
-            _ => ControlResponse::TextInputFocus { state: wanted },
-        };
+        let focused = wanted.is_some() && !(self.told.is_some() && same);
+        let response = ControlResponse::TextInput { state: wanted, focused };
         log::debug!("Text input: {response:?}");
         self.told = wanted;
         (self.send)(response);
@@ -453,17 +444,17 @@ impl Worker {
         if self.placed.is_some_and(|placed| pid != launcher::window_app(HWND(placed as *mut _)).0) {
             let name = path.as_deref().map(launcher::program_name).unwrap_or_default();
             log::info!("{name} came forward at the phone's touch; showing it there");
-            (self.send)(ControlResponse::AwaitingWindow { app_name: name });
+            (self.send)(ControlResponse::StageWindow(StageWindow::Awaiting { app_name: name }));
         }
-        let response = match self.show(front) {
-            Ok(()) => ControlResponse::Launched {},
-            Err(failure) => ControlResponse::LaunchFailed { failure },
+        let event = match self.show(front) {
+            Ok(()) => StageWindow::Shown {},
+            Err(failure) => StageWindow::LaunchFailed { failure },
         };
-        (self.send)(response);
+        (self.send)(ControlResponse::StageWindow(event));
     }
 
     /// Tells the phone when the window it showed is gone: the window shown before it comes forward when it is still on
-    /// the stage, else the phone hears `windowClosed`.
+    /// the stage, else the phone hears `StageWindow::Closed`.
     fn follow_placed(&mut self) {
         let Some(placed) = self.placed else { return };
         let window = HWND(placed as *mut _);
@@ -482,10 +473,10 @@ impl Worker {
             };
             if showing && self.is_on_stage(window) && self.show(window).is_ok() {
                 log::info!("The window under it comes forward");
-                return (self.send)(ControlResponse::Launched {});
+                return (self.send)(ControlResponse::StageWindow(StageWindow::Shown {}));
             }
         }
-        (self.send)(ControlResponse::WindowClosed {});
+        (self.send)(ControlResponse::StageWindow(StageWindow::Closed {}));
     }
 
     /// Tells the phone where the shown window's caption buttons are, for its close control, when that changes. None on
@@ -499,7 +490,7 @@ impl Worker {
             return;
         }
         self.buttons = Some(buttons);
-        (self.send)(ControlResponse::CloseButton { rect: buttons.map(|rect| rect.0) });
+        (self.send)(ControlResponse::StageWindow(StageWindow::CloseButton { rect: buttons.map(|rect| rect.0) }));
     }
 
     /// The minimize, maximize and close buttons of `window`, in fractions of the stage.
@@ -565,13 +556,15 @@ impl Worker {
         let front_before = front_window().map(|window| window.0 as isize);
         if let Err(error) = crate::system::open_for_user(path) {
             log::info!("Couldn't open {path}: {error}");
-            return (self.send)(ControlResponse::LaunchFailed { failure: Failure::OpenFailed { detail: error } });
+            return (self.send)(ControlResponse::StageWindow(StageWindow::LaunchFailed {
+                failure: Failure::OpenFailed { detail: error },
+            }));
         }
         let name = launcher::shell_name(path).unwrap_or_else(|| {
             std::path::Path::new(path).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
         });
         log::info!("Opened {name}; waiting for its window");
-        (self.send)(ControlResponse::AwaitingWindow { app_name: name });
+        (self.send)(ControlResponse::StageWindow(StageWindow::Awaiting { app_name: name }));
         let deadline = Instant::now() + OPEN_TIMEOUT;
         while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
@@ -582,15 +575,15 @@ impl Worker {
                     .filter(|front| Some(front.0 as isize) != front_before && launcher::is_app_window(*front))
             });
             if let Some(window) = new {
-                let response = match self.show(window) {
-                    Ok(()) => ControlResponse::Launched {},
-                    Err(failure) => ControlResponse::LaunchFailed { failure },
+                let event = match self.show(window) {
+                    Ok(()) => StageWindow::Shown {},
+                    Err(failure) => StageWindow::LaunchFailed { failure },
                 };
-                return (self.send)(response);
+                return (self.send)(ControlResponse::StageWindow(event));
             }
         }
         log::info!("{path} opened no window in time");
-        (self.send)(ControlResponse::NoWindowOpened {});
+        (self.send)(ControlResponse::StageWindow(StageWindow::NoWindow {}));
     }
 
     /// Brings `window` forward on the stage, maximized when it can be, as `showWindow` asks.
@@ -854,7 +847,7 @@ mod tests {
 
     fn worker() -> Worker {
         let stage = Stage { left: -1920, top: 0, width: 1920, height: 1080, scale: 1.0 };
-        let user = MacUser { name: "me".into(), picture: None, computer_name: "PC".into() };
+        let user = HostUser { name: "me".into(), picture: None, computer_name: "PC".into() };
         Worker {
             stage,
             mode: DisplayMode::Windowed,

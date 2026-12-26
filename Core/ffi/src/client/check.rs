@@ -9,7 +9,8 @@ use super::paths::{HostPaths, PathSources, TailscaleSource};
 use super::relay::{RelayClient, RelayListener};
 use super::{AfarStage, ClientError, NetworkLink, PathChoice, Route, StreamSample};
 use crate::codec::{
-    Blob, ControlRequest, ControlResponse, DeviceKind, FileMessage, HostInfo, HostPlatform, MacUser, TunnelMessage,
+    AdmissionRequest, AdmissionResponse, Blob, ControlRequest, ControlResponse, DeviceKind, FileMessage, HostInfo,
+    HostPlatform, HostUser, TunnelMessage,
 };
 use crate::{Identity, SavedAddress, Tailnet, TailnetPeer, on_runtime};
 
@@ -18,8 +19,8 @@ use crate::{Identity, SavedAddress, Tailnet, TailnetPeer, on_runtime};
 pub enum HostStatus {
     /// It lets this device in. `preview` is its screen as JPEG, if it sent one.
     Online { host_key: String, host: HostInfo, preview: Option<Vec<u8>> },
-    /// It asks for the login password of `user` first, as it does once for a phone on its iCloud account.
-    NeedsPassword { user: MacUser, host_key: String },
+    /// It asks for the login password of `user` first, as it does once for a device on its iCloud account.
+    NeedsPassword { user: HostUser, host_key: String },
     /// This device has to pair with it, and its pairing window is open.
     PairingOpen,
     /// This device has to pair with it, but its pairing window is closed: someone has to open it at the host.
@@ -131,13 +132,14 @@ async fn status_of(
             let preview = if fetches_preview { preview(relay).await } else { None };
             HostStatus::Online { host_key, host, preview }
         }
-        ControlResponse::PasswordRequired { user } if known => HostStatus::NeedsPassword { user, host_key },
-        // This device can't tell the host from one posing as it, so it would pair; the answer says whether it may now.
-        ControlResponse::Hello { .. } | ControlResponse::PasswordRequired { .. } => {
+        ControlResponse::Admission(AdmissionResponse::PasswordRequired { user }) if known => {
+            HostStatus::NeedsPassword { user, host_key }
+        }
+        ControlResponse::Hello { .. } | ControlResponse::Admission(AdmissionResponse::PasswordRequired { .. }) => {
             if pairing_open(relay).await { HostStatus::PairingOpen } else { HostStatus::PairingClosed }
         }
-        ControlResponse::PairingRequired {} => HostStatus::PairingOpen,
-        ControlResponse::AuthenticationFailed { .. } => HostStatus::PairingClosed,
+        ControlResponse::Admission(AdmissionResponse::PairingRequired {}) => HostStatus::PairingOpen,
+        ControlResponse::Admission(AdmissionResponse::Failed { .. }) => HostStatus::PairingClosed,
         _ => HostStatus::Unreachable,
     }
 }
@@ -145,14 +147,24 @@ async fn status_of(
 async fn account_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<TailnetHost> {
     let first = relay.receive_control().await.ok()?;
     let key = relay.host_key()?;
-    let fallback = if peer.os.eq_ignore_ascii_case("macos") { DeviceKind::Mac } else { DeviceKind::Pc };
+    let fallback = match peer.os.to_ascii_lowercase().as_str() {
+        "macos" => DeviceKind::Mac,
+        "android" => DeviceKind::Android,
+        _ => DeviceKind::Pc,
+    };
     let (name, kind) = match first {
         ControlResponse::Hello { host } => {
-            let kind = if matches!(host.platform, HostPlatform::Macos) { DeviceKind::Mac } else { DeviceKind::Pc };
+            let kind = match host.platform {
+                HostPlatform::Macos => DeviceKind::Mac,
+                HostPlatform::Android => DeviceKind::Android,
+                HostPlatform::Windows | HostPlatform::Linux => DeviceKind::Pc,
+            };
             (host.computer_name, kind)
         }
-        ControlResponse::PasswordRequired { user } => (user.computer_name, fallback),
-        ControlResponse::PairingRequired {} | ControlResponse::AuthenticationFailed { .. } => (peer.name.clone(), fallback),
+        ControlResponse::Admission(AdmissionResponse::PasswordRequired { user }) => (user.computer_name, fallback),
+        ControlResponse::Admission(AdmissionResponse::PairingRequired {} | AdmissionResponse::Failed { .. }) => {
+            (peer.name.clone(), fallback)
+        }
         _ => return None,
     };
     Some(TailnetHost { key, name, address: peer.ip.clone(), kind })
@@ -162,9 +174,11 @@ async fn pairing_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<Tailnet
     let first = relay.receive_control().await.ok()?;
     let host_key = relay.host_key()?;
     let name = match first {
-        ControlResponse::PairingRequired {} => peer.name.clone(),
+        ControlResponse::Admission(AdmissionResponse::PairingRequired {}) => peer.name.clone(),
         ControlResponse::Hello { host } => pairing_open(relay).await.then_some(host.computer_name)?,
-        ControlResponse::PasswordRequired { user } => pairing_open(relay).await.then_some(user.computer_name)?,
+        ControlResponse::Admission(AdmissionResponse::PasswordRequired { user }) => {
+            pairing_open(relay).await.then_some(user.computer_name)?
+        }
         _ => return None,
     };
     Some(TailnetPairing { host_key, name })
@@ -172,8 +186,8 @@ async fn pairing_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<Tailnet
 
 /// Asks to pair, and says whether the host's pairing window is open.
 async fn pairing_open(relay: &RelayClient) -> bool {
-    relay.send_request(ControlRequest::RequestPairing {});
-    matches!(relay.receive_control().await, Ok(ControlResponse::PairingRequired {}))
+    relay.send_request(ControlRequest::Admission(AdmissionRequest::RequestPairing {}));
+    matches!(relay.receive_control().await, Ok(ControlResponse::Admission(AdmissionResponse::PairingRequired {})))
 }
 
 /// The host's screen as JPEG, if it sends one before the relay ends.

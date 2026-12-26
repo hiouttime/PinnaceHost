@@ -48,6 +48,8 @@ final class RelayServer {
   private let capabilities: @MainActor @Sendable (String) async -> HostInfo
   /// Begins a session with a role, for the client with the key given.
   private let onBeginSession: @MainActor (UUID, SessionOptions, SessionRole, String) async throws -> SessionStart
+  /// Pushes initial frontmost-app state (menu bar, Touch Bar, tab previews) right after `sessionReady` goes out.
+  private let onSessionReady: @MainActor (UUID, Reply) async -> Void
   /// Resizes the display; `displayResized(to:)` tells every session.
   private let onResize: @MainActor (UUID, DisplayRequest) async -> Void
   /// Ends a session; `deliberate` when the phone left on purpose rather than dropping.
@@ -73,6 +75,7 @@ final class RelayServer {
     trust: DeviceTrust,
     capabilities: @escaping @MainActor @Sendable (String) async -> HostInfo,
     onBeginSession: @escaping @MainActor (UUID, SessionOptions, SessionRole, String) async throws -> SessionStart,
+    onSessionReady: @escaping @MainActor (UUID, Reply) async -> Void,
     onResize: @escaping @MainActor (UUID, DisplayRequest) async -> Void,
     onEndSession: @escaping @MainActor (UUID, Bool) async -> Void,
     onInput: @escaping @MainActor (UUID, RelayInput) async -> Void,
@@ -83,6 +86,7 @@ final class RelayServer {
     self.trust = trust
     self.capabilities = capabilities
     self.onBeginSession = onBeginSession
+    self.onSessionReady = onSessionReady
     self.onResize = onResize
     self.onEndSession = onEndSession
     self.onInput = onInput
@@ -243,6 +247,7 @@ final class RelayServer {
         guard let self else { throw CancellationError() }
         return try await self.onBeginSession(id, options, role, key)
       },
+      onSessionReady: { [weak self] reply in await self?.onSessionReady(id, reply) },
       onResize: { [weak self] display in await self?.onResize(id, display) },
       onInput: { [weak self] input in await self?.onInput(id, input) },
       onControl: { [weak self] request, reply in await self?.onControl(id, request, reply) },

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use pinnace_host_common::agents as host_agents;
-use pinnace_protocol::codec::{Blob, ControlResponse, ThreadAction};
+use pinnace_protocol::codec::{AgentCommand, Blob, ControlResponse};
 
 use crate::{RUNTIME, on_runtime};
 
@@ -145,31 +145,14 @@ impl AgentHub {
         self.0.watching_sessions().into_iter().collect()
     }
 
-    pub async fn fetch_threads(&self, provider: Option<String>, reply: Arc<dyn AgentReplySink>) -> Vec<String> {
-        let sink = ForeignReplySink(reply);
-        on_runtime(self.0.fetch_threads(provider.as_deref(), &sink)).await
-    }
-
-    pub async fn start_thread(&self, provider: String, cwd: Option<String>, reply: Arc<dyn AgentReplySink>) {
-        let sink = ForeignReplySink(reply);
-        on_runtime(self.0.start_thread(&provider, cwd, &sink)).await;
-    }
-
-    pub async fn fetch_models(&self, provider: String, reply: Arc<dyn AgentReplySink>) {
-        let sink = ForeignReplySink(reply);
-        on_runtime(self.0.fetch_models(&provider, &sink)).await;
-    }
-
-    pub async fn thread_action(
+    pub async fn handle(
         &self,
         session_id: String,
-        provider: String,
-        id: String,
-        action: ThreadAction,
+        command: AgentCommand,
         reply: Arc<dyn AgentReplySink>,
-    ) {
+    ) -> Vec<String> {
         let sink: Arc<dyn host_agents::AgentReplySink> = Arc::new(ForeignReplySink(reply));
-        on_runtime(self.0.thread_action(&session_id, &provider, &id, action, sink)).await;
+        on_runtime(self.0.handle(&session_id, command, sink)).await
     }
 
     pub async fn end_session(&self, session_id: String) {
