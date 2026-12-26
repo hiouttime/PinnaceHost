@@ -36,6 +36,7 @@ class Host(context: Context) {
     val executable = context.applicationInfo.nativeLibraryDir + "/libpinnace.so"
 
     private val resolver = context.contentResolver
+    private val resources = context.resources
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** Commands go out one at a time, in order. */
     private val sending = Dispatchers.IO.limitedParallelism(1)
@@ -63,13 +64,19 @@ class Host(context: Context) {
      * executable. The host gets a session of its own, so it outlives the shell and whatever started the shell, and
      * writes its log where `adb shell` can read it. The shell stays until the host is running: adbd ends a background
      * job that has not yet left the shell's session when the shell exits at once. adbd's shell has no umask, so the
-     * line sets one: the data and the log are the shell user's alone.
+     * line sets one: the data and the log are the shell user's alone. [via] is what runs the line, for the host to tell.
      */
-    fun startCommand(): String {
+    fun startCommand(via: Via): String {
         val name = Settings.Global.getString(resolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
-        val quoted = "'" + name.replace("'", "'\\''") + "'"
+        val page = listOf(
+            R.string.redirect_language,
+            R.string.redirect_signed_in_title,
+            R.string.redirect_signed_in_detail,
+            R.string.redirect_not_signed_in_title,
+            R.string.redirect_not_signed_in_detail,
+        ).joinToString(" ") { quoted(resources.getString(it)) }
         return "umask 077; mkdir -p $DATA; while pkill -u shell -x libpinnace.so; do sleep 0.1; done; " +
-            "PINNACE_CONTROL=$token setsid $executable --name $quoted </dev/null >$DATA/host.log 2>&1 & " +
+            "PINNACE_CONTROL=$token setsid $executable --name ${quoted(name)} --via ${via.name.lowercase()} --redirect-page $page </dev/null >$DATA/host.log 2>&1 & " +
             "for i in \$(seq 40); do pgrep -u shell -x libpinnace.so >/dev/null && break; sleep 0.05; done"
     }
 
@@ -85,6 +92,36 @@ class Host(context: Context) {
     fun remove(key: String) = send(JSONObject().put("command", "remove").put("key", key))
 
     fun rename(key: String, name: String) = send(JSONObject().put("command", "rename").put("key", key).put("name", name))
+
+    /** Gives this device's [ip] to the devices the host tells where it is, or keeps it from them. */
+    fun showAddress(ip: String, shown: Boolean) = send(JSONObject().put("command", "show_address").put("ip", ip).put("shown", shown))
+
+    /** Finds out again what the network lets through. */
+    fun probeNetwork() = send(JSONObject().put("command", "probe_network"))
+
+    /** Signs in to Tailscale or the control [server], with [authKey] or else at the page the state then has. */
+    fun tailscaleSignIn(server: String?, authKey: String?) =
+        send(JSONObject().put("command", "tailscale_sign_in").putOpt("server", server).putOpt("auth_key", authKey))
+
+    /** Signs out of Tailscale, or cancels a sign-in under way. */
+    fun tailscaleSignOut() = send(JSONObject().put("command", "tailscale_sign_out"))
+
+    /** Shows what turning Cloudflare on makes of the account; [cloudflareTurnOn] goes on with it. */
+    fun cloudflareConfirm() = send(JSONObject().put("command", "cloudflare_confirm"))
+
+    fun cloudflareTurnOn() = send(JSONObject().put("command", "cloudflare_turn_on"))
+
+    fun cloudflareCancel() = send(JSONObject().put("command", "cloudflare_cancel"))
+
+    /** Turns Cloudflare off; with [deleteDatabase], also deletes what it made in the account. */
+    fun cloudflareTurnOff(deleteDatabase: Boolean) =
+        send(JSONObject().put("command", "cloudflare_turn_off").put("delete_database", deleteDatabase))
+
+    /** Has the state tell what the account used of its plan. */
+    fun cloudflareUsage() = send(JSONObject().put("command", "cloudflare_usage"))
+
+    /** Has the shell let the app turn wireless debugging on by itself. */
+    fun allowWirelessDebugging() = send(JSONObject().put("command", "allow_wireless_debugging"))
 
     fun stop() = send(JSONObject().put("command", "quit"))
 
@@ -125,6 +162,9 @@ class Host(context: Context) {
         }
     }
 
+    /** One shell word, whatever the text holds. */
+    private fun quoted(text: String) = "'" + text.replace("'", "'\\''") + "'"
+
     private companion object {
         /** The host's own folder, which only the shell user may enter: its identity and the devices it trusts. */
         const val DATA = "/data/local/tmp/pinnace"
@@ -144,7 +184,14 @@ sealed interface HostStatus {
     data class Running(val state: HostState) : HostStatus
 }
 
-data class HostState(val name: String, val key: String, val pairing: Pairing?, val devices: List<Device>) {
+data class HostState(
+    val name: String,
+    val via: Via,
+    val key: String,
+    val pairing: Pairing?,
+    val devices: List<Device>,
+    val reach: Reach,
+) {
     companion object {
         fun parse(line: String): HostState {
             val json = JSONObject(line)
@@ -152,6 +199,7 @@ data class HostState(val name: String, val key: String, val pairing: Pairing?, v
             val approved = json.getJSONArray("approved")
             return HostState(
                 name = json.getString("name"),
+                via = Via.valueOf(json.getString("via").uppercase()),
                 key = json.getString("key"),
                 pairing = json.optJSONObject("pairing")?.let {
                     Pairing(
@@ -172,10 +220,14 @@ data class HostState(val name: String, val key: String, val pairing: Pairing?, v
                         connected = it.getString("key") in connected,
                     )
                 },
+                reach = Reach.parse(json),
             )
         }
     }
 }
+
+/** What started the host: Shizuku, the app over the device's own wireless debugging, or adb on a computer. */
+enum class Via(val text: Int) { SHIZUKU(R.string.via_shizuku), WIRELESS(R.string.via_wireless), ADB(R.string.via_adb) }
 
 /** An open pairing window. Times are in milliseconds since 1970. */
 data class Pairing(

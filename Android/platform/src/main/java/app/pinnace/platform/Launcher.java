@@ -61,7 +61,12 @@ final class Launcher {
         kept = Arrays.stream(snapshots.getClass().getMethods())
                 .filter(method -> method.getName().equals("getTaskSnapshot"))
                 .findFirst().orElseThrow();
-        take = snapshots.getClass().getMethod("takeTaskSnapshot", int.class, boolean.class);
+        // Android 17 renamed it between SDK 37.0 and 37.2, its arguments the same.
+        List<String> names = List.of("takeSystemTaskSnapshot", "takeTaskSnapshot");
+        take = Arrays.stream(snapshots.getClass().getMethods())
+                .filter(method -> names.contains(method.getName()))
+                .filter(method -> Arrays.equals(method.getParameterTypes(), new Class<?>[] {int.class, boolean.class}))
+                .findFirst().orElseThrow();
     }
 
     /** The launcher's lists, as the host's JSON of them; windows take the shape of the display, {@code size}. */
@@ -73,7 +78,8 @@ final class Launcher {
             CharSequence title = task.taskDescription != null ? task.taskDescription.getLabel() : null;
             windows.put(new JSONObject()
                     .put("id", task.taskId)
-                    .put("pid", 0)
+                    // The phones tell apps apart by it: one number for each package, as a task outlives its process.
+                    .put("pid", component.getPackageName().hashCode() & Integer.MAX_VALUE)
                     .put("title", title != null ? title.toString() : app)
                     .put("app_name", app)
                     .put("app_path", component.flattenToShortString())

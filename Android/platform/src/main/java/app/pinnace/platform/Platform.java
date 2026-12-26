@@ -3,6 +3,7 @@ package app.pinnace.platform;
 import android.graphics.Bitmap;
 import android.os.IBinder;
 import android.os.Looper;
+import android.view.KeyEvent;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -43,6 +44,11 @@ public final class Platform {
     static final byte CLIPBOARD = 0x0E;
     static final byte KEEP = 0x0F;
     static final byte SLEEP = 0x10;
+    static final byte HINT = 0x19;
+    static final byte LOCK_NOW = 0x1A;
+    static final byte PAUSE = 0x1B;
+    static final byte TOUCH = 0x1C;
+    static final byte LIFT = 0x1D;
 
     static final byte DISPLAY = 0x11;
     static final byte PICTURE = 0x12;
@@ -97,7 +103,7 @@ public final class Platform {
         screen = new Screen();
         keyboard = new Keyboard();
         input = new Input(screen, keyboard);
-        power = new Power();
+        power = new Power(new Cover(screen, shell));
         lock = new Lock(input, power);
         audio = new Audio(shell);
         clipboard = new Clipboard(shell);
@@ -258,11 +264,20 @@ public final class Platform {
             case KEYFRAME:
                 screen.keyframe();
                 return;
+            case PAUSE:
+                screen.pause(body.get() != 0);
+                return;
             case BITRATE:
                 screen.bitrate(body.getInt());
                 return;
             case POINTER:
                 input.pointer(body.getFloat(), body.getFloat(), body.get());
+                return;
+            case TOUCH:
+                input.finger(body.getFloat(), body.getFloat(), body.get() & 0xff, body.get());
+                return;
+            case LIFT:
+                input.lift();
                 return;
             case SCROLL:
                 input.scroll(body.getFloat(), body.getFloat(), body.getFloat(), body.getFloat(), body.get());
@@ -271,7 +286,7 @@ public final class Platform {
                 input.magnify(body.getFloat(), body.getFloat(), body.getFloat(), body.get());
                 return;
             case KEY:
-                input.key(body.getInt(), body.get() != 0);
+                key(body.getInt(), body.get() != 0);
                 return;
             case TEXT:
                 input.text(utf8(body));
@@ -292,13 +307,45 @@ public final class Platform {
                 clipboard.put(utf8(body));
                 return;
             case KEEP:
-                power.keep(body.get() != 0, body.get() != 0);
+                power.keep(body.get() != 0, body.get());
                 return;
             case SLEEP:
+                lock.lock();
                 power.sleep();
+                return;
+            case HINT:
+                // The touch or press that asks for it was kept from the system, which would have woken the device.
+                input.press(KeyEvent.KEYCODE_WAKEUP);
+                power.hint(body.get());
+                return;
+            case LOCK_NOW:
+                lock.lock();
                 return;
             default:
                 throw new IllegalArgumentException("unknown kind");
+        }
+    }
+
+    /** A key by its X11 keysym. A few of a device's own are no key on Android, but something done as they go down. */
+    private void key(int keysym, boolean down) throws Exception {
+        switch (keysym) {
+            case 0x1008ff2d: // XF86ScreenSaver
+                if (down) {
+                    lock.lock();
+                }
+                return;
+            case 0x100811bc: // XF86NotificationCenter
+                if (down) {
+                    shell("cmd", "statusbar", "expand-notifications");
+                }
+                return;
+            case 0x10081243: // XF86ControlPanel
+                if (down) {
+                    shell("cmd", "statusbar", "expand-settings");
+                }
+                return;
+            default:
+                input.key(keysym, down);
         }
     }
 

@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connection">Connection</string>
+    <string name="show_details">Show details</string>
+    <string name="hide_details">Hide details</string>
+    <string name="copy_value">Copy %1$s</string>
+    <string name="not_connected">Not connected</string>
+    <string name="no_browser">No browser on this device can open the page</string>
+
+    <string name="local_network">Local Network</string>
+    <string name="no_local_network">Not connected to a local network</string>
+
+    <string name="sign_in">Sign In</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="connecting">Connecting…</string>
+    <string name="signing_in">Signing in…</string>
+    <string name="waiting_for_browser">Waiting for approval in the browser…</string>
+    <string name="reopen_page">Reopen Page</string>
+    <string name="reconnecting">Reconnecting…</string>
+
+    <string name="tailscale">Tailscale</string>
+    <string name="tailscale_hint">Devices on the same Tailscale network are found automatically.</string>
+    <string name="custom_server">Custom Server…</string>
+    <string name="custom_server_title">Custom Server</string>
+    <string name="control_server">Control server URL</string>
+    <string name="control_server_hint">Blank for Tailscale’s</string>
+    <string name="auth_key">Auth key (optional)</string>
+    <string name="sign_in_with_key">Sign In with Key</string>
+    <string name="node_ip">Node IP</string>
+    <plurals name="online_peers">
+        <item quantity="one">Online · %1$d peer</item>
+        <item quantity="other">Online · %1$d peers</item>
+    </plurals>
+    <string name="tailscale_node_removed">This device was removed from the Tailscale admin console. Sign in again.</string>
+    <string name="tailscale_key_expired">This device’s Tailscale key has expired. Sign in again to renew it.</string>
+    <string name="tailscale_no_login_link">The Tailscale server didn’t provide a sign-in link.</string>
+    <string name="tailscale_login_timed_out">Tailscale sign-in timed out. Try again.</string>
+    <string name="tailscale_login_ended">This Tailscale sign-in has already ended.</string>
+    <string name="tailscale_bad_state">The saved Tailscale sign-in can’t be read. Sign in again. (%1$s)</string>
+    <string name="tailscale_refused">The Tailscale server refused: %1$s</string>
+    <string name="tailscale_other">Tailscale couldn’t connect: %1$s</string>
+
+    <string name="cloudflare">Cloudflare</string>
+    <string name="cloudflare_hint">Devices on the same Cloudflare account are found automatically.</string>
+    <string name="cloudflare_on">On</string>
+    <string name="cloudflare_off">Off</string>
+    <string name="setting_up">Setting up…</string>
+    <string name="setting_up_resources">Setting up resources…</string>
+    <string name="turning_off">Turning off…</string>
+    <string name="turn_off_menu">Turn Off…</string>
+    <string name="turn_off">Turn Off</string>
+    <string name="turn_off_and_delete">Turn Off and Delete Data</string>
+    <string name="continue_sign_in">Continue</string>
+    <string name="turn_on_failed">Couldn’t turn on Cloudflare: %1$s</string>
+    <string name="teardown_failed">Couldn’t delete the resources in your Cloudflare account (%1$s). You can delete them in the Cloudflare dashboard.</string>
+    <string name="check_failed">Couldn’t check for connection requests: %1$s</string>
+    <string name="error_denied">Cloudflare refused the request: %1$s</string>
+    <string name="error_malformed">Cloudflare sent a reply Pinnace Host can’t read. (%1$s)</string>
+    <string name="error_no_account">This Cloudflare sign-in can’t see any account.</string>
+    <string name="error_no_refresh_token">Cloudflare didn’t provide a refresh token. The OAuth client must allow the refresh_token grant and the offline_access scope.</string>
+    <string name="error_sign_in_expired">Your Cloudflare sign-in has expired. Sign in again. (%1$s)</string>
+    <string name="error_unreachable">Couldn’t reach Cloudflare: %1$s</string>
+    <string name="permissions_intro">Pinnace Host will get these permissions</string>
+    <string name="permission_d1_title">D1 Database Access</string>
+    <string name="permission_d1_detail">Creates a separate database that your devices use to exchange addresses so they can connect.</string>
+    <string name="permission_realtime_title">Realtime</string>
+    <string name="permission_realtime_detail">Generates a TURN key, used to relay end-to-end encrypted traffic when a peer-to-peer connection fails.</string>
+    <string name="permission_account_title">Account Info &amp; Billing</string>
+    <string name="permission_account_detail">Identifies your account and reads its current D1 and TURN usage.</string>
+    <string name="permission_offline_title">Stay Signed In</string>
+    <string name="permission_offline_detail">Renews access automatically, so you don’t have to authorize again every hour.</string>
+    <string name="free_tier_summary">Cloudflare’s free allowance is generous: D1 includes 5 million reads and 100,000 writes a day, and TURN relaying is free for the first 1,000 GB each month, then $0.05/GB. No card is needed.</string>
+    <string name="reading_usage">Reading usage…</string>
+    <string name="usage_failed">Couldn’t read usage: %1$s</string>
+    <string name="usage_d1_reads">D1 Reads</string>
+    <string name="usage_d1_writes">D1 Writes</string>
+    <string name="usage_turn_traffic">TURN Traffic</string>
+    <string name="usage_summary">%1$s used · resets %2$s</string>
+    <string name="pays_for_workers">This account pays for Workers</string>
+
+    <string name="redirect_language">en</string>
+    <string name="redirect_signed_in_title">Signed In to Cloudflare</string>
+    <string name="redirect_signed_in_detail">Pinnace Host is finishing setting up Cloudflare. You can close this page now.</string>
+    <string name="redirect_not_signed_in_title">Cloudflare Sign-In Not Finished</string>
+    <string name="redirect_not_signed_in_detail">Authorization was canceled or not finished. Close this page and try again in Pinnace Host.</string>
+
+    <string name="network_status">Network Status</string>
+    <string name="nat_probing">Probing…</string>
+    <string name="nat_probe_again">Probe Again</string>
+    <string name="nat_improve">How to Improve</string>
+    <string name="nat_open">Excellent</string>
+    <string name="nat_open_detail">This device has a public address of its own, so other devices can most likely connect to it directly.</string>
+    <string name="nat_cone">Usually Connects Directly</string>
+    <string name="nat_cone_detail">This device’s network is permissive: devices on most networks can connect directly, and only a few networks need a relay.</string>
+    <string name="nat_symmetric">May Need a Relay</string>
+    <string name="nat_symmetric_detail">This device’s network is strict, so a direct peer-to-peer connection most likely won’t work and a relay is needed.</string>
+    <string name="nat_blocked">No Internet Access</string>
+    <string name="nat_blocked_detail">This device can’t reach the internet, or the network blocks UDP.</string>
+    <string name="nat_unknown">Check Failed</string>
+    <string name="nat_unknown_detail">Check your network connection.</string>
+</resources>

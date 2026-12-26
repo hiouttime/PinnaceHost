@@ -36,6 +36,12 @@ final class Screen {
     private VirtualDisplay mirror;
     private Thread drain;
     private volatile boolean running;
+    /** Whether a keyframe was asked for and hasn't come out yet. */
+    private volatile boolean keyframeDue;
+    /** Whether the encoder drops what the mirror draws. */
+    private volatile boolean paused;
+    /** Whether the encoder may have dropped the screen's last change while it was paused. */
+    private volatile boolean redrawDue;
     private boolean hevc;
     private int bitrate;
     private int fps;
@@ -94,6 +100,11 @@ final class Screen {
         MediaFormat format = MediaFormat.createVideoFormat(type, size[0], size[1]);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+        // Keeps single pictures nearer the bitrate, which the host sets to what the link carries.
+        if (chosen != null && chosen.getCapabilitiesForType(type).getEncoderCapabilities()
+                .isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)) {
+            format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+        }
         format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
         format.setFloat("max-fps-to-encoder", fps);
         // The phone asks for a keyframe when it loses one, so periodic ones only cover what it never notices.
@@ -108,8 +119,13 @@ final class Screen {
         mirror = mirror("pinnace", size[0], size[1], surface);
         codec.start();
         running = true;
+        keyframeDue = false;
+        paused = false;
+        redrawDue = false;
         MediaCodec encoder = codec;
-        drain = new Thread(() -> drain(encoder, hevc), "drain");
+        VirtualDisplay source = mirror;
+        Surface input = surface;
+        drain = new Thread(() -> drain(encoder, hevc, source, input), "drain");
         drain.start();
     }
 
@@ -148,6 +164,19 @@ final class Screen {
         Bundle request = new Bundle();
         request.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
         codec.setParameters(request);
+        keyframeDue = true;
+    }
+
+    /** Has the encoder make no pictures, or make them again, the first building on the last one made. */
+    synchronized void pause(boolean paused) {
+        if (codec == null) {
+            return;
+        }
+        Bundle change = new Bundle();
+        change.putInt(MediaCodec.PARAMETER_KEY_SUSPEND, paused ? 1 : 0);
+        codec.setParameters(change);
+        redrawDue = !paused;
+        this.paused = paused;
     }
 
     synchronized void bitrate(int bitrate) {
@@ -221,12 +250,23 @@ final class Screen {
                 .invoke(null, name, width, height, 0, surface);
     }
 
-    private void drain(MediaCodec encoder, boolean hevc) {
+    private void drain(MediaCodec encoder, boolean hevc, VirtualDisplay source, Surface input) {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         byte[] config = null;
         try {
             while (running) {
-                int index = encoder.dequeueOutputBuffer(info, 100_000);
+                // Shorter than the encoder's repeats of a still screen are apart, so a pause's end shows whether it moves.
+                int index = encoder.dequeueOutputBuffer(info, redrawDue ? 50_000 : 100_000);
+                if (index == MediaCodec.INFO_TRY_AGAIN_LATER && !paused && (keyframeDue || redrawDue)) {
+                    // The encoder repeats a still screen's last picture for a second only, and then has nothing to make
+                    // the keyframe of. Taken off the mirror and put back, its surface gets the screen drawn once more;
+                    // without the pause the two may cancel out. The same gets the change a paused encoder dropped.
+                    keyframeDue = false;
+                    redrawDue = false;
+                    source.setSurface(null);
+                    Thread.sleep(30);
+                    source.setSurface(input);
+                }
                 if (index < 0) {
                     continue;
                 }
@@ -242,6 +282,9 @@ final class Screen {
                     continue;
                 }
                 boolean keyframe = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                if (keyframe) {
+                    keyframeDue = false;
+                }
                 // Encoders hand over the parameter sets once, before the first picture; later keyframes need them in
                 // front for the phone to start decoding there.
                 boolean bare = keyframe && config != null && !startsWithParameterSets(data, hevc);

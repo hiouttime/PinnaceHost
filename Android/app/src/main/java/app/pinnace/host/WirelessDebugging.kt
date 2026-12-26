@@ -1,5 +1,6 @@
 package app.pinnace.host
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,7 @@ import android.app.RemoteInput
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.net.Network
@@ -31,6 +33,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -85,7 +88,9 @@ class WirelessDebugging : Service() {
      */
     private fun lookForPairing(afterWrongCode: Boolean) = step {
         var wrongCode = afterWrongCode
-        ownService(PAIRING_SERVICE).onStart { emit(null) }.collect { port ->
+        val ports = ownService(this@WirelessDebugging, PAIRING_SERVICE).onStart { emit(null) }
+            .catch { finish(R.string.discovery_failed, it.message.orEmpty()) }
+        ports.collect { port ->
             if (port != null) {
                 askForCode(port, wrongCode)
                 wrongCode = false
@@ -114,24 +119,28 @@ class WirelessDebugging : Service() {
         if (code.isEmpty()) return askForCode(port, wrongCode = false)
         step {
             foreground(notification(R.string.pairing, ""))
-            val result = adb("adb-pair", port, code)
+            val result = adb(this@WirelessDebugging, "adb-pair", port, code)
             if (result.status == WRONG_CODE) return@step lookForPairing(afterWrongCode = true)
             if (result.status != 0) return@step finish(R.string.pairing_failed, result.output)
             preferences(this@WirelessDebugging).edit().putBoolean(PAIRED, true).apply()
-            start()
+            if (host.status.first { it != HostStatus.Checking } !is HostStatus.Running) return@step start()
+            // It runs some other way, and was paired to start by itself from now on.
+            KeepAlive.update(this@WirelessDebugging)
+            finish(R.string.paired, "")
         }
     }
 
     private fun start() = step {
         foreground(notification(R.string.starting, ""))
-        val port = withTimeoutOrNull(CONNECT_WAIT_MS) { ownService(CONNECT_SERVICE).filterNotNull().first() }
-        if (port == null) {
+        val result = startHost(this@WirelessDebugging)
+        if (result == null) {
             val settings = PendingIntent.getActivity(this@WirelessDebugging, 2, developerOptions(), PendingIntent.FLAG_IMMUTABLE)
             return@step finish(R.string.turn_on, getString(R.string.turn_on_text), action(R.string.developer_options, settings).build())
         }
-        val result = adb("adb-shell", port, host.startCommand())
-        if (result.status == 0 && host.cameUp()) return@step finish(R.string.started, "")
-        finish(R.string.start_failed, result.output)
+        if (result.status != 0) return@step finish(R.string.start_failed, result.output)
+        // Settings may be in front, and Home not there to do it.
+        KeepAlive.update(this@WirelessDebugging)
+        finish(R.string.started, "")
     }
 
     private fun step(block: suspend CoroutineScope.() -> Unit) {
@@ -166,98 +175,6 @@ class WirelessDebugging : Service() {
         return action(R.string.stop, PendingIntent.getService(this, 3, stop, PendingIntent.FLAG_IMMUTABLE)).build()
     }
 
-    /**
-     * This device's own service of one type, by its port, as it comes and goes: null once it went. Updates come for
-     * address changes too, which repeat the port.
-     */
-    private fun ownService(type: String) = callbackFlow {
-        val nsd = getSystemService(NsdManager::class.java)
-        // What follows each service found, for its address and port, until the flow ends.
-        val following = mutableListOf<NsdManager.ServiceInfoCallback>()
-        var own: NsdManager.ServiceInfoCallback? = null
-        var discovering = true
-        val discovery = object : NsdManager.DiscoveryListener {
-            override fun onServiceFound(service: NsdServiceInfo) {
-                val follower = object : NsdManager.ServiceInfoCallback {
-                    override fun onServiceUpdated(updated: NsdServiceInfo) {
-                        if (!local(updated.hostAddresses)) return
-                        own = this
-                        trySend(updated.port)
-                    }
-
-                    override fun onServiceLost() {
-                        if (own != this) return
-                        own = null
-                        trySend(null)
-                    }
-
-                    override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                        following.remove(this)
-                    }
-
-                    override fun onServiceInfoCallbackUnregistered() {}
-                }
-                following += follower
-                nsd.registerServiceInfoCallback(service, mainExecutor, follower)
-            }
-
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                discovering = false
-                finish(R.string.discovery_failed, "mDNS $errorCode")
-            }
-
-            override fun onServiceLost(service: NsdServiceInfo) {}
-
-            override fun onDiscoveryStarted(serviceType: String) {}
-
-            override fun onDiscoveryStopped(serviceType: String) {}
-
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
-        }
-        // Without the local network permission, Android 17 shows a picker of services in its place; Home asks for the
-        // permission first, so the picker would only come up, unasked, if it was taken back.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
-            nsd.discoverServices(DiscoveryRequest.Builder(type).setFlags(DiscoveryRequest.FLAG_NO_PICKER).build(), mainExecutor, discovery)
-        } else {
-            nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, null as Network?, mainExecutor, discovery)
-        }
-        awaitClose {
-            following.forEach(nsd::unregisterServiceInfoCallback)
-            if (discovering) nsd.stopServiceDiscovery(discovery)
-        }
-    }.distinctUntilChanged()
-
-    /**
-     * Runs one of the host's adb commands as the app, with the app's key. An interruption, as the step is replaced or
-     * the service stops, is not caught: it ends the step with it.
-     */
-    private suspend fun adb(command: String, port: Int, argument: String) = runInterruptible(Dispatchers.IO) {
-        try {
-            val process = ProcessBuilder(host.executable, command, port.toString(), key(), argument).redirectErrorStream(true).start()
-            val output = process.inputStream.bufferedReader().readText().trim()
-            Result(process.waitFor(), output)
-        } catch (failure: IOException) {
-            Result(-1, failure.toString())
-        }
-    }
-
-    /**
-     * The app's adb key, made on first use: 2048-bit RSA, which adbd requires, as PKCS#8. Kept in device-protected
-     * storage, which a start at boot can read before the first unlock.
-     */
-    private fun key(): String {
-        val file = File(createDeviceProtectedStorageContext().filesDir, "adb-key")
-        if (file.exists()) return file.path
-        val generator = KeyPairGenerator.getInstance("RSA")
-        generator.initialize(RSAKeyGenParameterSpec(2048, RSAKeyGenParameterSpec.F4))
-        val partial = File(file.path + ".partial")
-        partial.writeBytes(generator.generateKeyPair().private.encoded)
-        Files.move(partial.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
-        return file.path
-    }
-
-    private class Result(val status: Int, val output: String)
-
     companion object {
         private const val ACTION_PAIR = "app.pinnace.host.PAIR"
         private const val ACTION_START = "app.pinnace.host.START"
@@ -289,8 +206,32 @@ class WirelessDebugging : Service() {
             context.startForegroundService(Intent(context, WirelessDebugging::class.java).setAction(ACTION_START))
         }
 
+        /**
+         * Starts the host over wireless debugging with the paired key: a status of 0 once it is up, or null if wireless
+         * debugging did not show up in time.
+         */
+        suspend fun startHost(context: Context): Result? {
+            val port = try {
+                withTimeoutOrNull(CONNECT_WAIT_MS) { ownService(context, CONNECT_SERVICE).filterNotNull().first() } ?: return null
+            } catch (failure: IOException) {
+                return Result(-1, context.getString(R.string.discovery_failed) + " (${failure.message})")
+            }
+            val result = adb(context, "adb-shell", port, context.host.startCommand(Via.WIRELESS))
+            if (result.status != 0 || context.host.cameUp()) return result
+            return Result(-1, result.output)
+        }
+
+        /** Whether the app may turn wireless debugging on, which only the shell can let it (Host.allowWirelessDebugging). */
+        fun mayTurnOn(context: Context) =
+            context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
+
+        /** Turns wireless debugging on, if the app may. On a Wi-Fi network new to it, the system asks the user first. */
+        fun turnOn(context: Context) {
+            if (mayTurnOn(context)) Settings.Global.putInt(context.contentResolver, "adb_wifi_enabled", 1)
+        }
+
         /** Settings at wireless debugging, under Developer options. */
-        private fun developerOptions() = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        fun developerOptions() = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
             .putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
@@ -301,5 +242,98 @@ class WirelessDebugging : Service() {
         private fun local(addresses: List<InetAddress>) = runCatching {
             NetworkInterface.getNetworkInterfaces().asSequence().flatMap { it.inetAddresses.asSequence() }.any { it in addresses }
         }.getOrDefault(false)
+
+        /**
+         * This device's own service of one type, by its port, as it comes and goes: null once it went. Updates come for
+         * address changes too, which repeat the port. It throws if the system can't look.
+         */
+        private fun ownService(context: Context, type: String) = callbackFlow {
+            val nsd = context.getSystemService(NsdManager::class.java)
+            // What follows each service found, for its address and port, until the flow ends.
+            val following = mutableListOf<NsdManager.ServiceInfoCallback>()
+            var own: NsdManager.ServiceInfoCallback? = null
+            var discovering = true
+            val discovery = object : NsdManager.DiscoveryListener {
+                override fun onServiceFound(service: NsdServiceInfo) {
+                    val follower = object : NsdManager.ServiceInfoCallback {
+                        override fun onServiceUpdated(updated: NsdServiceInfo) {
+                            if (!local(updated.hostAddresses)) return
+                            own = this
+                            trySend(updated.port)
+                        }
+
+                        override fun onServiceLost() {
+                            if (own != this) return
+                            own = null
+                            trySend(null)
+                        }
+
+                        override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                            following.remove(this)
+                        }
+
+                        override fun onServiceInfoCallbackUnregistered() {}
+                    }
+                    following += follower
+                    nsd.registerServiceInfoCallback(service, context.mainExecutor, follower)
+                }
+
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    discovering = false
+                    close(IOException("mDNS $errorCode"))
+                }
+
+                override fun onServiceLost(service: NsdServiceInfo) {}
+
+                override fun onDiscoveryStarted(serviceType: String) {}
+
+                override fun onDiscoveryStopped(serviceType: String) {}
+
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+            }
+            // Without the local network permission, Android 17 shows a picker of services in its place; Home asks for the
+            // permission first, so the picker would only come up, unasked, if it was taken back.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+                nsd.discoverServices(DiscoveryRequest.Builder(type).setFlags(DiscoveryRequest.FLAG_NO_PICKER).build(), context.mainExecutor, discovery)
+            } else {
+                nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, null as Network?, context.mainExecutor, discovery)
+            }
+            awaitClose {
+                following.forEach(nsd::unregisterServiceInfoCallback)
+                if (discovering) nsd.stopServiceDiscovery(discovery)
+            }
+        }.distinctUntilChanged()
+
+        /**
+         * Runs one of the host's adb commands as the app, with the app's key. An interruption, as the caller is cancelled,
+         * is not caught: it ends the caller with it.
+         */
+        private suspend fun adb(context: Context, command: String, port: Int, argument: String) = runInterruptible(Dispatchers.IO) {
+            try {
+                val process = ProcessBuilder(context.host.executable, command, port.toString(), key(context), argument).redirectErrorStream(true).start()
+                val output = process.inputStream.bufferedReader().readText().trim()
+                Result(process.waitFor(), output)
+            } catch (failure: IOException) {
+                Result(-1, failure.toString())
+            }
+        }
+
+        /**
+         * The app's adb key, made on first use: 2048-bit RSA, which adbd requires, as PKCS#8. Kept in device-protected
+         * storage, which a start at boot can read before the first unlock.
+         */
+        private fun key(context: Context): String {
+            val file = File(context.createDeviceProtectedStorageContext().filesDir, "adb-key")
+            if (file.exists()) return file.path
+            val generator = KeyPairGenerator.getInstance("RSA")
+            generator.initialize(RSAKeyGenParameterSpec(2048, RSAKeyGenParameterSpec.F4))
+            val partial = File(file.path + ".partial")
+            partial.writeBytes(generator.generateKeyPair().private.encoded)
+            Files.move(partial.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            return file.path
+        }
     }
+
+    /** How a command ended, and what it said. */
+    class Result(val status: Int, val output: String)
 }

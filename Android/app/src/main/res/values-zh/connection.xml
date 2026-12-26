@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connection">连接</string>
+    <string name="show_details">展开详情</string>
+    <string name="hide_details">收起详情</string>
+    <string name="copy_value">拷贝 %1$s</string>
+    <string name="not_connected">未连接</string>
+    <string name="no_browser">这台设备上没有可以打开网页的浏览器</string>
+
+    <string name="local_network">局域网</string>
+    <string name="no_local_network">未连接到局域网</string>
+
+    <string name="sign_in">登录</string>
+    <string name="sign_out">退出登录</string>
+    <string name="connecting">正在连接…</string>
+    <string name="signing_in">正在登录…</string>
+    <string name="waiting_for_browser">等待浏览器授权…</string>
+    <string name="reopen_page">重开网页</string>
+    <string name="reconnecting">正在重连…</string>
+
+    <string name="tailscale">Tailscale</string>
+    <string name="tailscale_hint">同一个 Tailscale 网络下的设备可自动发现。</string>
+    <string name="custom_server">自定义服务器…</string>
+    <string name="custom_server_title">自定义服务器</string>
+    <string name="control_server">控制服务器 URL</string>
+    <string name="control_server_hint">留空使用官方</string>
+    <string name="auth_key">Auth Key（可选）</string>
+    <string name="sign_in_with_key">密钥登录</string>
+    <string name="node_ip">节点 IP</string>
+    <plurals name="online_peers">
+        <item quantity="other">在线 · %1$d 台对端设备</item>
+    </plurals>
+    <string name="tailscale_node_removed">Tailscale 节点已从控制台移除，请重新登录</string>
+    <string name="tailscale_key_expired">Tailscale 节点密钥已过期，请重新登录</string>
+    <string name="tailscale_no_login_link">Tailscale 服务器未返回登录链接</string>
+    <string name="tailscale_login_timed_out">Tailscale 登录等待超时，请重试</string>
+    <string name="tailscale_login_ended">Tailscale 登录会话已结束</string>
+    <string name="tailscale_bad_state">无法读取保存的 Tailscale 登录信息，请重新登录（%1$s）</string>
+    <string name="tailscale_refused">Tailscale 服务器拒绝了请求：%1$s</string>
+    <string name="tailscale_other">Tailscale 连接失败：%1$s</string>
+
+    <string name="cloudflare">Cloudflare</string>
+    <string name="cloudflare_hint">相同 Cloudflare 账号下的设备可被自动发现。</string>
+    <string name="cloudflare_on">已开启</string>
+    <string name="cloudflare_off">未开启</string>
+    <string name="setting_up">正在配置…</string>
+    <string name="setting_up_resources">正在初始化资源…</string>
+    <string name="turning_off">正在关闭…</string>
+    <string name="turn_off_menu">关闭…</string>
+    <string name="turn_off">关闭</string>
+    <string name="turn_off_and_delete">关闭，并清空相关数据</string>
+    <string name="continue_sign_in">继续登录</string>
+    <string name="turn_on_failed">无法开启 Cloudflare：%1$s</string>
+    <string name="teardown_failed">没能删除 Cloudflare 账号中的资源（%1$s），可在 Cloudflare 控制台中手动删除</string>
+    <string name="check_failed">检查连接请求失败：%1$s</string>
+    <string name="error_denied">Cloudflare 拒绝了请求：%1$s</string>
+    <string name="error_malformed">无法识别 Cloudflare 的回复（%1$s）</string>
+    <string name="error_no_account">这个 Cloudflare 登录看不到任何账号</string>
+    <string name="error_no_refresh_token">Cloudflare 没有给刷新令牌：OAuth 客户端需要允许 refresh_token 授权方式和 offline_access 权限</string>
+    <string name="error_sign_in_expired">Cloudflare 登录已失效，请重新登录（%1$s）</string>
+    <string name="error_unreachable">无法连接 Cloudflare：%1$s</string>
+    <string name="permissions_intro">Pinnace Host 将获取以下权限</string>
+    <string name="permission_d1_title">D1 数据库读写</string>
+    <string name="permission_d1_detail">创建独立的数据库，用于在设备间交换通信地址以建立连接。</string>
+    <string name="permission_realtime_title">Realtime</string>
+    <string name="permission_realtime_detail">生成 TURN 服务密钥，在 P2P 失败时用于端到端加密中转。</string>
+    <string name="permission_account_title">账号信息及账单</string>
+    <string name="permission_account_detail">识别所属账号并获取当前 D1 读写与 TURN 用量。</string>
+    <string name="permission_offline_title">保持登录状态</string>
+    <string name="permission_offline_detail">自动续期访问凭证，避免每小时重新授权。</string>
+    <string name="free_tier_summary">Cloudflare 提供了充足的免费额度：D1 数据库每天享 500 万次读 / 10 万次写免费额度；TURN 中转服务每月前 1000 GB 流量免费，超额按 $0.05/GB 计费。您无需绑卡即可使用。</string>
+    <string name="reading_usage">正在读取用量…</string>
+    <string name="usage_failed">读取用量失败：%1$s</string>
+    <string name="usage_d1_reads">D1 读取</string>
+    <string name="usage_d1_writes">D1 写入</string>
+    <string name="usage_turn_traffic">TURN 流量</string>
+    <string name="usage_summary">已使用 %1$s · %2$s重置</string>
+    <string name="pays_for_workers">账户已开通 Workers 付费版</string>
+
+    <string name="redirect_language">zh-Hans</string>
+    <string name="redirect_signed_in_title">已登录 Cloudflare</string>
+    <string name="redirect_signed_in_detail">Pinnace Host 正在自动完成 Cloudflare 配置，你现在可以关闭此页面了。</string>
+    <string name="redirect_not_signed_in_title">未完成 Cloudflare 登录</string>
+    <string name="redirect_not_signed_in_detail">授权已取消或未完成，请关闭此页面并回到 Pinnace Host 重新尝试。</string>
+
+    <string name="network_status">网络状态</string>
+    <string name="nat_probing">正在检测…</string>
+    <string name="nat_probe_again">重新检测</string>
+    <string name="nat_improve">如何改善</string>
+    <string name="nat_open">非常好</string>
+    <string name="nat_open_detail">这台设备拥有自己的公网地址，其他设备大概率能直接建立连接。</string>
+    <string name="nat_cone">通常可以直接连接</string>
+    <string name="nat_cone_detail">这台设备的网络环境宽松，大部分网络下的设备都能直接连接，少数网络需要中转。</string>
+    <string name="nat_symmetric">可能需要中转服务</string>
+    <string name="nat_symmetric_detail">这台设备的网络环境严格，大概率无法直接建立点对点连接，需要借助中转服务。</string>
+    <string name="nat_blocked">无法访问互联网</string>
+    <string name="nat_blocked_detail">这台设备无法连接互联网，或网络中屏蔽了 UDP。</string>
+    <string name="nat_unknown">检查失败</string>
+    <string name="nat_unknown_detail">请检查网络环境。</string>
+</resources>

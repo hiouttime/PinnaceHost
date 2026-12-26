@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="via_shizuku">通过 Shizuku 启动</string>
+    <string name="via_wireless">通过无线调试启动</string>
+    <string name="via_adb">通过电脑的 adb 启动</string>
+
+    <string name="keep_running">保持运行</string>
+    <string name="keep_start">开机自动启动</string>
+    <string name="keep_start_text">设备开机后自动启动服务端。无线调试会一直开着。</string>
+    <string name="keep_restart">意外停止后自动重启</string>
+    <string name="keep_restart_text">除非由你停止，否则服务端停止后会重新启动。会常驻一条通知。</string>
+    <string name="keep_awake">熄屏后保持可连接</string>
+    <string name="keep_awake_text">服务端运行时不让设备休眠，耗电会明显增加。</string>
+    <string name="keep_pair">配对无线调试</string>
+    <string name="keep_pair_text">配对之前，只有 Shizuku 在运行时服务端才能自动启动。点按进行配对。</string>
+    <string name="battery_optimization">电池优化</string>
+    <string name="battery_exempt">已对 Pinnace Host 关闭：它可以在后台工作。</string>
+    <string name="battery_optimized">已打开：为了省电，系统可能停止 Pinnace Host，或不让它重新启动服务端。点按关闭。</string>
+    <string name="usb_debugging">USB 调试</string>
+    <string name="usb_debugging_on">已打开：断开 Wi‑Fi 或关闭无线调试时，服务端继续运行。</string>
+    <string name="usb_debugging_off">已关闭：断开 Wi‑Fi 或关闭无线调试时，服务端会停止。点按前往开发者选项打开。</string>
+    <string name="paired">已配对</string>
+    <string name="keep_checking">正在检查服务端…</string>
+    <string name="keep_up">服务端正在运行</string>
+    <string name="keep_waiting_text">Shizuku 或无线调试可用后会重新启动。点按打开 Pinnace Host。</string>
+    <string name="keep_outdated">重新启动服务端以完成更新</string>
+    <string name="keep_outdated_text">Pinnace Host 已更新，但服务端仍在运行旧版本。</string>
+
+    <string name="check_for_updates">检查更新</string>
+    <string name="up_to_date">已是最新</string>
+    <string name="update_to">更新 %1$s</string>
+    <string name="updating_to">正在更新至 %1$s…</string>
+    <string name="update_unreachable">无法连接 GitHub Releases</string>
+    <string name="update_unsigned">更新包签名校验未通过</string>
+    <string name="update_failed">更新失败：%1$s</string>
+</resources>

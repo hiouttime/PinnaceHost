@@ -44,6 +44,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -124,7 +125,7 @@ private fun HomeScreen() {
     fun startWithShizuku() = scope.launch {
         if (!shizuku.granted && !Shizuku.requestPermission()) return@launch
         starting = true
-        val up = Shizuku.run(host.startCommand()) == 0 && host.cameUp()
+        val up = Shizuku.start(host)
         starting = false
         if (!up) snackbars.showSnackbar(context.getString(R.string.start_failed))
     }
@@ -145,6 +146,9 @@ private fun HomeScreen() {
     }
 
     val running = status as? HostStatus.Running
+    LaunchedEffect(running != null, paired) {
+        if (running != null) KeepAlive.update(context)
+    }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     // As the system's settings lay out: groups on a container, the bar in the same colour, scrolled or not.
     val background = MaterialTheme.colorScheme.surfaceContainer
@@ -175,8 +179,8 @@ private fun HomeScreen() {
         ) {
             ListItem(
                 leadingContent = { Icon(painterResource(if (running == null) R.drawable.power_settings_new else R.drawable.check_circle), null) },
-                supportingContent = running?.let { { Text(it.state.name) } },
-                trailingContent = running?.let { { OutlinedButton(onClick = host::stop) { Text(stringResource(R.string.stop)) } } },
+                supportingContent = running?.let { { Text(it.state.name + " · " + stringResource(it.state.via.text)) } },
+                trailingContent = running?.let { { OutlinedButton(onClick = { KeepAlive.stop(context) }) { Text(stringResource(R.string.stop)) } } },
                 shapes = ListItemDefaults.segmentedShapes(0, 1),
                 colors = if (running == null) ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceBright) else ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
             ) {
@@ -214,7 +218,10 @@ private fun HomeScreen() {
             if (running != null) {
                 running.state.pairing?.let { PairingCard(it, onCancel = host::closePairing) }
                 DeviceList(running.state.devices, onRename = { device, name -> host.rename(device.key, name) }, onRemove = { host.remove(it.key) })
+                ConnectionSection(host, running.state.reach)
             }
+            KeepAliveSection(paired, onPair = { pair() })
+            UpdateFooter()
             // Clear of the floating button at the end.
             Spacer(Modifier.height(80.dp))
         }

@@ -22,7 +22,8 @@ android {
         minSdk = 34
         targetSdk = 37
         versionCode = 1
-        versionName = "0.1.0"
+        // The host tells clients its crate's version, so the app shows the same one.
+        versionName = Regex("(?m)^version = \"(.+)\"").find(file("../core/Cargo.toml").readText())!!.groupValues[1]
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -65,6 +66,10 @@ abstract class CargoBuild : DefaultTask() {
     @get:Internal
     abstract val ndk: DirectoryProperty
 
+    /** The lowest API level the app runs on: cargo-ndk links for 21 by default, which has no getifaddrs. */
+    @get:Input
+    abstract val apiLevel: Property<Int>
+
     @get:OutputDirectory
     abstract val jniLibs: DirectoryProperty
 
@@ -83,6 +88,7 @@ abstract class CargoBuild : DefaultTask() {
             workingDir = crate.get().asFile
             environment("PATH", "${cargo.path}:${System.getenv("PATH")}")
             environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
+            environment("CARGO_NDK_PLATFORM", apiLevel.get().toString())
             commandLine("cargo", "ndk", "-t", "arm64-v8a", "build", "--release")
         }
         crate.file("target/aarch64-linux-android/release/pinnace-android").get().asFile
@@ -95,6 +101,7 @@ androidComponents {
         val cargo = tasks.register<CargoBuild>("cargoBuild${variant.name.replaceFirstChar { it.uppercase() }}") {
             crate = rootProject.layout.projectDirectory.dir("core")
             ndk = androidComponents.sdkComponents.ndkDirectory
+            apiLevel = variant.minSdk.apiLevel
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargo, CargoBuild::jniLibs)
     }

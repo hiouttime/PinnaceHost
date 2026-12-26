@@ -32,6 +32,9 @@ const KEEP: u8 = 0x0F;
 const SLEEP: u8 = 0x10;
 const HINT: u8 = 0x19;
 const LOCK_NOW: u8 = 0x1A;
+const PAUSE: u8 = 0x1B;
+const TOUCH: u8 = 0x1C;
+const LIFT: u8 = 0x1D;
 
 // Events from the child.
 const DISPLAY: u8 = 0x11;
@@ -204,8 +207,26 @@ impl Platform {
         self.send(KEYFRAME, &[]);
     }
 
+    /// Has the encoder make no pictures, or make them again. The first one after builds on the last one before, so no
+    /// keyframe is needed.
+    pub fn pause(&self, paused: bool) {
+        self.send(PAUSE, &[u8::from(paused)]);
+    }
+
     pub fn pointer(&self, x: f32, y: f32, buttons: u8) {
         self.send(POINTER, &floats_then(&[x, y], buttons));
+    }
+
+    /// One of the phone's own fingers going down, moving or lifting; the phase is the input event's.
+    pub fn touch(&self, x: f32, y: f32, finger: u8, phase: u8) {
+        let mut body = floats_then(&[x, y], finger);
+        body.push(phase);
+        self.send(TOUCH, &body);
+    }
+
+    /// Cancels whatever the phone holds down.
+    pub fn lift(&self) {
+        self.send(LIFT, &[]);
     }
 
     /// A scroll gesture's step, its distance the whole since it began; the phase is the input event's.

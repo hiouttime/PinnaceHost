@@ -131,8 +131,8 @@ impl Key {
         encoded.extend(words(&modulus));
         encoded.extend(words(&rr));
         encoded.extend(u32::try_from(&BigUint::from_bytes_be(&components.e))?.to_le_bytes());
-        // What follows the key is the name Settings lists the pairing under.
-        let public = format!("{} Pinnace", base64::engine::general_purpose::STANDARD.encode(encoded));
+        // What follows the key is the name Settings lists the pairing under. One word: it drops a name with a space.
+        let public = format!("{} PinnaceHost", base64::engine::general_purpose::STANDARD.encode(encoded));
         let signing = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
             &PrivatePkcs8KeyDer::from(pkcs8.as_slice()),
             &rcgen::PKCS_RSA_SHA256,

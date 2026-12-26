@@ -1,0 +1,14 @@
+<!-- Tailscale's nine dots, to tint in the text's colour. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#000"
+        android:pathData="M0.35,12a2.85,2.85 0 1,0 5.7,0a2.85,2.85 0 1,0 -5.7,0ZM9.15,12a2.85,2.85 0 1,0 5.7,0a2.85,2.85 0 1,0 -5.7,0ZM17.95,12a2.85,2.85 0 1,0 5.7,0a2.85,2.85 0 1,0 -5.7,0ZM9.15,20.8a2.85,2.85 0 1,0 5.7,0a2.85,2.85 0 1,0 -5.7,0Z" />
+    <path
+        android:fillColor="#000"
+        android:fillAlpha="0.24"
+        android:pathData="M0.35,3.2a2.85,2.85 0 1,0 5.7,0a2.85,2.85 0 1,0 -5.7,0ZM9.15,3.2a2.85,2.85 0 1,0 5.7,0a2.85,2.85 0 1,0 -5.7,0ZM17.95,3.2a2.85,2.85 0 1,0 5.7,0a2.85,2.85 0 1,0 -5.7,0ZM0.35,20.8a2.85,2.85 0 1,0 5.7,0a2.85,2.85 0 1,0 -5.7,0ZM17.95,20.8a2.85,2.85 0 1,0 5.7,0a2.85,2.85 0 1,0 -5.7,0Z" />
+</vector>

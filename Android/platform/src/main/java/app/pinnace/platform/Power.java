@@ -10,8 +10,9 @@ import java.lang.reflect.Method;
 /**
  * Keeps the device awake while phones are there, and its own screen dark while they cover it. Only the panel goes
  * dark, as with scrcpy's {@code --turn-screen-off}: the display is still composed, so its picture is still captured,
- * and touches still reach it. The system doesn't know, and lights the panel again whenever the device wakes, so
- * {@link #follow} darkens it again.
+ * and the phones' touches still reach it. The {@link Cover} lies over the picture meanwhile, so the panel can be lit for
+ * a few seconds to tell whoever is at the device why it is dark. The system doesn't know, and lights the panel again
+ * whenever the device wakes, so {@link #follow} darkens it again.
  */
 final class Power {
     // SurfaceControl's power modes.
@@ -23,7 +24,10 @@ final class Power {
     /** Well within the shortest screen timeout, 15 seconds. */
     private static final long POKE_EVERY = 4_000;
     private static final long FOLLOW_EVERY = 500;
+    /** How long the panel stays lit with the cover's words. */
+    private static final long LIT = 5_000;
 
+    private final Cover cover;
     private final Object manager;
     private final Method isDisplayInteractive;
     private final Method userActivity;
@@ -32,9 +36,12 @@ final class Power {
     private final Method displayToken;
     private final Method setDisplayPowerMode;
     private volatile boolean awake;
-    private volatile boolean dark;
+    /** How the screen is covered, one of {@link Cover}'s. */
+    private int state = Cover.OPEN;
+    private long litUntil;
 
-    Power() throws Exception {
+    Power(Cover cover) throws Exception {
+        this.cover = cover;
         manager = Platform.service("power", "android.os.IPowerManager");
         Class<?> type = manager.getClass();
         isDisplayInteractive = type.getMethod("isDisplayInteractive", int.class);
@@ -46,49 +53,87 @@ final class Power {
         setDisplayPowerMode = SurfaceControl.class.getMethod("setDisplayPowerMode", IBinder.class, int.class);
     }
 
-    /** Keeps the device awake or lets it sleep again, and darkens its screen or lights it again. */
-    void keep(boolean awake, boolean dark) throws Exception {
+    /** Keeps the device awake or lets it sleep again, and covers its screen or brings it back in view. */
+    synchronized void keep(boolean awake, int state) throws Exception {
         this.awake = awake;
-        if (dark == this.dark) {
+        if (state == this.state) {
             return;
         }
-        this.dark = dark;
+        this.state = state;
+        if (state != Cover.OPEN) {
+            hint(0);
+            return;
+        }
         // Asleep it is dark anyway, and lit by waking.
         if (interactive()) {
-            panels(dark ? OFF : NORMAL);
+            panels(NORMAL);
+        }
+        cover.remove();
+    }
+
+    /**
+     * Lights the covered screen for a few seconds with the words that say why it is dark, or with the {@code left}
+     * seconds of a button's hold.
+     */
+    synchronized void hint(int left) throws Exception {
+        if (state == Cover.OPEN) {
+            return;
+        }
+        boolean shown = cover.show(state, left);
+        litUntil = shown ? SystemClock.uptimeMillis() + LIT : 0;
+        if (interactive()) {
+            panels(shown ? NORMAL : OFF);
         }
     }
 
-    /** Puts the device to sleep, which locks it. */
+    /** Puts the device to sleep. */
     void sleep() throws Exception {
         goToSleep.invoke(manager, SystemClock.uptimeMillis(), GO_TO_SLEEP_REASON_APPLICATION, 0);
     }
 
-    /** Darkens the screen the device lit as it woke, while the screen is to be dark. */
-    void darken() throws Exception {
-        if (dark && interactive()) {
-            panels(OFF);
+    /** Darkens the covered screen, which the device lit as it woke or {@link #hint} did, once its words were up a while. */
+    synchronized void darken() throws Exception {
+        if (state == Cover.OPEN || !interactive()) {
+            return;
         }
+        if (SystemClock.uptimeMillis() < litUntil) {
+            cover.center();
+            return;
+        }
+        if (litUntil != 0) {
+            litUntil = 0;
+            cover.hush();
+        }
+        panels(OFF);
     }
 
-    /** Lights the screen again as the host goes, which would leave an awake device looking dead. */
+    /** Brings the screen back in view as the host goes, which would leave an awake device looking dead. */
     void release() {
         try {
-            keep(false, false);
+            keep(false, Cover.OPEN);
         } catch (Exception error) {
             Platform.log("The screen stays dark: " + error);
         }
     }
 
-    /** Tells the device of a user every few seconds while it is kept awake, and darkens the screen it lit by waking. */
+    /**
+     * Tells the device of a user every few seconds while it is kept awake, says why the screen is covered whenever the
+     * device wakes, and darkens it again.
+     */
     void follow() {
         try {
             long poked = 0;
+            boolean on = interactive();
             while (true) {
                 long now = SystemClock.uptimeMillis();
                 if (awake && now - poked >= POKE_EVERY) {
                     poked = now;
                     userActivity.invoke(manager, DEFAULT_DISPLAY, now, USER_ACTIVITY_EVENT_OTHER, 0);
+                }
+                boolean was = on;
+                on = interactive();
+                if (on && !was) {
+                    hint(0);
                 }
                 darken();
                 Thread.sleep(FOLLOW_EVERY);

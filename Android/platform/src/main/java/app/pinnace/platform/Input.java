@@ -9,6 +9,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 
 import java.lang.reflect.Method;
+import java.util.Arrays;
 
 /**
  * The phone's input on the built-in display: touches are injected, and text and keys go to the focused editor through
@@ -16,6 +17,8 @@ import java.lang.reflect.Method;
  */
 final class Input {
     private static final int ASYNC = 0;
+    /** The upper half of the X11 keysyms for a device's own keys, such as Back. */
+    private static final int DEVICE_KEYS = 0x1008;
     private static final int SHORTCUT_META = KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_META_ON;
     /** How far a finger moves before a view takes it as a scroll, as ViewConfiguration has it. */
     private static final int TOUCH_SLOP_DP = 8;
@@ -24,19 +27,23 @@ final class Input {
     private static final int TOUCH = 1;
     private static final int DRAG = 2;
     private static final int PINCH = 3;
+    private static final int FINGERS = 4;
 
     private static final int BEGAN = 0;
     private static final int CHANGED = 1;
     private static final int ENDED = 2;
+    private static final int CANCELLED = 3;
 
     private final Screen screen;
     private final Keyboard keyboard;
     private final Object manager;
     private final Method inject;
-    /** The finger or fingers down: one touch, a scroll's drag, or a pinch, whichever began first. */
+    /** The finger or fingers down: one touch, a scroll's drag, a pinch, or the phone's own fingers, whichever began first. */
     private int gesture = NONE;
     private long downAt;
-    /** Where a drag began, or the middle of a pinch, in pixels. */
+    /** Where the phone's own fingers are, in pixels, each at its number; null for one that is up. */
+    private final float[][] placed = new float[10][];
+    /** Where a touch or a drag began, or the middle of a pinch, in pixels. */
     private float[] origin;
     /** Half a pinch's span at its start, from the middle to the second finger. */
     private float[] reach;
@@ -56,12 +63,65 @@ final class Input {
         if (gesture == NONE ? !pressed : gesture != TOUCH) {
             return;
         }
+        float[] at = point(x, y);
         if (gesture == NONE) {
             downAt = SystemClock.uptimeMillis();
+            origin = at;
         }
         int action = gesture == NONE ? MotionEvent.ACTION_DOWN : pressed ? MotionEvent.ACTION_MOVE : MotionEvent.ACTION_UP;
         gesture = pressed ? TOUCH : NONE;
-        touch(action, point(x, y));
+        touch(action, at);
+    }
+
+    /**
+     * One of the phone's own fingers on the display, as it goes down, moves and lifts, so that taps, holds, flings and
+     * the system's edge gestures are the device's to tell apart. A cancelled finger cancels the whole touch.
+     */
+    void finger(float x, float y, int finger, int phase) throws Exception {
+        if (finger >= placed.length || gesture != NONE && gesture != FINGERS || (placed[finger] != null) == (phase == BEGAN)) {
+            return;
+        }
+        if (phase == CANCELLED) {
+            lift();
+            return;
+        }
+        boolean only = true;
+        int index = 0;
+        for (int other = 0; other < placed.length; other++) {
+            if (other != finger && placed[other] != null) {
+                only = false;
+                index += other < finger ? 1 : 0;
+            }
+        }
+        if (gesture == NONE) {
+            downAt = SystemClock.uptimeMillis();
+            gesture = FINGERS;
+        }
+        int[] size = screen.logicalSize();
+        // The far edges are the last pixels: past them there is no window to touch, nor a swipe in from the edge.
+        placed[finger] = new float[] {Math.min(x * size[0], size[0] - 1), Math.min(y * size[1], size[1] - 1)};
+        int which = index << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        if (phase == BEGAN) {
+            touch(only ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_POINTER_DOWN | which, placed);
+            return;
+        }
+        if (phase == CHANGED) {
+            touch(MotionEvent.ACTION_MOVE, placed);
+            return;
+        }
+        touch(only ? MotionEvent.ACTION_UP : MotionEvent.ACTION_POINTER_UP | which, placed);
+        placed[finger] = null;
+        gesture = only ? NONE : FINGERS;
+    }
+
+    /** Cancels what is down, for a phone that goes or stops operating in the middle of a touch. */
+    void lift() throws Exception {
+        if (gesture == NONE) {
+            return;
+        }
+        touch(MotionEvent.ACTION_CANCEL, gesture == FINGERS ? placed : gesture == PINCH ? fingers() : new float[][] {origin});
+        Arrays.fill(placed, null);
+        gesture = NONE;
     }
 
     /**
@@ -140,7 +200,8 @@ final class Input {
         int mask = metaMask(code);
         meta = down ? meta | mask : meta & ~mask;
         int action = down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP;
-        if (keyboard.key(action, code, meta)) {
+        // The device's own keys are the system's, not the focused editor's.
+        if (keysym >>> 16 != DEVICE_KEYS && keyboard.key(action, code, meta)) {
             return;
         }
         long now = SystemClock.uptimeMillis();
@@ -203,21 +264,26 @@ final class Input {
         };
     }
 
-    /** Injects a touchscreen event with a finger at each place, the first finger first. */
+    /** Injects a touchscreen event with a finger at each place, the first finger first. A null place is a finger that is up. */
     private void touch(int action, float[]... fingers) throws Exception {
         MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[fingers.length];
         MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[fingers.length];
+        int down = 0;
         for (int i = 0; i < fingers.length; i++) {
-            properties[i] = new MotionEvent.PointerProperties();
-            properties[i].id = i;
-            properties[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
-            coords[i] = new MotionEvent.PointerCoords();
-            coords[i].x = fingers[i][0];
-            coords[i].y = fingers[i][1];
-            coords[i].pressure = 1;
-            coords[i].size = 1;
+            if (fingers[i] == null) {
+                continue;
+            }
+            properties[down] = new MotionEvent.PointerProperties();
+            properties[down].id = i;
+            properties[down].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            coords[down] = new MotionEvent.PointerCoords();
+            coords[down].x = fingers[i][0];
+            coords[down].y = fingers[i][1];
+            coords[down].pressure = 1;
+            coords[down].size = 1;
+            down++;
         }
-        MotionEvent event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, fingers.length, properties, coords,
+        MotionEvent event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, down, properties, coords,
                 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
         inject.invoke(manager, event, ASYNC);
         event.recycle();
@@ -255,6 +321,12 @@ final class Input {
             case 0xffea: return KeyEvent.KEYCODE_ALT_RIGHT;
             case 0xffeb: return KeyEvent.KEYCODE_META_LEFT;
             case 0xffec: return KeyEvent.KEYCODE_META_RIGHT;
+            case 0x1008ff26: return KeyEvent.KEYCODE_BACK;
+            case 0x1008ff18: return KeyEvent.KEYCODE_HOME;
+            case 0x1008ff7f: return KeyEvent.KEYCODE_APP_SWITCH;
+            case 0x1008ff13: return KeyEvent.KEYCODE_VOLUME_UP;
+            case 0x1008ff11: return KeyEvent.KEYCODE_VOLUME_DOWN;
+            case 0x1008ff12: return KeyEvent.KEYCODE_VOLUME_MUTE;
             default: return KeyEvent.KEYCODE_UNKNOWN;
         }
     }

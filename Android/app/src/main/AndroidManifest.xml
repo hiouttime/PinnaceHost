@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Android host in one app: the host itself, a native executable run as the shell user; the platform child it
-     starts from this APK; Pinnace's input method, which the host switches the device to for a session; and the screen
+     starts from this APK; its input method, which the host switches the device to for a session; and the screen
      that starts the host, through Shizuku or over the device's own wireless debugging, and manages it. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- The app reaches adbd and the host on loopback. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -12,6 +13,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Finding wireless debugging and advertising the host by mDNS; Android 17 puts both behind this. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- Keeping the host running: a standing foreground service, which starts with the device and holds it awake. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Turning wireless debugging on by itself; the host, as the shell user, grants it. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <!-- Updating itself, without the system asking again. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Shizuku's server hands its binder only to apps that ask for this. -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
@@ -45,6 +56,28 @@
             android:name=".PairingService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+        <!-- Direct boot aware, as the host needs no unlock, and nor do its token and the app's adb key. -->
+        <service
+            android:name=".KeepAlive"
+            android:exported="false"
+            android:directBootAware="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the remote desktop host, a process of the shell user, running and reachable, as its user turned on" />
+        </service>
+        <receiver
+            android:name=".StartReceiver"
+            android:exported="false"
+            android:directBootAware="true">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".InstallReceiver"
+            android:exported="false" />
         <!-- Only Shizuku's server, which holds INTERACT_ACROSS_USERS_FULL, may hand over a binder. -->
         <provider
             android:name=".ShizukuProvider"

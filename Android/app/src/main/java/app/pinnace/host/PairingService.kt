@@ -8,10 +8,10 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
-import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import java.net.Inet4Address
+import java.net.NetworkInterface
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -95,14 +95,16 @@ class PairingService : Service() {
 
     /**
      * Advertises the host by the device's name, its key and the address the client dials. An Android device has no
-     * lasting `.local` name, which the PC gives, so that is its address on its network now.
+     * lasting `.local` name, which the PC gives, so that is its address on its network now. The active network won't
+     * do: a VPN is the active one while it is on, and its address leads nowhere from the local network.
      */
     private fun advertise(state: HostState) {
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        val address = connectivity.getLinkProperties(connectivity.activeNetwork)?.linkAddresses.orEmpty()
-            .map { it.address }
+        val address = NetworkInterface.getNetworkInterfaces().asSequence()
+            .filter { it.isUp && it.supportsMulticast() && !it.isPointToPoint && !it.isLoopback }
+            .sortedBy { !it.name.startsWith("wlan") }
+            .flatMap { it.inetAddresses.asSequence() }
             .sortedBy { it !is Inet4Address }
-            .firstOrNull { !it.isLinkLocalAddress && !it.isLoopbackAddress } ?: return
+            .firstOrNull { !it.isLinkLocalAddress } ?: return
         val service = NsdServiceInfo().apply {
             serviceName = state.name
             serviceType = SERVICE_TYPE

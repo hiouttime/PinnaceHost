@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What started the host, what keeps it running, and the app's updates. -->
+<resources>
+    <string name="via_shizuku">Started with Shizuku</string>
+    <string name="via_wireless">Started with wireless debugging</string>
+    <string name="via_adb">Started over adb from a computer</string>
+
+    <string name="keep_running">Keep running</string>
+    <string name="keep_start">Start with this device</string>
+    <string name="keep_start_text">Starts the host once this device has started. Leaves wireless debugging on.</string>
+    <string name="keep_restart">Restart if it stops</string>
+    <string name="keep_restart_text">Starts the host again unless you stopped it. Keeps a notification up.</string>
+    <string name="keep_awake">Stay reachable with the screen off</string>
+    <string name="keep_awake_text">Keeps this device from sleeping while the host runs. Uses a lot more battery.</string>
+    <string name="keep_pair">Pair with wireless debugging</string>
+    <string name="keep_pair_text">Until paired, the host only starts by itself while Shizuku runs. Tap to pair.</string>
+    <string name="battery_optimization">Battery optimization</string>
+    <string name="battery_exempt">Off for Pinnace Host: it can work in the background.</string>
+    <string name="battery_optimized">On: to save battery, the system may stop Pinnace Host or keep it from starting the host again. Tap to turn it off.</string>
+    <string name="usb_debugging">USB debugging</string>
+    <string name="usb_debugging_on">On: the host keeps running when Wi‑Fi or wireless debugging turns off.</string>
+    <string name="usb_debugging_off">Off: the host stops when Wi‑Fi or wireless debugging turns off. Tap to turn it on in Developer options.</string>
+    <string name="paired">Paired</string>
+    <string name="keep_checking">Checking the host…</string>
+    <string name="keep_up">The host is running</string>
+    <string name="keep_waiting_text">It starts again once Shizuku or wireless debugging is there. Tap to open Pinnace Host.</string>
+    <string name="keep_outdated">Restart the host to finish the update</string>
+    <string name="keep_outdated_text">Pinnace Host was updated, but the host still runs the version before.</string>
+
+    <string name="check_for_updates">Check for Updates</string>
+    <string name="up_to_date">Up to date</string>
+    <string name="update_to">Update to %1$s</string>
+    <string name="updating_to">Updating to %1$s…</string>
+    <string name="update_unreachable">Can’t reach GitHub Releases</string>
+    <string name="update_unsigned">The update’s signature didn’t pass verification</string>
+    <string name="update_failed">Couldn’t update: %1$s</string>
+</resources>

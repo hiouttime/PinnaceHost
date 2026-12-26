@@ -43,7 +43,7 @@ object Shizuku {
         /** It runs and has told the app its user. */
         val running get() = binder != null && uid != -1
 
-        /** It runs as the shell user, as the host does. Run as root, it is left alone: Pinnace takes no root. */
+        /** It runs as the shell user, as the host does. Run as root, it is left alone: the host takes no root. */
         val usable get() = running && uid == SHELL_UID
     }
 
@@ -73,8 +73,12 @@ object Shizuku {
 
     /** The server handed over its binder; attaches to it, and the server replies with its user and the app's permission. */
     fun received(binder: IBinder, packageName: String) {
-        if (current.value.binder?.pingBinder() == true) return
-        current.value = Server(binder)
+        // Two of the server's observers hand it over as the app starts, at the same moment. The server throws at a second
+        // attachment from one process, which would then pass for its death.
+        synchronized(this) {
+            if (current.value.binder == binder) return
+            current.value = Server(binder)
+        }
         val attachment = Bundle().apply {
             putInt("shizuku:attach-api-version", API_VERSION)
             putString("shizuku:attach-package-name", packageName)
@@ -112,6 +116,9 @@ object Shizuku {
             transact(process, PROCESS, WAIT_FOR, {}, Parcel::readInt)
         }.getOrNull()
     }
+
+    /** Starts the host through Shizuku, and tells whether it came up. */
+    suspend fun start(host: Host) = run(host.startCommand(Via.SHIZUKU)) == 0 && host.cameUp()
 
     private fun died(gone: IBinder) {
         current.update { if (it.binder == gone) Server() else it }
