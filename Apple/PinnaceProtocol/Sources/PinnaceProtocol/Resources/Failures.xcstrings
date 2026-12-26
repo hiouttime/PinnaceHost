@@ -211,6 +211,48 @@
         }
       }
     },
+    "endedAtHost" : {
+      "comment" : "Why the session ended: someone at the remote device held a button there to disconnect.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Someone at the remote device ended the connection."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有人在远程设备上断开了连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有人在遠端裝置上中斷了連線"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リモートデバイス側で接続が終了されました。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Соединение завершили на удалённом устройстве."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bağlantı uzak cihazda sonlandırıldı."
+          }
+        }
+      }
+    },
     "noCloseButton" : {
       "comment" : "Why a window couldn't be closed: it has no close button.",
       "extractionState" : "manual",

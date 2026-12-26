@@ -9,10 +9,10 @@ import Security
 ///
 /// The Mac shows a six-digit code that changes every 30 seconds (the core's `PairingGate`), which the person types on
 /// the phone after it sends `ControlRequest.requestCode(deviceName:)`. The code itself never crosses the network: the
-/// two ends prove to each other that they hold the same one, a bit at a time, as Bluetooth's passkey entry does
-/// (`Passkey`), so a device in between has to guess every bit, one chance in a million, and is found out at the first
-/// wrong guess. Each code is checked once: after any attempt the Mac shows a new one. Once the code passed, the Mac
-/// asks for the password with `ControlResponse.passwordRequired`, and the phone gives it with
+/// two ends prove to each other that they hold the same one with SPAKE2 over the code and both TLS keys
+/// (`answerCodeExchange` is the Mac's end), so a device in between has one guess, one chance in a million, and learns
+/// nothing to try other codes against. Each code is checked once: after any attempt the Mac shows a new one. Once the
+/// code passed, the Mac asks for the password with `ControlResponse.passwordRequired`, and the phone gives it with
 /// `ControlRequest.authenticate`.
 public enum Pairing {
   /// A fresh random value, 32 bytes unless said otherwise.

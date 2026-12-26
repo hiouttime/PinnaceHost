@@ -34,6 +34,7 @@ extension Failure {
     case .other(let detail): .Failures.other(detail: detail)
     case .readOnly: .Failures.readOnly
     case .requestGone: .Failures.requestGone
+    case .endedAtHost: .Failures.endedAtHost
     }
   }
 }
