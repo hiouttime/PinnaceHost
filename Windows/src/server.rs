@@ -1,40 +1,78 @@
 //! The host's port 5988: each connection into a session of its own, counted against the limits (section 6, Limits) by
 //! the shared host, and the update requests that arrive beside them.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use pinnace_core::wire::UpdateStage;
-use pinnace_ffi::{Connection, Listener, PinnaceError, UpdateRequest};
+use pinnace_core::wire::{Channel, UpdateStage};
+use pinnace_ffi::{Connection, Frame, Listener, PinnaceError, UpdateRequest};
+use pinnace_host_common::agents::{AgentEventSink, AgentHub, DefaultAgentPlatform};
 use pinnace_host_common::{Connections, Trust};
+use pinnace_protocol::codec::ControlResponse;
+use tokio::sync::mpsc;
 
 use crate::hub::Hub;
 use crate::session;
 use crate::updater::Updater;
 
+struct BroadcastSink(Weak<Host>);
+
+impl AgentEventSink for BroadcastSink {
+    fn send(&self, response: ControlResponse) {
+        if let Some(host) = self.0.upgrade() {
+            host.broadcast_control(response);
+        }
+    }
+}
+
 pub struct Host {
-    /// This PC's key, which goes into the pairing commitments.
+    /// This PC's key, which the check of a pairing code is bound to.
     pub key: String,
     pub trust: Arc<Trust>,
     pub computer_name: String,
     pub user_name: String,
     /// The stage every session shows, and who operates the PC.
     pub hub: Arc<Hub>,
+    /// Shared cross-platform coding-agent hub (Codex, Claude Code).
+    pub agents: Arc<AgentHub>,
     pub updater: Arc<Updater>,
     pub connections: Connections,
+    admitted: Mutex<HashMap<u64, mpsc::UnboundedSender<Frame>>>,
 }
 
 impl Host {
     pub fn new(key: String, trust: Arc<Trust>, computer_name: String, user_name: String) -> Arc<Self> {
         let hub = Hub::new();
-        Arc::new(Host {
+        let agents = AgentHub::new(Arc::new(DefaultAgentPlatform), None);
+        let host = Arc::new(Host {
             updater: Updater::new(Arc::clone(&hub), Arc::clone(&trust)),
             key,
             trust,
             computer_name,
             user_name,
             hub,
+            agents,
             connections: Connections::new(),
-        })
+            admitted: Mutex::new(HashMap::new()),
+        });
+        host.agents.set_sender(Arc::new(BroadcastSink(Arc::downgrade(&host))));
+        host
+    }
+
+    pub fn register_session(&self, id: u64, tx: mpsc::UnboundedSender<Frame>) {
+        self.admitted.lock().unwrap_or_else(PoisonError::into_inner).insert(id, tx);
+    }
+
+    pub fn unregister_session(&self, id: u64) {
+        self.admitted.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+    }
+
+    pub fn broadcast_control(&self, response: ControlResponse) {
+        let frame = Frame { channel: Channel::Control, payload: response.encode(), took_us: 0, lost: 0 };
+        let senders: Vec<_> = self.admitted.lock().unwrap_or_else(PoisonError::into_inner).values().cloned().collect();
+        for tx in senders {
+            let _ = tx.send(frame.clone());
+        }
     }
 
     /// Takes clients from `listener` until it closes, each into a session of its own, and answers the update requests

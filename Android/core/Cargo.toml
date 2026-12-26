@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 # The protocol, transport and codec, the same code the Mac and Windows hosts and the phone run.
 pinnace-ffi = { path = "../../Core/ffi" }
+pinnace-protocol = { path = "../../Core/protocol" }
 pinnace-core = { path = "../../Core" }
 # Trust, pairing and admission, the same as the Windows host's.
 pinnace-host-common = { path = "../../Core/host" }
@@ -21,10 +22,12 @@ anyhow = "1"
 async-trait = "0.1"
 log = "0.4"
 env_logger = "0.11"
+# The device's network addresses, at the version the core reads them with.
+nix = { version = "0.26.4", default-features = false, features = ["net"] }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "process"] }
 # Wireless debugging from the device itself (`adb`): TLS with the app's RSA key, BoringSSL's SPAKE2 over edwards25519,
 # and adb's public key format. All of these are in the core's dependencies already.
 base64 = "0.22"

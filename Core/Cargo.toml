@@ -43,14 +43,14 @@ zeroize = "1.8"
 
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.26.4", default-features = false, features = ["net", "resource"] }
+nix = { version = "0.26.4", default-features = false, features = ["net", "resource", "uio"] }
 
 [target.'cfg(windows)'.dependencies]
 # The network adapters: nix's getifaddrs is Unix only.
 if-addrs = "0.15"
 
 [workspace]
-members = ["ffi", "host"]
+members = ["bindgen", "protocol", "host", "ffi"]
 
 [patch.crates-io]
 # nix 0.26 uses libc::sockaddr_ctl on iOS, which libc only defines on macOS; see vendor/nix. The patch changes Apple

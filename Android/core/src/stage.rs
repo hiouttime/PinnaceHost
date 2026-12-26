@@ -2,16 +2,25 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use pinnace_ffi::codec::{Controller, DisplayMode, StreamOptions, VideoCodec};
+use pinnace_protocol::codec::{Controller, DisplayMode, StreamOptions, VideoCodec};
 use pinnace_host_common::{Cover, cover};
+use tokio::sync::watch;
 
+use crate::local::{self, Local};
 use crate::platform::Platform;
 
 /// How long the device stays as a phone whose connection dropped left it, for it to come back to.
 const HOLD_TIME: Duration = Duration::from_secs(60);
 
-/// How a session hears who operates the device, as that session sees it.
-pub type Tell = Box<dyn Fn(Controller) + Send>;
+/// What a session hears from the stage.
+pub enum Told {
+    /// Who operates the device now, as that session sees it.
+    Controller(Controller),
+    /// Someone at the device ended every session.
+    Ended,
+}
+
+pub type Tell = Box<dyn Fn(Told) + Send>;
 
 /// The encoder's bits and frames a second, as a phone asks for them.
 #[derive(Clone, Copy, PartialEq)]
@@ -38,13 +47,15 @@ impl Rate {
 /// stops it; the sound is taken while any phone hears it. One session operates the device at a time, as on the other
 /// hosts: its phone's input counts, and its stream options drive the encoder.
 ///
-/// While the phones show the device other than as extended, its own screen is dark (`cover`): nobody at it sees what
-/// they do. When the last phone's connection drops, the device stays as it left it, dark, for `HOLD_TIME` or until it
-/// is locked, as someone at it pressing its power button does; the phone back meanwhile finds it as it was. While a
-/// phone is there, or the device is held for one, it doesn't sleep. Once the last is gone, the device is locked again
-/// if it was when the first came.
+/// While the phones show the device other than as extended, its own screen is covered (`cover`): nobody at it sees what
+/// they do, and touching it or pressing a button tells them so (`local`). Holding a button there ends every session.
+/// When the last phone's connection drops, the device stays as it left it, covered, for `HOLD_TIME` or until someone at
+/// it touches it or locks it; the phone back meanwhile finds it as it was. While a phone is there, or the device is held
+/// for one, it doesn't sleep. Once the last is gone, the device is locked again if it was when the first came.
 pub struct Stage {
     platform: Arc<Platform>,
+    /// Whether the device's own screen is covered, for `local` to follow who is at it.
+    covered: watch::Sender<bool>,
     inner: Mutex<Inner>,
 }
 
@@ -61,8 +72,8 @@ struct Inner {
     held: Option<Held>,
     /// Whether the device was locked when the first phone came.
     relocks: bool,
-    /// Whether the platform keeps the device awake, and its screen dark.
-    kept: (bool, bool),
+    /// Whether the platform keeps the device awake, and how it covers its screen, as it was last told.
+    kept: Option<(bool, Cover)>,
 }
 
 /// The device held for the phone of `key`, whose connection dropped, until `until`.
@@ -89,7 +100,7 @@ pub struct Joined {
 
 impl Stage {
     pub fn new(platform: Arc<Platform>) -> Arc<Self> {
-        let stage = Arc::new(Stage { platform, inner: Mutex::default() });
+        let stage = Arc::new(Stage { platform, covered: watch::channel(false).0, inner: Mutex::default() });
         tokio::spawn({
             let stage = Arc::clone(&stage);
             async move {
@@ -100,6 +111,10 @@ impl Stage {
                 }
             }
         });
+        tokio::spawn(local::follow(stage.covered.subscribe(), {
+            let stage = Arc::clone(&stage);
+            move |local| stage.on_local(local)
+        }));
         stage
     }
 
@@ -164,7 +179,7 @@ impl Stage {
             if dropped && !self.platform.locked() {
                 log::info!("The phone went; the device is held for it");
                 inner.held = Some(Held { key: viewer.key, until: Instant::now() + HOLD_TIME });
-                return;
+                return self.keep(&mut inner);
             }
             self.put_away(&mut inner);
             return self.keep(&mut inner);
@@ -172,7 +187,7 @@ impl Stage {
         if inner.controller == Some(id) {
             inner.controller = None;
             for viewer in inner.viewers.values() {
-                (viewer.tell)(Controller::Nobody {});
+                (viewer.tell)(Told::Controller(Controller::Nobody {}));
             }
         }
     }
@@ -255,12 +270,54 @@ impl Stage {
         self.keep(&mut inner);
     }
 
-    /// No phone is there, nor held for: the device is locked again if it was when the first came, which puts it to
-    /// sleep. Whether it was.
+    /// What someone at the covered device does. While it only waits for its phone they get it back at once, as on the
+    /// other hosts; else they are told why it is dark, and holding a button ends every session.
+    fn on_local(&self, local: Local) {
+        let mut inner = self.inner();
+        if inner.held.is_some() {
+            log::info!("The device isn't held anymore: someone is at it");
+            // Locked in front of them rather than put to sleep.
+            if std::mem::take(&mut inner.relocks) {
+                self.platform.lock_now();
+            }
+            self.put_away(&mut inner);
+            return self.keep(&mut inner);
+        }
+        // The last phone may have left meanwhile.
+        if inner.viewers.is_empty() {
+            return;
+        }
+        match local {
+            Local::Here => self.platform.hint(0),
+            Local::Holding(left) => self.platform.hint(left),
+            Local::Held => self.end(&mut inner),
+        }
+    }
+
+    /// Ends every session and leaves the device on its lock screen: whoever holds a button needn't be the one who may
+    /// use a device that a phone unlocked.
+    fn end(&self, inner: &mut Inner) {
+        log::info!("Someone at the device ended the sessions");
+        for (_, viewer) in inner.viewers.drain() {
+            (viewer.tell)(Told::Ended);
+        }
+        inner.controller = None;
+        inner.stream = None;
+        inner.relocks = false;
+        self.listen(inner);
+        self.platform.stop_stream();
+        self.platform.lock_now();
+        self.put_away(inner);
+        self.keep(inner);
+    }
+
+    /// No phone is there, nor held for: the device is locked again and put to sleep if it was locked when the first
+    /// came. Whether it was.
     fn put_away(&self, inner: &mut Inner) -> bool {
         inner.held = None;
         inner.mode = None;
-        let relocks = std::mem::take(&mut inner.relocks) && !self.platform.locked();
+        // Also when it says it is locked: asleep it says so while its settings still put the lock off.
+        let relocks = std::mem::take(&mut inner.relocks);
         if relocks {
             log::info!("Locked the device again, as it was when the phone came");
             self.platform.sleep();
@@ -268,14 +325,13 @@ impl Stage {
         relocks
     }
 
-    /// Keeps the device awake while a phone is there or it is held for one, its own screen dark while `cover` says.
-    /// Only the panel goes dark, so it looks the same waiting.
+    /// Keeps the device awake while a phone is there or it is held for one, and its own screen covered as `cover` says.
     fn keep(&self, inner: &mut Inner) {
-        let awake = !inner.viewers.is_empty() || inner.held.is_some();
-        let dark = cover(inner.mode, inner.held.is_some(), false) != Cover::Open;
-        if (awake, dark) != inner.kept {
-            inner.kept = (awake, dark);
-            self.platform.keep(awake, dark);
+        let held = inner.held.is_some();
+        let kept = (held || !inner.viewers.is_empty(), cover(inner.mode, held, false));
+        if inner.kept.replace(kept) != Some(kept) {
+            self.platform.keep(kept.0, kept.1);
+            self.covered.send_replace(kept.1 != Cover::Open);
         }
     }
 
@@ -293,7 +349,7 @@ fn hand_control(inner: &mut Inner, id: u64, quiet: Option<u64>) {
     inner.controller = Some(id);
     for (viewer, entry) in &inner.viewers {
         if Some(*viewer) != quiet {
-            (entry.tell)(controller_seen_by(inner, *viewer));
+            (entry.tell)(Told::Controller(controller_seen_by(inner, *viewer)));
         }
     }
 }

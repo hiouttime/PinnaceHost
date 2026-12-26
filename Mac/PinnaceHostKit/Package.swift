@@ -16,16 +16,21 @@ let package = Package(
     .library(name: "PinnaceHostKit", targets: ["PinnaceHostKit"]),
   ],
   dependencies: [
+    .package(path: "../../Apple/PinnaceCore"),
     .package(path: "../../Apple/PinnaceProtocol"),
   ],
   targets: [
     // CoreGraphics' private virtual display interfaces.
     .target(name: "CGVirtualDisplay"),
+    // CoreSimulator's private interfaces, loaded when used.
+    .target(name: "SimulatorBridge", linkerSettings: [.linkedFramework("IOKit")]),
     // Virtual display, screen capture and encoding, input, Touch Bar and window control.
     .target(
       name: "PinnaceHostKit",
       dependencies: [
         "CGVirtualDisplay",
+        "SimulatorBridge",
+        .product(name: "PinnaceCore", package: "PinnaceCore"),
         .product(name: "PinnaceProtocol", package: "PinnaceProtocol"),
       ],
       resources: [.process("Resources")],
@@ -35,6 +40,7 @@ let package = Package(
       name: "PinnaceHostKitTests",
       dependencies: [
         "PinnaceHostKit",
+        .product(name: "PinnaceCore", package: "PinnaceCore"),
         .product(name: "PinnaceProtocol", package: "PinnaceProtocol"),
       ],
       swiftSettings: swiftSettings

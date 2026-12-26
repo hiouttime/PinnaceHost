@@ -4,7 +4,8 @@
 use pinnace_core::wire::{MAX_FILE_DATA, MAX_TUNNEL_DATA, REPORT_LEN};
 
 /// Where a scroll falls in a trackpad-style gesture. Apps scroll smoothly and rubber-band only with phased events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[repr(u8)]
 pub enum ScrollGesturePhase {
     Began = 0,
@@ -26,7 +27,8 @@ impl ScrollGesturePhase {
 }
 
 /// Where a magnify falls in a pinch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[repr(u8)]
 pub enum MagnifyPhase {
     Began = 0,
@@ -41,14 +43,34 @@ impl MagnifyPhase {
     }
 }
 
+/// Where a touch falls: `Began` when a finger lands, `Ended` when it lifts, `Cancelled` when the system takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[repr(u8)]
+pub enum TouchPhase {
+    Began = 0,
+    Moved = 1,
+    Ended = 2,
+    Cancelled = 3,
+}
+
+impl TouchPhase {
+    fn from_byte(byte: u8) -> Option<Self> {
+        use TouchPhase::*;
+        [Began, Moved, Ended, Cancelled].into_iter().find(|phase| *phase as u8 == byte)
+    }
+}
+
 const POINTER: u8 = 0x01;
 const SCROLL: u8 = 0x02;
 const MAGNIFY: u8 = 0x03;
 const KEY: u8 = 0x04;
+const TOUCH: u8 = 0x05;
 
 /// One input event, client to host: `[kind: u8]` and its fields, floats as big-endian single precision. Places are
 /// fractions of the session's display, 0 at its top-left to 1 at its bottom-right.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum InputEvent {
     /// `buttons`: bit 0 left, bit 1 right, bit 2 middle.
     Pointer { x: f64, y: f64, buttons: u8 },
@@ -56,9 +78,12 @@ pub enum InputEvent {
     Magnify { x: f64, y: f64, amount: f64, phase: MagnifyPhase },
     /// `keysym` is an X11 keysym.
     Key { keysym: u32, down: bool },
+    /// One finger on the porthole's picture the stream shows, at `x`, `y` as fractions of it. `finger` tells the fingers
+    /// apart until they lift.
+    Touch { x: f64, y: f64, finger: u8, phase: TouchPhase },
 }
 
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl InputEvent {
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(18);
@@ -78,6 +103,10 @@ impl InputEvent {
             InputEvent::Magnify { x, y, amount, phase } => {
                 floats(MAGNIFY, &[x, y, amount], &mut bytes);
                 bytes.push(phase as u8);
+            }
+            InputEvent::Touch { x, y, finger, phase } => {
+                floats(TOUCH, &[x, y], &mut bytes);
+                bytes.extend_from_slice(&[finger, phase as u8]);
             }
             InputEvent::Key { keysym, down } => {
                 bytes.push(KEY);
@@ -108,6 +137,12 @@ impl InputEvent {
                 amount: float(8),
                 phase: MagnifyPhase::from_byte(body[12])?,
             }),
+            (TOUCH, 10) => Some(InputEvent::Touch {
+                x: float(0),
+                y: float(4),
+                finger: body[8],
+                phase: TouchPhase::from_byte(body[9])?,
+            }),
             (KEY, 5) if body[4] <= 1 => {
                 Some(InputEvent::Key { keysym: u32::from_be_bytes(body[0..4].try_into().unwrap()), down: body[4] == 1 })
             }
@@ -118,7 +153,8 @@ impl InputEvent {
 
 /// An attachment, on the blob channel as `[kind: u8][key: u16 length, UTF-8][data]`. Large and sent once, so they
 /// stay off the control channel.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Blob {
     /// An app's icon as PNG, keyed by its bundle path.
     AppIcon { path: String, png: Vec<u8> },
@@ -133,9 +169,12 @@ pub enum Blob {
     AgentImage { path: String, data: Vec<u8> },
     /// The Mac's pointer as PNG at two pixels per point, its hot spot in the middle; its key is empty.
     Cursor { png: Vec<u8> },
+    /// A porthole's message that carries a picture, keyed by the porthole's ID; the others are
+    /// `ControlResponse.porthole`.
+    Porthole { id: String, message: Vec<u8> },
 }
 
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl Blob {
     /// A key longer than a u16 counts is cut at the last character that fits.
     pub fn encode(&self) -> Vec<u8> {
@@ -150,6 +189,7 @@ impl Blob {
             Blob::TouchBarPreview { title, jpeg } => (4, title, jpeg),
             Blob::AgentImage { path, data } => (5, path, data),
             Blob::Cursor { png } => (6, "", png),
+            Blob::Porthole { id, message } => (7, id, message),
         };
         let mut end = key.len().min(usize::from(u16::MAX));
         while !key.is_char_boundary(end) {
@@ -186,6 +226,7 @@ impl Blob {
             4 => Some(Blob::TouchBarPreview { title: key, jpeg: data }),
             5 => Some(Blob::AgentImage { path: key, data }),
             6 if key.is_empty() => Some(Blob::Cursor { png: data }),
+            7 => Some(Blob::Porthole { id: key, message: data }),
             _ => None,
         }
     }
@@ -198,7 +239,8 @@ pub const VIDEO_HEADER_LEN: usize = 13;
 /// units follow, each after its u32 length, a keyframe's parameter sets before its picture. Only the header is read
 /// and written here: a picture's bytes would be copied one at a time on their way across to the core and back, so
 /// the app checks the units where they are.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct VideoHeader {
     pub keyframe: bool,
     /// 0 for the first packet a sender sends and one more for each after it, wrapping; the camera starts again at 0 at
@@ -209,7 +251,7 @@ pub struct VideoHeader {
     pub sent_at: u64,
 }
 
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl VideoHeader {
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(VIDEO_HEADER_LEN);
@@ -235,7 +277,8 @@ impl VideoHeader {
 /// How video arrived over one reporting interval, client to host once the session is ready:
 /// `[bytes: u64][milliseconds: u32][queue_delay: u32][capacity: u64]`, big-endian. Telemetry rather than a request, so
 /// it is binary on its own channel, not CBOR.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReceiverReport {
     pub bytes: super::Integer,
     pub milliseconds: super::Integer,
@@ -248,7 +291,7 @@ pub struct ReceiverReport {
     pub capacity: Option<super::Integer>,
 }
 
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl ReceiverReport {
     /// Each value is clamped to its field: a negative one is 0.
     pub fn encode(&self) -> Vec<u8> {
@@ -285,7 +328,8 @@ impl ReceiverReport {
 
 /// One step of a relayed TCP connection on the tunnel channel (section 8): `[stream: u32][op: u8][body]`. The host
 /// numbers the streams and opens them; either end sends data and closes.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TunnelMessage {
     /// Host to client: dial `port` of the client's own device for `stream`. Body `[port: u16]`.
     Open { stream: u32, port: u16 },
@@ -295,7 +339,7 @@ pub enum TunnelMessage {
     Close { stream: u32 },
 }
 
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl TunnelMessage {
     pub fn encode(&self) -> Vec<u8> {
         let (stream, op, body): (u32, u8, &[u8]) = match self {
@@ -327,7 +371,8 @@ pub const MAX_FILE_NAME: usize = 255;
 
 /// One step of a file one end sends the other on the file channel (section 8): `[transfer: u32][op: u8][body]`. The
 /// sender numbers its transfers; offer, data and end come from it, took and kept from the receiver, cancel from either.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FileMessage {
     /// A file of `size` bytes called `name` begins. Body `[size: u64][name]`.
     Offer { transfer: u32, size: u64, name: String },
@@ -343,7 +388,7 @@ pub enum FileMessage {
     Kept { transfer: u32, name: String },
 }
 
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl FileMessage {
     pub fn encode(&self) -> Vec<u8> {
         let (transfer, op, body) = match self {
@@ -442,6 +487,7 @@ mod tests {
             Blob::TouchBarPreview { title: "Tab".into(), jpeg: b"jpeg".to_vec() },
             Blob::AgentImage { path: "/tmp/a.png".into(), data: b"png".to_vec() },
             Blob::Cursor { png: b"png".to_vec() },
+            Blob::Porthole { id: "simulators".into(), message: vec![0xA0] },
         ] {
             assert_eq!(Blob::decode(&blob.encode()), Some(blob));
         }
@@ -451,7 +497,7 @@ mod tests {
     fn blob_refuses_bad_payloads() {
         assert_eq!(Blob::decode(&[0x01, 0x00]), None);
         assert_eq!(Blob::decode(&[0x01, 0x00, 0x05, b'a']), None);
-        assert_eq!(Blob::decode(&[0x07, 0x00, 0x00]), None);
+        assert_eq!(Blob::decode(&[0x08, 0x00, 0x00]), None);
         assert_eq!(Blob::decode(&[0x02, 0x00, 0x01, 0xFF]), None);
         let with_key = |kind: u8, key: &[u8]| Blob::decode(&[&[kind, 0, key.len() as u8][..], key].concat());
         assert_eq!(with_key(0x02, b"007"), None);

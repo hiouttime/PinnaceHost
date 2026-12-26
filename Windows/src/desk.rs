@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use pinnace_ffi::codec::{CgRect, ControlResponse, DisplayMode, Failure, Integer, MacUser, MenuBar, MenuSource, TextInputState, WireRect};
+use pinnace_protocol::codec::{CgRect, ControlResponse, DisplayMode, Failure, Integer, MacUser, MenuBar, MenuSource, TextInputState, WireRect};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{

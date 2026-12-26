@@ -1,5 +1,5 @@
 //! The host end to end, as a phone sees it: over loopback, through the core's own client, with real TLS and the real
-//! screen. It pairs through every passkey round, is turned away once by a wrong password, gets in, and receives video.
+//! screen. It pairs with the code the PC shows, is turned away once by a wrong password, gets in, and receives video.
 //! Then it comes back as an approved device, and a stranger is turned away.
 //!
 //! It never sends input, so it doesn't touch the PC's mouse or keyboard, and its password check is a stand-in, so it
@@ -9,14 +9,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
-use pinnace_ffi::codec::{
-    AudioCodec, AuthenticationFailure, Blob, ClientInfo, ControlRequest, ControlResponse, Controller, DeviceKind,
-    DisplayMode, DisplayRequest, DisplaySize, HostPlatform, Integer, PasskeyRole, ROUNDS, SessionOptions, SessionRole, StreamOptions, VideoCodec, decode_blob,
-    decode_response, decode_video_header, passkey_bit, passkey_commitment, passkey_opens,
+use pinnace_protocol::codec::{
+    AudioCodec, AuthenticationFailure, Blob, ClientCodeExchange, ClientInfo, CodeEnd, ControlRequest, ControlResponse,
+    Controller, DeviceKind, DisplayMode, DisplayRequest, DisplaySize, HostPlatform, Integer, SessionOptions, SessionRole,
+    StreamOptions, VideoCodec, decode_blob, decode_response, decode_video_header,
 };
 use pinnace_ffi::{Connection, Frame, Identity, Listener, PathGroup};
 use pinnace_host_common::{Trust, Vault};
-use rand::RngCore;
 
 use crate::server::Host;
 use crate::system::PasswordCheck;
@@ -121,35 +120,20 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
         ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::PairingClosed }
     ));
 
-    // Pairing: the code the PC shows, proven a bit at a time.
+    // Pairing: the code the PC shows, checked without sending it.
     trust.open_pairing_window();
     let connection = connect(Arc::clone(&phone), "127.0.0.1".into(), port, Some(host_key.clone())).await;
     assert!(matches!(reply(&connection).await, ControlResponse::PairingRequired {}));
     send(&connection, ControlRequest::RequestCode { client: client() }).await;
     assert!(matches!(reply(&connection).await, ControlResponse::EnterCode {}));
     let code = trust.window().expect("the window is open").code;
-    for round in 0..ROUNDS {
-        let bit = passkey_bit(round, code.clone()).unwrap();
-        let mut nonce = vec![0u8; 16];
-        rand::rng().fill_bytes(&mut nonce);
-        let commitment =
-            passkey_commitment(PasskeyRole::Phone, phone_key.clone(), host_key.clone(), round, nonce.clone(), bit);
-        send(&connection, ControlRequest::PasskeyCommit { round: Integer(round.into()), commitment }).await;
-        let ControlResponse::PasskeyCommit { round: Integer(committed), commitment: host_commitment } =
-            reply(&connection).await
-        else {
-            panic!("the host commits in round {round}")
-        };
-        assert_eq!(committed, i64::from(round));
-        send(&connection, ControlRequest::PasskeyReveal { round: Integer(round.into()), nonce }).await;
-        let ControlResponse::PasskeyReveal { nonce: host_nonce, .. } = reply(&connection).await else {
-            panic!("the host reveals in round {round}")
-        };
-        assert!(
-            passkey_opens(host_commitment, PasskeyRole::Host, phone_key.clone(), host_key.clone(), round, host_nonce, bit),
-            "the host's commitment for round {round} opens"
-        );
-    }
+    let (exchange, message) = ClientCodeExchange::start(&code, &phone_key, &host_key);
+    send(&connection, ControlRequest::CodeExchange { message }).await;
+    let ControlResponse::CodeExchange { message } = reply(&connection).await else { panic!("the host answers") };
+    let key = exchange.finish(&message).expect("the host's message is well formed");
+    send(&connection, ControlRequest::CodeConfirm { confirmation: key.confirmation(CodeEnd::Client) }).await;
+    let ControlResponse::CodeConfirm { confirmation } = reply(&connection).await else { panic!("the code passes") };
+    assert!(key.confirms(CodeEnd::Host, &confirmation), "the host proves it holds the same code");
     let ControlResponse::PasswordRequired { user } = reply(&connection).await else { panic!("the password is asked") };
     assert_eq!(user.computer_name, "Test PC");
 
@@ -159,7 +143,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
     send(&connection, ControlRequest::Authenticate { password: PASSWORD.into(), client: client() }).await;
     let ControlResponse::Hello { host } = reply(&connection).await else { panic!("the phone is let in") };
     assert_eq!(host.platform, HostPlatform::Windows);
-    assert!(host.features.contains(&pinnace_ffi::codec::HostFeature::Launcher));
+    assert!(host.features.contains(&pinnace_protocol::codec::HostFeature::Launcher));
     assert!(trust.window().is_none(), "one phone per window");
 
     // The preview, a JPEG of the screen.
@@ -182,6 +166,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
             frame_spread: Integer(1),
             fits_content: false,
             audio: false,
+            porthole: None,
         },
         full_chroma: false,
         hdr: false,

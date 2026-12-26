@@ -4,13 +4,26 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
-use pinnace_ffi::codec::{
+use pinnace_protocol::codec::{
     AudioCodec, AuthenticationFailure, Blob, ControlRequest, ControlResponse, Controller, DisplaySize, Failure,
     HostFeature, HostInfo, HostPlatform, InputEvent, Integer, LauncherContents, MacUser, RelayPhase, SessionOptions,
-    SessionRole, UnlockFailure, UnlockTarget, VideoHeader, decode_input, decode_receiver_report, decode_request,
+    SessionRole, ThreadAction, UnlockFailure, UnlockTarget, VideoHeader, decode_input, decode_receiver_report,
+    decode_request,
 };
 use pinnace_ffi::{Connection, Frame};
+use pinnace_host_common::agents::AgentReplySink;
 use pinnace_host_common::{ADMISSION_TIMEOUT, Admission, CLOSING_TIMEOUT, Step, request_name, unserved};
+
+struct SessionReplySink(mpsc::UnboundedSender<Frame>);
+
+impl AgentReplySink for SessionReplySink {
+    fn control(&self, response: ControlResponse) {
+        self.0.send(control_frame(response)).ok();
+    }
+    fn blob(&self, blob: Blob) {
+        self.0.send(blob_frame(blob)).ok();
+    }
+}
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -18,7 +31,7 @@ use tokio::task::JoinHandle;
 
 use crate::host::Host;
 use crate::platform::{Picture, Platform, Size, TextInput};
-use crate::stage::{Rate, Viewer};
+use crate::stage::{Rate, Told, Viewer};
 
 const VIDEO_QUEUE: usize = 2;
 /// 100 ms of sound.
@@ -34,8 +47,8 @@ enum Event {
     UnlockFailed(UnlockFailure),
     Failed(String),
     SendFailed,
-    /// Who operates the device now, as the stage tells this session.
-    Controller(Controller),
+    /// What the stage tells this session.
+    Told(Told),
 }
 
 struct Session {
@@ -374,6 +387,36 @@ impl Session {
                 self.left = true;
                 self.stopped = true;
             }
+            ControlRequest::FetchThreads { provider } => {
+                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
+                tokio::spawn(async move {
+                    agents.fetch_threads(provider.as_deref(), reply.as_ref()).await;
+                });
+            }
+            ControlRequest::StartThread { provider, cwd } => {
+                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
+                tokio::spawn(async move {
+                    agents.start_thread(&provider, cwd, reply.as_ref()).await;
+                });
+            }
+            ControlRequest::FetchModels { provider } => {
+                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
+                tokio::spawn(async move {
+                    agents.fetch_models(&provider, reply.as_ref()).await;
+                });
+            }
+            ControlRequest::Thread { provider, id, action } => {
+                let reply: Arc<dyn AgentReplySink> = Arc::new(SessionReplySink(self.control.clone()));
+                let session_id = self.id.to_string();
+                if matches!(action, ThreadAction::Watch {}) {
+                    self.host.agents.watch(session_id, provider, id, reply);
+                } else {
+                    let agents = Arc::clone(&self.host.agents);
+                    tokio::spawn(async move {
+                        agents.thread_action(&session_id, &provider, &id, action, reply).await;
+                    });
+                }
+            }
             // The phone asks every host; this one has no developer tools to relay to it.
             ControlRequest::BridgeDevice(_) => {}
             request => {
@@ -389,8 +432,8 @@ impl Session {
     fn take(&mut self, step: Step) {
         match step {
             Step::Send(response) => self.send_control(response, false),
-            Step::AskPassword(reveal) => {
-                self.send_control(reveal, false);
+            Step::AskPassword(confirmation) => {
+                self.send_control(confirmation, false);
                 self.send_control(ControlResponse::PasswordRequired { user: self.user() }, false);
             }
             Step::Check(checking) => {
@@ -406,15 +449,17 @@ impl Session {
     fn let_in(&mut self) {
         self.connection.admit();
         self.host.connections.admitted(self.id, &self.peer);
+        self.host.register_session(self.id, self.control.clone());
         let info = HostInfo {
             computer_name: self.host.computer_name.clone(),
             platform: HostPlatform::Android,
             version: env!("CARGO_PKG_VERSION").into(),
             features: vec![HostFeature::Launcher, HostFeature::TextInput, HostFeature::Unlock, HostFeature::Audio],
-            agent_providers: Vec::new(),
+            agent_providers: self.host.agents.installed_providers(),
             controller: self.host.stage.operating_name(&self.peer),
             locked: self.lock_user(),
             update: None,
+            portholes: vec![],
         };
         self.send_control(ControlResponse::Hello { host: info }, false);
     }
@@ -445,8 +490,8 @@ impl Session {
         let pictures = self.host.platform.subscribe_pictures();
         let hears = self.hear(options.stream.audio);
         let events = self.events.clone();
-        let tell = Box::new(move |controller| {
-            events.send(Event::Controller(controller)).ok();
+        let tell = Box::new(move |told| {
+            events.send(Event::Told(told)).ok();
         });
         let viewer = Viewer { key: self.peer.clone(), name, rate, hears, tell };
         let operate = role == SessionRole::Control;
@@ -585,6 +630,8 @@ impl Session {
                 self.host.platform.magnify(x as f32, y as f32, amount as f32, phase as u8);
             }
             InputEvent::Key { keysym, down } => self.host.platform.key(keysym, down),
+            // Touch isn't turned into input on Android yet. It is dropped, not a reason to close the client.
+            InputEvent::Touch { .. } => {}
         }
     }
 
@@ -610,7 +657,8 @@ impl Session {
             Event::UnlockFailed(reason) => self.send_control(ControlResponse::UnlockFailed { reason }, false),
             Event::Failed(detail) => self.refuse(ControlResponse::SessionFailed { failure: Failure::Other { detail } }),
             Event::SendFailed => self.stopped = true,
-            Event::Controller(controller) => self.controller_changed(controller),
+            Event::Told(Told::Controller(controller)) => self.controller_changed(controller),
+            Event::Told(Told::Ended) => self.refuse(ControlResponse::SessionFailed { failure: Failure::EndedAtHost {} }),
         }
     }
 
@@ -689,6 +737,12 @@ impl Session {
     fn stop(&mut self) {
         self.stopped = true;
         self.admission.gone();
+        self.host.unregister_session(self.id);
+        let agents = Arc::clone(&self.host.agents);
+        let session_id = self.id.to_string();
+        tokio::spawn(async move {
+            agents.end_session(&session_id).await;
+        });
         for task in [self.picture.take(), self.sound.take()].into_iter().flatten() {
             task.abort();
         }

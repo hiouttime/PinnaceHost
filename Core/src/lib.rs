@@ -7,6 +7,7 @@ pub mod cloudflare;
 pub mod identity;
 mod interfaces;
 pub mod mlkem768;
+pub mod path;
 pub mod tailnet;
 pub mod tls;
 pub mod transport;

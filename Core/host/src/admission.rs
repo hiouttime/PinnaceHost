@@ -1,18 +1,17 @@
 //! Walks one connection through admission and pairing up to `hello` (section 6), without doing any of the sending:
 //! each request comes back as the `Step` the session takes. A device the host approved before is let in at once; any
-//! other pairs while the window is open, by typing the code in passkey rounds, then giving the login password.
+//! other pairs while the window is open, by typing the code the host shows, then giving the login password.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pinnace_ffi::codec::{
-    AuthenticationFailure, ClientInfo, CodeRejection, ControlRequest, ControlResponse, Integer, NONCE_LEN, PasskeyRole,
-    ROUNDS, device_name, passkey_bit, passkey_commitment, passkey_opens,
+use pinnace_protocol::codec::{
+    AuthenticationFailure, ClientInfo, CodeRejection, ControlRequest, ControlResponse, HostCodeExchange,
+    answer_code_exchange, device_name,
 };
-use pinnace_ffi::trust::CodeAttempt;
-use rand::RngCore;
+use pinnace_protocol::trust::CodeAttempt;
 
 use crate::Trust;
 
@@ -26,7 +25,7 @@ pub const CLOSING_TIMEOUT: Duration = Duration::from_secs(5);
 pub enum Step {
     /// Sends this, and waits for the next request.
     Send(ControlResponse),
-    /// Sends this, the code's last reveal, then `passwordRequired`, naming whose password the host takes.
+    /// Sends this, the host's `codeConfirm`, then `passwordRequired`, naming whose password the host takes.
     AskPassword(ControlResponse),
     /// Checks the password the device gave, off the session's task, and hands the result to `Admission::checked`.
     Check(Pin<Box<dyn Future<Output = Option<AuthenticationFailure>> + Send>>),
@@ -54,11 +53,10 @@ pub struct Admission {
 enum State {
     /// `pairingRequired` went out; waiting for `requestCode`.
     PairingOffered,
-    /// `enterCode` or `codeRejected` went out; waiting for the first `passkeyCommit` of an attempt.
+    /// `enterCode` or `codeRejected` went out; waiting for the `codeExchange` of an attempt.
     AwaitingCode,
-    /// In `round` of an attempt at `code`; `committed` holds the phone's commitment and the host's nonce once both ends
-    /// committed to the round.
-    Passkey { code: String, round: u8, committed: Option<(Vec<u8>, Vec<u8>)> },
+    /// The host's `codeExchange` went out; waiting for `codeConfirm`.
+    CheckingCode(Arc<HostCodeExchange>),
     /// `passwordRequired` went out after the typed code passed; waiting for `authenticate`.
     AwaitingPassword,
     CheckingPassword,
@@ -90,18 +88,10 @@ impl Admission {
             (State::PairingOffered, ControlRequest::RequestCode { client }) if is_own_name(&client) => {
                 self.offer_code(&client)
             }
-            (State::AwaitingCode, ControlRequest::PasskeyCommit { round: Integer(0), commitment }) => {
-                self.begin_code_attempt(commitment)
+            (State::AwaitingCode, ControlRequest::CodeExchange { message }) => self.begin_code_attempt(message),
+            (State::CheckingCode(exchange), ControlRequest::CodeConfirm { confirmation }) => {
+                self.confirm_code(&exchange, confirmation)
             }
-            (State::Passkey { code, round, committed: None }, ControlRequest::PasskeyCommit { round: Integer(asked), commitment })
-                if asked == i64::from(round) =>
-            {
-                self.commit(code, round, commitment)
-            }
-            (
-                State::Passkey { code, round, committed: Some((phone_commitment, host_nonce)) },
-                ControlRequest::PasskeyReveal { round: Integer(asked), nonce },
-            ) if asked == i64::from(round) => self.reveal(code, round, phone_commitment, host_nonce, nonce),
             (State::AwaitingPassword, ControlRequest::Authenticate { password, client }) if is_own_name(&client) => {
                 self.check_password(password, client)
             }
@@ -136,7 +126,7 @@ impl Admission {
     /// Ends a pairing still going, as its window closed. A device whose password is being checked already finishes.
     pub fn window_closed(&mut self) -> Option<Step> {
         match self.state {
-            State::PairingOffered | State::AwaitingCode | State::Passkey { .. } | State::AwaitingPassword => {
+            State::PairingOffered | State::AwaitingCode | State::CheckingCode(_) | State::AwaitingPassword => {
                 Some(self.refuse(AuthenticationFailure::PairingClosed))
             }
             _ => None,
@@ -147,8 +137,8 @@ impl Admission {
     /// shows the codes again if the device whose code passed never gave the password.
     pub fn gone(&self) {
         match self.state {
-            State::Passkey { round, .. } => {
-                log::info!("Client {} went away in round {round} of its code attempt", self.id);
+            State::CheckingCode(_) => {
+                log::info!("Client {} went away before confirming its code", self.id);
                 self.trust.code_attempt_failed(self.id);
             }
             State::AwaitingPassword => self.trust.password_abandoned(),
@@ -183,53 +173,38 @@ impl Admission {
         Step::Send(ControlResponse::EnterCode {})
     }
 
-    /// Round 0 of an attempt: the host picks the code to check, which the attempt uses up, and commits to its first
-    /// bit.
-    fn begin_code_attempt(&mut self, phone_commitment: Vec<u8>) -> Step {
-        match self.trust.begin_code_attempt(self.id) {
-            CodeAttempt::Check { code } => self.commit(code, 0, phone_commitment),
-            CodeAttempt::TooSoon => Step::Send(ControlResponse::CodeRejected { reason: CodeRejection::TooSoon }),
-            CodeAttempt::Closed => self.refuse(AuthenticationFailure::PairingClosed),
-            CodeAttempt::Exhausted => self.refuse(AuthenticationFailure::CodesUsedUp),
-        }
+    /// Starts an attempt: the host picks the code to check, which the attempt uses up, and answers with its own message
+    /// of the exchange.
+    fn begin_code_attempt(&mut self, client_message: Vec<u8>) -> Step {
+        let code = match self.trust.begin_code_attempt(self.id) {
+            CodeAttempt::Check { code } => code,
+            CodeAttempt::TooSoon => {
+                return Step::Send(ControlResponse::CodeRejected { reason: CodeRejection::TooSoon });
+            }
+            CodeAttempt::Closed => return self.refuse(AuthenticationFailure::PairingClosed),
+            CodeAttempt::Exhausted => return self.refuse(AuthenticationFailure::CodesUsedUp),
+        };
+        let Some(exchange) = answer_code_exchange(code, self.peer_key.clone(), self.host_key.clone(), client_message) else {
+            return self.fail_code_attempt("its message of the exchange is malformed");
+        };
+        let message = exchange.message();
+        self.state = State::CheckingCode(exchange);
+        Step::Send(ControlResponse::CodeExchange { message })
     }
 
-    fn commit(&mut self, code: String, round: u8, phone_commitment: Vec<u8>) -> Step {
-        let Some(bit) = passkey_bit(round, code.clone()) else {
-            return self.fail_code_attempt(&format!("no bit for round {round}"));
+    /// The client's confirmation, which is right only if its person typed the code.
+    fn confirm_code(&mut self, exchange: &HostCodeExchange, client_confirmation: Vec<u8>) -> Step {
+        let Some(confirmation) = exchange.confirm(client_confirmation) else {
+            return self.fail_code_attempt("another code was typed");
         };
-        let mut nonce = vec![0u8; NONCE_LEN];
-        rand::rng().fill_bytes(&mut nonce);
-        let commitment =
-            passkey_commitment(PasskeyRole::Host, self.host_key.clone(), self.peer_key.clone(), round, nonce.clone(), bit);
-        self.state = State::Passkey { code, round, committed: Some((phone_commitment, nonce)) };
-        Step::Send(ControlResponse::PasskeyCommit { round: Integer(round.into()), commitment })
-    }
-
-    /// The phone's reveal for `round`, which has to open its commitment before the host reveals its own: one that
-    /// doesn't is a wrong code.
-    fn reveal(&mut self, code: String, round: u8, phone_commitment: Vec<u8>, host_nonce: Vec<u8>, nonce: Vec<u8>) -> Step {
-        let Some(bit) = passkey_bit(round, code.clone()) else {
-            return self.fail_code_attempt(&format!("no bit for round {round}"));
-        };
-        let opens =
-            passkey_opens(phone_commitment, PasskeyRole::Phone, self.host_key.clone(), self.peer_key.clone(), round, nonce, bit);
-        if !opens {
-            return self.fail_code_attempt(&format!("the phone's commitment for round {round} didn't open"));
-        }
-        let reveal = ControlResponse::PasskeyReveal { round: Integer(round.into()), nonce: host_nonce };
-        if round + 1 < ROUNDS {
-            self.state = State::Passkey { code, round: round + 1, committed: None };
-            return Step::Send(reveal);
-        }
-        // The last reveal goes out only if this is still the attempt the host is running: one that ran out of time was
-        // counted as failed, and its code may not let anyone in.
+        // The host's confirmation goes out only if this is still the attempt the host is running: one that ran out of
+        // time was counted as failed, and its code may not let anyone in.
         if !self.trust.code_attempt_passed(self.id) {
             return self.refuse(AuthenticationFailure::Denied);
         }
         log::info!("Client {} typed the right code", self.id);
         self.state = State::AwaitingPassword;
-        Step::AskPassword(reveal)
+        Step::AskPassword(ControlResponse::CodeConfirm { confirmation })
     }
 
     /// The attempt didn't pass: its code is used up, and the device may try the next one, unless that was the last.
@@ -271,8 +246,8 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    use pinnace_ffi::codec::DeviceKind;
-    use pinnace_ffi::trust::LoginPassword;
+    use pinnace_protocol::codec::{ClientCodeExchange, CodeEnd, DeviceKind};
+    use pinnace_protocol::trust::LoginPassword;
 
     use super::*;
     use crate::Vault;
@@ -315,24 +290,20 @@ mod tests {
         Admission::begin(Arc::clone(trust), 1, HOST.into(), PHONE.into(), "10.0.0.2".into())
     }
 
-    /// Types `code` through every round as the phone would, and returns the step after the last reveal.
+    /// Types `code` as the phone would, and returns the step after its confirmation.
     fn type_code(admission: &mut Admission, code: &str) -> Step {
-        let commit = |round: u8| {
-            let nonce = vec![round; NONCE_LEN];
-            let bit = passkey_bit(round, code.into()).unwrap();
-            let commitment = passkey_commitment(PasskeyRole::Phone, PHONE.into(), HOST.into(), round, nonce.clone(), bit);
-            (ControlRequest::PasskeyCommit { round: Integer(round.into()), commitment }, nonce)
+        let (exchange, message) = ClientCodeExchange::start(code, PHONE, HOST);
+        let Step::Send(ControlResponse::CodeExchange { message }) =
+            admission.handle(ControlRequest::CodeExchange { message })
+        else {
+            panic!("no message of the exchange");
         };
-        let mut last = Step::Violation;
-        for round in 0..ROUNDS {
-            let (request, nonce) = commit(round);
-            assert!(matches!(admission.handle(request), Step::Send(ControlResponse::PasskeyCommit { .. })));
-            last = admission.handle(ControlRequest::PasskeyReveal { round: Integer(round.into()), nonce });
-            if round + 1 < ROUNDS {
-                assert!(matches!(last, Step::Send(ControlResponse::PasskeyReveal { .. })));
-            }
+        let key = exchange.finish(&message).unwrap();
+        let step = admission.handle(ControlRequest::CodeConfirm { confirmation: key.confirmation(CodeEnd::Client) });
+        if let Step::AskPassword(ControlResponse::CodeConfirm { confirmation }) = &step {
+            assert!(key.confirms(CodeEnd::Host, confirmation));
         }
-        last
+        step
     }
 
     async fn check(admission: &mut Admission, password: &str) -> Step {
@@ -374,14 +345,14 @@ mod tests {
         let (mut admission, _) = begin(&trust);
         admission.handle(ControlRequest::RequestCode { client: client() });
         let code = trust.window().unwrap().code;
-        // A commitment to the other bit, as from a phone typing another code.
-        let nonce = vec![0; NONCE_LEN];
-        let bit = 1 - passkey_bit(0, code.clone()).unwrap();
-        let commitment = passkey_commitment(PasskeyRole::Phone, PHONE.into(), HOST.into(), 0, nonce.clone(), bit);
-        admission.handle(ControlRequest::PasskeyCommit { round: Integer(0), commitment });
-        let step = admission.handle(ControlRequest::PasskeyReveal { round: Integer(0), nonce });
+        let other = if code == "000000" { "000001" } else { "000000" };
+        let step = type_code(&mut admission, other);
         assert!(matches!(step, Step::Send(ControlResponse::CodeRejected { reason: CodeRejection::Wrong })));
         assert_ne!(trust.window().unwrap().code, code);
+        let next = trust.window().unwrap().code;
+        // Attempts start a second apart.
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(matches!(type_code(&mut admission, &next), Step::AskPassword(_)));
     }
 
     #[test]

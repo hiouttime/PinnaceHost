@@ -17,10 +17,12 @@ use super::cbor;
 #[serde(transparent)]
 pub struct Integer(pub i64);
 
+#[cfg(feature = "uniffi")]
 uniffi::custom_type!(Integer, i64, { lower: |value| value.0, try_lift: |value| Ok(Integer(value)) });
 
 /// A rectangle on the wire: x, y, width and height as fields 0 to 3.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct WireRect {
     pub x: f64,
@@ -34,31 +36,32 @@ pub struct WireRect {
 #[serde(transparent)]
 pub struct CgRect(pub WireRect);
 
+#[cfg(feature = "uniffi")]
 uniffi::custom_type!(CgRect, WireRect, { lower: |rect| rect.0, try_lift: |rect| Ok(CgRect(rect)) });
 
 /// Client → host control messages, the CBOR on `Channel.control` (`Host/Protocol/v1.md`, section 5.1). Input
 /// events and attachments aren't here: see `InputEvent` and `Blob`. Closing the relay connection ends the session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(deny_unknown_fields)]
 pub enum ControlRequest {
     /// Answers `pairingRequired`: the host shows a code to type, and answers `enterCode`. See `Pairing`.
     RequestCode { client: ClientInfo },
-    /// The client's commitment to bit `round` of the code its person typed, after `enterCode` or `codeRejected`; round
-    /// 0 starts an attempt. See `Passkey`.
-    PasskeyCommit {
-        round: Integer,
+    /// Starts an attempt at the code the client's person typed, after `enterCode` or `codeRejected`: the client's
+    /// message of the exchange (`ClientCodeExchange`), answered with the host's `codeExchange`, or `codeRejected`.
+    CodeExchange {
         #[serde(with = "cbor::bytes")]
-        commitment: Vec<u8>,
+        message: Vec<u8>,
     },
-    /// Opens the client's commitment for `round`, once the host committed to its own.
-    PasskeyReveal {
-        round: Integer,
+    /// Shows the host that the client has the exchange's key, so that its person typed the code the host shows.
+    /// Answered with the host's own `codeConfirm`, or `codeRejected`.
+    CodeConfirm {
         #[serde(with = "cbor::bytes")]
-        nonce: Vec<u8>,
+        confirmation: Vec<u8>,
     },
     /// Answers `passwordRequired` with the host's login password, which the client keeps to unlock the host with. Sent
-    /// only to a host the client knows, by the key it saved for it or from its account, or one whose commitments opened
-    /// to the code typed on the client for every round in this connection. Answered with `hello`, or with
+    /// only to a host the client knows, by the key it saved for it or from its account, or one whose `codeConfirm` was
+    /// right for the code typed on the client in this connection. Answered with `hello`, or with
     /// `authenticationFailed`.
     Authenticate { password: String, client: ClientInfo },
     /// Asks a host that greeted with `hello` or `passwordRequired` to pair anyway, before `beginSession`: the client
@@ -113,7 +116,7 @@ pub enum ControlRequest {
     /// Closes window `id` (or the active window on the session's display when `id` is nil) as its close button does.
     /// With `id`, answered with `launcher` once it closed, or `closeFailed`.
     CloseWindow {
-        #[uniffi(default = None)]
+        #[cfg_attr(feature = "uniffi", uniffi(default = None))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<u32>,
     },
@@ -149,9 +152,15 @@ pub enum ControlRequest {
     /// the device renames its advert, about every half minute. Of one client's connections that asked, the one that
     /// asked last carries them.
     BridgeDevice(PairingAdvert),
+    /// A message to the porthole `id`, in the porthole's own terms, such as `SimulatorsRequest`.
+    Porthole {
+        id: String,
+        #[serde(with = "cbor::bytes")]
+        message: Vec<u8>,
+    },
 }
 
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl ControlRequest {
     /// The CBOR a control frame carries. The core frames it, deflating it when big. Every message the types can hold
     /// has an encoding: the profile leaves out only what they don't derive.
@@ -163,7 +172,7 @@ impl ControlRequest {
     pub fn phases(&self) -> Vec<RelayPhase> {
         use RelayPhase::*;
         match self {
-            Self::RequestCode { .. } | Self::PasskeyCommit { .. } | Self::PasskeyReveal { .. } | Self::Authenticate { .. } => {
+            Self::RequestCode { .. } | Self::CodeExchange { .. } | Self::CodeConfirm { .. } | Self::Authenticate { .. } => {
                 vec![Admission]
             }
             Self::RequestPairing {} => vec![Admission, Admitted],
@@ -193,13 +202,15 @@ impl ControlRequest {
             | Self::CloseWindow { .. }
             | Self::Unlock { .. }
             | Self::CaptureFailed { .. }
-            | Self::SetPasteboard { .. } => vec![Session],
+            | Self::SetPasteboard { .. }
+            | Self::Porthole { .. } => vec![Session],
         }
     }
 }
 
 /// The phases of a relay connection, in order (`Host/Protocol/v1.md`, section 6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RelayPhase {
     /// From the preambles until `hello`.
     Admission,
@@ -212,7 +223,8 @@ pub enum RelayPhase {
 }
 
 /// What `touchBarItem` does to one Touch Bar item.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(deny_unknown_fields)]
 pub enum TouchBarAction {
     /// Presses a button.
@@ -222,7 +234,8 @@ pub enum TouchBarAction {
 }
 
 /// What `thread` does to one thread.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(deny_unknown_fields)]
 pub enum ThreadAction {
     /// Starts pushing the thread as `threadUpdate`s; the first has `reset` and every item of the thread.
@@ -230,7 +243,8 @@ pub enum ThreadAction {
     /// Stops pushing the thread.
     Unwatch {},
     /// Sends one prompt, with the settings the client chose. They stay for the thread from this turn on. While a turn
-    /// runs, the text is steered into it and the settings wait for the next turn.
+    /// runs, the text is steered into it and the settings wait for the next turn. While the thread is worked on
+    /// `elsewhere`, the prompt waits in `queued` until that ends.
     Prompt {
         text: String,
         #[serde(with = "cbor::byte_lists")]
@@ -262,10 +276,17 @@ pub enum ThreadAction {
     FetchImage { path: String },
     /// Writes `text` to the command item `item` that waits for input.
     TerminalInput { item: String, text: String },
+    /// Takes the prompt `prompt` out of the thread's `queued`; one already sent stays sent.
+    Unqueue { prompt: String },
+    /// Ends the agent that has the thread open in a terminal (`AgentThread.in_terminal`), or the desktop app's agent that
+    /// waits for an answer, so that the thread goes on from the phone. Refused while the thread is otherwise worked on
+    /// `elsewhere`.
+    TakeOver {},
 }
 
 /// The menu `fetchMenu` and `pressMenuItem` are about.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(deny_unknown_fields)]
 pub enum MenuSource {
     /// Top-level menu `index` of the menu bar of app `pid`, a `MenuBar`'s.
@@ -277,7 +298,8 @@ pub enum MenuSource {
 
 /// Host → client control messages, the CBOR on `Channel.control` (`Host/Protocol/v1.md`, section 5.2). Pictures of
 /// the Mac, such as the preview and app icons, arrive as `Blob`s instead.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(deny_unknown_fields)]
 pub enum ControlResponse {
     /// Sent when a client the host approved connects, or once its password let it in. Nothing else comes before it but
@@ -290,27 +312,26 @@ pub enum ControlResponse {
     /// every request but the next step of pairing until it sends `hello`.
     PairingRequired {},
     /// Asks for the login password of `user`, the Mac's: sent instead of `hello` to a phone on the Mac's iCloud account
-    /// that hasn't given it yet, and after the last `passkeyReveal` of a code that passed. Answered with
+    /// that hasn't given it yet, and after the `codeConfirm` of a code that passed. Answered with
     /// `authenticate`; a phone that can't tell this Mac from a device posing as it answers `requestPairing` instead.
     PasswordRequired { user: MacUser },
     /// The password `authenticate` gave was wrong; the Mac waits for another, as the login window does, and makes a
     /// phone that keeps getting it wrong wait longer before checking the next.
     PasswordRejected {},
-    /// The Mac shows a code for the phone's person to type; answered with `passkeyCommit` for round 0.
+    /// The Mac shows a code for the phone's person to type; answered with `codeExchange`.
     EnterCode {},
-    /// The Mac's commitment to bit `round` of the code it shows. See `Passkey`.
-    PasskeyCommit {
-        round: Integer,
+    /// The Mac's message of the exchange (`HostCodeExchange`) the phone's `codeExchange` started, for the code it
+    /// shows; answered with `codeConfirm`.
+    CodeExchange {
         #[serde(with = "cbor::bytes")]
-        commitment: Vec<u8>,
+        message: Vec<u8>,
     },
-    /// Opens the Mac's commitment for `round`, once the phone's opened to the Mac's bit.
-    PasskeyReveal {
-        round: Integer,
+    /// Shows the phone that the Mac has the exchange's key too, once the phone's own `codeConfirm` was right.
+    CodeConfirm {
         #[serde(with = "cbor::bytes")]
-        nonce: Vec<u8>,
+        confirmation: Vec<u8>,
     },
-    /// The attempt that began with `passkeyCommit` for round 0 didn't pass; the phone may start another.
+    /// The attempt that began with `codeExchange` didn't pass; the phone may start another.
     CodeRejected { reason: CodeRejection },
     /// Pairing didn't let the client in; the connection closes after it.
     AuthenticationFailed { reason: AuthenticationFailure },
@@ -389,8 +410,17 @@ pub enum ControlResponse {
     ThreadUpdate { thread: AgentThread, reset: bool, items: Vec<AgentItem> },
     /// A new thread exists (created, forked or reviewed), for the client to open.
     ThreadStarted { thread: AgentThread },
-    /// The models of `provider`, answering `fetchModels`.
-    Models { provider: String, models: Vec<AgentModel> },
+    /// The models of `provider`, plus its capabilities and declarative config options, answering `fetchModels`.
+    Models {
+        provider: String,
+        models: Vec<AgentModel>,
+        #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<AgentCapability>,
+        #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        config_options: Vec<AgentConfigOption>,
+    },
     /// A request on the thread `id` of `provider` could not be done, or the provider's own request when `id` is nil.
     ThreadError {
         provider: String,
@@ -406,9 +436,16 @@ pub enum ControlResponse {
     },
     /// Text was copied on the Mac, sent to the operating session for the client's own pasteboard.
     Pasteboard { text: String },
+    /// A message from the porthole `id`, in the porthole's own terms, such as `SimulatorsResponse`. One that carries a
+    /// picture comes as `Blob.porthole` instead.
+    Porthole {
+        id: String,
+        #[serde(with = "cbor::bytes")]
+        message: Vec<u8>,
+    },
 }
 
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl ControlResponse {
     /// The CBOR a control frame carries, like `ControlRequest.encode`.
     pub fn encode(&self) -> Vec<u8> {
@@ -417,7 +454,8 @@ impl ControlResponse {
 }
 
 /// How a session takes part. Only one session operates the Mac at a time; the others watch the same display.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SessionRole {
     /// Operates the Mac, taking over from the session that did.
     Control,
@@ -426,7 +464,8 @@ pub enum SessionRole {
 }
 
 /// Which session operates the Mac, as one session sees it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(deny_unknown_fields)]
 pub enum Controller {
     You {},
@@ -437,7 +476,8 @@ pub enum Controller {
 }
 
 /// Why the Mac didn't take a typed code; the phone may try again with the code the Mac shows now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CodeRejection {
     /// A bit didn't match: the code was mistyped, or had already changed. The Mac shows a new one.
     Wrong,
@@ -445,7 +485,8 @@ pub enum CodeRejection {
     TooSoon,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AuthenticationFailure {
     WrongPassword,
     /// The code passed too late, after the window or its attempt ended, or the phone is no longer on the Mac's iCloud
@@ -465,7 +506,8 @@ pub enum AuthenticationFailure {
 }
 
 /// What `ControlRequest.unlock` types its password into.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum UnlockTarget {
     /// The Mac's lock screen.
     Screen,
@@ -474,7 +516,8 @@ pub enum UnlockTarget {
 }
 
 /// Why `ControlRequest.unlock` didn't type its password: the screen stays locked, or the prompt stays up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum UnlockFailure {
     /// The password isn't the Mac's login password; nothing was typed.
     WrongPassword,
@@ -487,7 +530,8 @@ pub enum UnlockFailure {
 /// Why the host couldn't do what a request asked, for the `…Failed` responses and `LauncherContents.notice`. It says
 /// what went wrong, never in words: each client words it in its own language. `detail` and the names in a case are
 /// the Mac's own text (a system error, an app's name) and are shown as they are.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(deny_unknown_fields)]
 pub enum Failure {
     /// The host doesn't have the Accessibility permission.
@@ -536,17 +580,21 @@ pub enum Failure {
     ReadOnly {},
     /// The request is no longer waiting: it was answered on the Mac, timed out, or the turn ended.
     RequestGone {},
+    /// Someone at the host ended the session.
+    EndedAtHost {},
 }
 
 /// What of the client's `captureFailed` is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CaptureSource {
     Camera,
     Microphone,
 }
 
 /// Why the client sends nothing of what `captureWanted` asks of a source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CaptureFailure {
     /// The person didn't let the app use it.
     Denied,
@@ -562,7 +610,8 @@ pub enum CaptureFailure {
 
 /// What `ControlResponse.captureWanted` asks of the client's camera: the size its apps see, which the host fits the
 /// pictures into whatever their shape.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct CameraWant {
     pub size: DisplaySize,
@@ -573,7 +622,8 @@ pub struct CameraWant {
 
 /// Device category reported during pairing, authentication, and account discovery (`Host/Protocol/v1.md`, section 5.3).
 /// The numbers are also how the apps save it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[repr(u8)]
 pub enum DeviceKind {
     Iphone = 0,
@@ -586,14 +636,16 @@ pub enum DeviceKind {
 }
 
 /// What a client tells a host about itself during pairing and authentication (`Host/Protocol/v1.md`, section 5.3).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct ClientInfo {
     pub name: String,
     pub kind: DeviceKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum HostPlatform {
     Macos,
     Windows,
@@ -601,7 +653,8 @@ pub enum HostPlatform {
     Android,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum HostFeature {
     Launcher,
     MenuBar,
@@ -618,7 +671,8 @@ pub enum HostFeature {
 }
 
 /// A video codec a session may use, as `SessionOptions.videoCodecs` lists them and `sessionReady` names the one chosen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum VideoCodec {
     /// H.265 Main or Main 10.
     Hevc,
@@ -626,14 +680,16 @@ pub enum VideoCodec {
     H264,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AudioCodec {
     AacEld,
     Opus,
 }
 
 /// What the host tells a client about itself when the client connects.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct HostInfo {
     /// The Mac's name, as in its Sharing settings, such as "Ann's MacBook Pro"; what a phone calls it unless its person
@@ -649,23 +705,41 @@ pub struct HostInfo {
     /// The name of the device operating the Mac in another connection, which the phone asks its person about before
     /// `beginSession`: watch, or take over. Nil when no device operates it, or the one that does is this same device,
     /// as after a dropped connection.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<String>,
     /// Whose password unlocks the Mac's screen, while it is locked, so the phone can ask for it before the display is
     /// made, and its list can say so without connecting. Nil when unlocked. Changes from here on come as `screenLock`,
     /// once the session is ready.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<MacUser>,
     /// A newer host release version available to install (such as `"0.1.8"`), when the host has found one.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<String>,
+    /// The portholes this host has. A client opens those it has in the same revision, and streams the windows of all
+    /// other apps.
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    pub portholes: Vec<PortholeInfo>,
+}
+
+/// A porthole: a desktop app the client draws itself, from data the host gives it, in place of streaming its window.
+/// The protocol carries a porthole's messages, picture and touches without knowing what they mean, so a new porthole,
+/// or a change to one, leaves the protocol as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[serde(deny_unknown_fields)]
+pub struct PortholeInfo {
+    /// What it opens onto, such as `"simulators"`.
+    pub id: String,
+    /// Raised with every change to the porthole's messages.
+    pub revision: u32,
 }
 
 /// A client's choices for one session. The host always covers its own displays while a session runs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct SessionOptions {
     /// The display the session shows, which `resizeDisplay` changes.
@@ -683,7 +757,8 @@ pub struct SessionOptions {
 }
 
 /// The display a client asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct DisplayRequest {
     /// The usable stage viewport in points the host sizes windows to.
@@ -696,14 +771,15 @@ pub struct DisplayRequest {
 }
 
 /// How the host sends a session's stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct StreamOptions {
     /// The bitrate the host aims for, in bits per second: it climbs there as fast as the network shows room, and never
     /// above.
     pub max_bitrate: Integer,
     /// The most frames a second the video may have; absent leaves it to the host, which sends up to 60.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_fps: Option<Integer>,
     /// How many frame intervals one frame may take to cross the network. At 1 a sudden scroll stays on time and blurs
@@ -714,10 +790,27 @@ pub struct StreamOptions {
     pub fits_content: bool,
     /// The host sends the Mac's sound. Off, it sends none, so a muted phone doesn't pay for sound it throws away.
     pub audio: bool,
+    /// What the stream shows in place of the display, whatever is in front there. While the porthole has no picture of
+    /// it the stream shows the display, and changes over by itself once it does.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub porthole: Option<PortholeView>,
+}
+
+/// A picture behind a porthole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[serde(deny_unknown_fields)]
+pub struct PortholeView {
+    /// The porthole's ID.
+    pub id: String,
+    /// Which of its pictures, as the porthole names them: a simulator's UDID.
+    pub item: String,
 }
 
 /// How the host shows a session's display.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DisplayMode {
     /// A stage below the menu bar that the window shown fills.
     Windowed,
@@ -730,7 +823,8 @@ pub enum DisplayMode {
 
 /// 2D integer dimensions: points for the session's stage viewport (`DisplayRequest.size`, `sessionReady`, `display`),
 /// and pixels for encoded video (`StreamQuality.size`, `CameraWant.size`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct DisplaySize {
     pub width: Integer,
@@ -738,7 +832,8 @@ pub struct DisplaySize {
 }
 
 /// A device's `_remotepairing._tcp` advert as it announces it on its own network (`bridgeDevice`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct PairingAdvert {
     /// The service's instance name.
@@ -749,7 +844,8 @@ pub struct PairingAdvert {
 }
 
 /// The video as the host encodes it now.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct StreamQuality {
     /// The encoder's target, in bits per second.
@@ -766,7 +862,8 @@ pub struct StreamQuality {
 }
 
 /// Whose login password `ControlResponse.passwordRequired` asks for, as the phone shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct MacUser {
     /// The full name, else the account name.
@@ -780,7 +877,8 @@ pub struct MacUser {
 
 /// The frontmost Mac app's menu bar: only the top-level titles. A menu's items are fetched when the phone opens it, so
 /// enabled states and checkmarks are as fresh as on the Mac.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct MenuBar {
     /// The app the menus belong to; requests carry it back so a press never lands in an app that came forward since.
@@ -793,29 +891,31 @@ pub struct MenuBar {
 
 /// One menu item. Items are addressed by their index path in their menu: the item's index there, then in each submenu
 /// on the way down, separators included.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct MenuItem {
     pub title: String,
-    #[uniffi(default = true)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = true))]
     pub is_enabled: bool,
     /// The checkmark or other mark shown before the title (AXMenuItemMarkChar).
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<String>,
     /// The key equivalent as macOS shows it, for example "⌥⌘N".
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
     /// Nil for a leaf item.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submenu: Option<Vec<MenuItem>>,
 }
 
 /// What the phone's launcher shows: the Mac's open windows, the apps in its Dock, then every app that can be opened.
 /// Icons and window thumbnails follow as `appIcon` and `windowThumbnail` blobs, so the list appears at once.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct LauncherContents {
     /// Front to back.
@@ -827,12 +927,13 @@ pub struct LauncherContents {
     pub apps: Vec<LauncherApp>,
     /// Why the list is incomplete: `accessibility` when the host can't open windows, `screenRecording` when it can't
     /// show their previews.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<Failure>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct LauncherWindow {
     /// The CGWindowID.
@@ -848,19 +949,21 @@ pub struct LauncherWindow {
     pub height: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct DockApp {
     pub path: String,
     pub name: String,
     pub is_running: bool,
     /// What the Dock's badge on the app says, such as an unread count.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct LauncherApp {
     /// The bundle path, for example "/System/Applications/Notes.app".
@@ -873,7 +976,8 @@ pub struct LauncherApp {
 
 /// One logical item or group on the frontmost app's Touch Bar, ordered left to right (`Host/Protocol/v1.md`, section
 /// 5.3).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(deny_unknown_fields)]
 pub enum TouchBarItem {
     /// One button or a segmented cluster sharing a capsule.
@@ -885,50 +989,53 @@ pub enum TouchBarItem {
 }
 
 /// One pressable Touch Bar control, segment, or scrubber choice.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct TouchBarButton {
     /// Raw index path into `AXFunctionRowTopLevelElements` and `AXChildren` on the host.
     pub path: Vec<Integer>,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
     /// Optional 24-bit sRGB color (`0xRRGGBB`), for color swatches and color wells.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u32>,
-    #[uniffi(default = true)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = true))]
     pub is_enabled: bool,
-    #[uniffi(default = false)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub is_selected: bool,
 }
 
 /// A continuous value slider on the Touch Bar, normalized to `0...1`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct TouchBarSlider {
     pub path: Vec<Integer>,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
     pub value: f64,
     /// Optional 24-bit sRGB channel tint (`0xRRGGBB`).
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u32>,
-    #[uniffi(default = true)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = true))]
     pub is_enabled: bool,
 }
 
 /// Where the text input focus is in on the Mac, so the phone can bring up its keyboard and keep the input clear of it.
 /// Rects are on the phone's display, in fractions of its width and height from its top-left.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct TextInputState {
     pub frame: CgRect,
@@ -938,7 +1045,8 @@ pub struct TextInputState {
 }
 
 /// A thread of an agent provider, as the client lists and shows it (`Host/Protocol/v1.md`, section 5.3).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentThread {
     /// The provider, such as `"codex"` or `"claude"`.
@@ -946,97 +1054,193 @@ pub struct AgentThread {
     /// The provider's own thread identifier.
     pub id: String,
     pub title: String,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// Unix epoch seconds of the most recent update.
     pub updated_at: i64,
     /// Bundle path of the desktop app that shows the thread, keyed like `LauncherApp.path` so its icon applies directly.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_path: Option<String>,
-    /// The phone can't send input to the thread: a terminal or the TUI has it, or the provider is read-only for now.
+    /// The phone can't send input to the thread: a terminal or the TUI has it, or the provider is read-only for now. One
+    /// that is worked on `elsewhere` isn't read-only for that alone, as its prompts are queued.
     pub read_only: bool,
     pub settings: AgentSettings,
     pub status: AgentStatus,
+    /// The thread is read-only because its agent is open in a terminal. `ThreadAction.takeOver` ends the agent there.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub in_terminal: bool,
+    /// Capabilities declared for this thread. Clients show only declared actions.
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<AgentCapability>,
+    /// Thread/provider-scoped declarative configuration options (for example approval policy or permission mode).
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_options: Vec<AgentConfigOption>,
 }
 
 /// How a thread runs: the thread's current settings in `AgentThread`, and the client's choice in `ThreadAction.prompt`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentSettings {
     /// The model's id, as `AgentModel.id` gives it.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The reasoning effort, one of the model's `efforts`; nil when the model has none.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// The service tier's id, one of the model's `tiers`; nil for the standard tier.
-    #[uniffi(default = None)]
+    /// Selected values for declarative `AgentConfigOption`s, keyed by `AgentConfigOption.id`.
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<AgentSettingValue>,
+}
+
+/// One generic key-value setting inside `AgentSettings.options`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[serde(deny_unknown_fields)]
+pub struct AgentSettingValue {
+    pub key: String,
+    pub value: String,
+}
+
+/// Actions an agent provider or thread supports. Clients render only declared capabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum AgentCapability {
+    Rename,
+    Fork,
+    Compact,
+    Review,
+    TakeOver,
+    Revert,
+    Images,
+    Unqueue,
+}
+
+/// Standard semantic role for a declarative agent config option, letting clients pick localized labels and icons
+/// without hardcoding provider names. Provider-specific options use `Custom` with `label`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum AgentOptionRole {
+    Speed,
+    Approval,
+    Permissions,
+    Custom,
+}
+
+/// One selectable value of an `AgentConfigOption`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[serde(deny_unknown_fields)]
+pub struct AgentOptionChoice {
+    /// Stable wire value placed in `AgentSettingValue.value`.
+    pub id: String,
+    /// Display name from the host/plugin (used directly for custom options or unknown choice IDs).
+    pub name: String,
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tier: Option<String>,
-    /// The approval policy. Only Codex threads have one.
-    #[uniffi(default = None)]
+    pub detail: Option<String>,
+}
+
+/// Declarative configuration option declared by a host plugin on a thread, provider, or model (e.g. speed tier,
+/// approval policy, permission mode, or any future agent-specific setting).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[serde(deny_unknown_fields)]
+pub struct AgentConfigOption {
+    /// Stable key matched against `AgentSettings.options` (e.g. `"tier"`, `"approval"`, `"permission_mode"`).
+    pub id: String,
+    pub role: AgentOptionRole,
+    /// Host-provided display label (used for `Custom` or as fallback).
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval: Option<Approval>,
-    /// The permission mode. Only Claude threads have one; nil in a thread's settings when its mode is one the phone
-    /// doesn't offer, and in a prompt for the mode the thread has.
-    #[uniffi(default = None)]
+    pub label: Option<String>,
+    pub choices: Vec<AgentOptionChoice>,
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_mode: Option<PermissionMode>,
+    pub default_value: Option<String>,
 }
 
 /// What a thread is doing now, and what it waits for.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentStatus {
     pub state: ThreadState,
     /// The item in progress, without its output. A running thread with no current item is thinking or between steps.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<AgentItem>,
     /// The error when the thread `failed`; the provider's reason when it waits on something without requests.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// What the phone answers. Only while the thread is `waiting`.
     pub requests: Vec<AgentRequest>,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<AgentUsage>,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<AgentGoal>,
+    /// Another program on the host, such as the desktop app, is at work on the thread: the phone can't stop or steer it.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub elsewhere: bool,
+    /// The prompts the agent hasn't read yet, in the order they go out. The host holds them while the thread is worked on
+    /// `elsewhere` or once they have a `failure`; otherwise the agent has them already, and `unqueue` doesn't reach them.
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    pub queued: Vec<QueuedPrompt>,
+}
+
+/// A prompt that waits for the agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[serde(deny_unknown_fields)]
+pub struct QueuedPrompt {
+    /// The host's own identifier, for `ThreadAction.unqueue`.
+    pub id: String,
+    pub text: String,
+    /// Why it couldn't be sent. It stays queued, and goes out with the thread's next prompt.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
 }
 
 /// The context window in use: the last turn's tokens, against the model's window when it is known.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentUsage {
     pub used: i64,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<i64>,
 }
 
 /// The thread's goal, shown only; the phone doesn't set one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentGoal {
     pub objective: String,
     /// The provider's word for the goal's state, shown as it is.
     pub status: String,
     pub tokens_used: i64,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_budget: Option<i64>,
 }
 
 /// One entry of a thread: a message, a command, an edit, a tool call, a plan, a notice. A later item with the same `id`
 /// replaces the earlier one in place.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentItem {
     /// The provider's own identifier for the entry.
@@ -1045,18 +1249,18 @@ pub struct AgentItem {
     pub state: ItemState,
     /// The main text: a command, a tool's name, the words of a message, a plan, or a notice.
     pub text: String,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// Command output, a diff, or a tool's result, which can be long; the host cuts it at 64 KiB.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
     /// The files an edit changes, by name.
     pub files: Vec<String>,
     /// Image paths, to fetch with `ThreadAction.fetchImage`.
     pub images: Vec<String>,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     /// The steps of a `todo` item.
@@ -1064,7 +1268,8 @@ pub struct AgentItem {
 }
 
 /// One step of a plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentTodo {
     pub text: String,
@@ -1073,24 +1278,25 @@ pub struct AgentTodo {
 }
 
 /// Something the phone must answer before the thread goes on: an approval, a question, a form or a link.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentRequest {
     /// Made by the host, unique; the phone sends it back to answer and nothing else identifies the request.
     pub id: String,
     pub kind: RequestKind,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<String>,
     /// One line: the command, the file's purpose, the tool's name, the plan's title, a form's heading, or a link's text.
     pub text: String,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// The files, the paths and hosts it reaches, or a link's address.
     pub targets: Vec<String>,
     /// The rule an `allowAlways` saves, shown to the person before they choose it.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
     /// The buttons, never empty. Their labels follow from the kind and the decision.
@@ -1098,13 +1304,14 @@ pub struct AgentRequest {
     /// The fields of a question or a form, in order.
     pub questions: Vec<AgentQuestion>,
     /// Unix epoch milliseconds when the provider resolves the request on its own; the request goes away then.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<i64>,
 }
 
 /// One field of a question or a form. Choice, text, number and bool share it; the fields that don't apply stay empty.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentQuestion {
     pub kind: FieldKind,
@@ -1121,85 +1328,77 @@ pub struct AgentQuestion {
     /// The person must answer before submitting.
     pub required: bool,
     /// The value the field starts with: `"true"` or `"false"` for a bool.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     /// A `number` field's range.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<f64>,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
     /// Other limits the phone shows and checks before submitting, such as a length or a format.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
 /// One choice of a `choice` field.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentChoice {
     pub label: String,
     /// What the answer carries when this choice is picked.
     pub value: String,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// A preview of the choice, shown while it is picked: the provider's own text, such as a code snippet.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
 }
 
-/// A model a provider offers, with the reasoning efforts and service tiers it supports.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+/// A model a provider offers, with the reasoning efforts and model-scoped declarative options it supports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentModel {
     /// The value `settings.model` takes.
     pub id: String,
     pub name: String,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     pub is_default: bool,
     /// The reasoning efforts the model supports; empty hides the effort choice.
     pub efforts: Vec<String>,
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<String>,
-    /// The service tiers the model supports; empty hides the speed choice.
-    pub tiers: Vec<AgentTier>,
-    #[uniffi(default = None)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_tier: Option<String>,
-}
-
-/// A service tier, such as a faster one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-#[serde(deny_unknown_fields)]
-pub struct AgentTier {
-    pub id: String,
-    pub name: String,
-    #[uniffi(default = None)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
+    /// Model-scoped declarative configuration options (for example speed tier).
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<AgentConfigOption>,
 }
 
 /// What a code review covers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
 pub struct AgentReviewTarget {
     pub kind: ReviewKind,
     /// A branch name, a commit's sha, or the custom instructions; nil for `uncommitted`.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
 
 /// Whether a thread has a turn running, or what the last turn ended with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ThreadState {
     /// No turn is running, and the last one didn't fail.
     Idle,
@@ -1212,7 +1411,8 @@ pub enum ThreadState {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ItemKind {
     User,
     Assistant,
@@ -1227,7 +1427,8 @@ pub enum ItemKind {
     Compaction,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ItemState {
     /// Waiting for an answer.
     Pending,
@@ -1237,7 +1438,8 @@ pub enum ItemState {
     Denied,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RequestKind {
     Command,
     Edit,
@@ -1252,7 +1454,8 @@ pub enum RequestKind {
 }
 
 /// An answer to a request, and the label of its button. The same value means both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Decision {
     Allow,
     AllowSession,
@@ -1261,7 +1464,8 @@ pub enum Decision {
     Cancel,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FieldKind {
     Choice,
     Text,
@@ -1269,25 +1473,8 @@ pub enum FieldKind {
     Bool,
 }
 
-/// When the provider asks before it runs a command or changes a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
-pub enum Approval {
-    Untrusted,
-    OnRequest,
-    Never,
-}
-
-/// What Claude does without asking: `Manual` asks before edits and commands, `AcceptEdits` makes edits on its own, `Plan`
-/// only plans until its plan is approved, and `Auto` lets a classifier answer in the person's place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
-pub enum PermissionMode {
-    Manual,
-    AcceptEdits,
-    Plan,
-    Auto,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ReviewKind {
     Uncommitted,
     Branch,
@@ -1334,6 +1521,7 @@ mod tests {
             frame_spread: Integer(1),
             fits_content: true,
             audio: true,
+            porthole: None,
         }
     }
 
@@ -1379,9 +1567,10 @@ mod tests {
             settings: AgentSettings {
                 model: Some("gpt-5".into()),
                 effort: Some("high".into()),
-                tier: Some("fast".into()),
-                approval: Some(Approval::OnRequest),
-                permission_mode: None,
+                options: vec![
+                    AgentSettingValue { key: "tier".into(), value: "fast".into() },
+                    AgentSettingValue { key: "approval".into(), value: "on-request".into() },
+                ],
             },
             status: AgentStatus {
                 state: ThreadState::Waiting,
@@ -1454,7 +1643,31 @@ mod tests {
                     tokens_used: 1_000,
                     token_budget: None,
                 }),
+                elsewhere: true,
+                queued: vec![QueuedPrompt { id: "q_1".into(), text: "Then tag it".into(), failure: Some(Failure::ReadOnly {}) }],
             },
+            in_terminal: true,
+            capabilities: vec![
+                AgentCapability::Rename,
+                AgentCapability::Fork,
+                AgentCapability::Compact,
+                AgentCapability::Review,
+                AgentCapability::TakeOver,
+                AgentCapability::Revert,
+                AgentCapability::Images,
+                AgentCapability::Unqueue,
+            ],
+            config_options: vec![AgentConfigOption {
+                id: "approval".into(),
+                role: AgentOptionRole::Approval,
+                label: None,
+                choices: vec![
+                    AgentOptionChoice { id: "untrusted".into(), name: "Untrusted".into(), detail: None },
+                    AgentOptionChoice { id: "on-request".into(), name: "On request".into(), detail: None },
+                    AgentOptionChoice { id: "never".into(), name: "Never".into(), detail: None },
+                ],
+                default_value: Some("on-request".into()),
+            }],
         }
     }
 
@@ -1470,8 +1683,8 @@ mod tests {
             ControlRequest::RequestCode { client: ClientInfo { name: "Mate".into(), kind: DeviceKind::Harmony } },
             ControlRequest::RequestCode { client: ClientInfo { name: "Mac".into(), kind: DeviceKind::Mac } },
             ControlRequest::RequestCode { client: ClientInfo { name: "PC".into(), kind: DeviceKind::Pc } },
-            ControlRequest::PasskeyCommit { round: Integer(0), commitment: vec![1; 32] },
-            ControlRequest::PasskeyReveal { round: Integer(19), nonce: vec![2; 32] },
+            ControlRequest::CodeExchange { message: vec![1; 33] },
+            ControlRequest::CodeConfirm { confirmation: vec![2; 32] },
             ControlRequest::Authenticate {
                 password: "hunter2".into(),
                 client: ClientInfo { name: "Pad".into(), kind: DeviceKind::Ipad },
@@ -1494,6 +1707,10 @@ mod tests {
                 frame_spread: Integer(4),
                 fits_content: false,
                 audio: false,
+                porthole: Some(PortholeView {
+                    id: "simulators".into(),
+                    item: "6A1C2E0B-5D7F-4E8A-9B3C-2F1D0E4A7C9B".into(),
+                }),
             }),
             ControlRequest::Text("héllo".into()),
             ControlRequest::LeaveTextInput {},
@@ -1532,9 +1749,7 @@ mod tests {
                 settings: AgentSettings {
                     model: Some("gpt-5".into()),
                     effort: Some("high".into()),
-                    tier: None,
-                    approval: Some(Approval::OnRequest),
-                    permission_mode: None,
+                    options: vec![AgentSettingValue { key: "approval".into(), value: "on-request".into() }],
                 },
             }),
             thread(ThreadAction::Prompt {
@@ -1543,9 +1758,7 @@ mod tests {
                 settings: AgentSettings {
                     model: None,
                     effort: None,
-                    tier: None,
-                    approval: None,
-                    permission_mode: Some(PermissionMode::Plan),
+                    options: vec![AgentSettingValue { key: "permission_mode".into(), value: "plan".into() }],
                 },
             }),
             thread(ThreadAction::Answer {
@@ -1568,9 +1781,12 @@ mod tests {
             thread(ThreadAction::Review { target: AgentReviewTarget { kind: ReviewKind::Branch, text: Some("main".into()) } }),
             thread(ThreadAction::FetchImage { path: "/tmp/a.png".into() }),
             thread(ThreadAction::TerminalInput { item: "cmd_1".into(), text: "y\n".into() }),
+            thread(ThreadAction::Unqueue { prompt: "q_1".into() }),
+            thread(ThreadAction::TakeOver {}),
             ControlRequest::FetchModels { provider: "codex".into() },
             ControlRequest::Leave {},
             ControlRequest::SetPasteboard { text: "从手机复制".into() },
+            ControlRequest::Porthole { id: "simulators".into(), message: vec![0xA1, 0x00, 0xA0] },
             ControlRequest::BridgeDevice(PairingAdvert {
                 name: "6A1C2E0B-5D7F-4E8A-9B3C-2F1D0E4A7C9B".into(),
                 port: 49152,
@@ -1599,14 +1815,15 @@ mod tests {
                     controller: Some("iPad".into()),
                     locked: Some(user()),
                     update: Some("0.1.8".into()),
+                    portholes: vec![],
                 },
             },
             ControlResponse::PairingRequired {},
             ControlResponse::PasswordRequired { user: user() },
             ControlResponse::PasswordRejected {},
             ControlResponse::EnterCode {},
-            ControlResponse::PasskeyCommit { round: Integer(3), commitment: vec![3; 32] },
-            ControlResponse::PasskeyReveal { round: Integer(3), nonce: vec![4; 32] },
+            ControlResponse::CodeExchange { message: vec![3; 33] },
+            ControlResponse::CodeConfirm { confirmation: vec![4; 32] },
             ControlResponse::CodeRejected { reason: CodeRejection::Wrong },
             ControlResponse::CodeRejected { reason: CodeRejection::TooSoon },
             ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::WrongPassword },
@@ -1744,8 +1961,21 @@ mod tests {
                     is_default: true,
                     efforts: vec!["low".into(), "high".into()],
                     default_effort: Some("low".into()),
-                    tiers: vec![AgentTier { id: "fast".into(), name: "Fast".into(), detail: None }],
-                    default_tier: None,
+                    options: vec![AgentConfigOption {
+                        id: "tier".into(),
+                        role: AgentOptionRole::Speed,
+                        label: None,
+                        choices: vec![AgentOptionChoice { id: "fast".into(), name: "Fast".into(), detail: None }],
+                        default_value: None,
+                    }],
+                }],
+                capabilities: vec![AgentCapability::Rename, AgentCapability::Fork],
+                config_options: vec![AgentConfigOption {
+                    id: "sandbox".into(),
+                    role: AgentOptionRole::Custom,
+                    label: Some("Sandbox".into()),
+                    choices: vec![AgentOptionChoice { id: "read-only".into(), name: "Read-only".into(), detail: None }],
+                    default_value: Some("read-only".into()),
                 }],
             },
             ControlResponse::ThreadError {
@@ -1757,6 +1987,7 @@ mod tests {
             ControlResponse::AuthPrompt { text: Some("“Safari”正在尝试自动填充密码。".into()) },
             ControlResponse::AuthPrompt { text: None },
             ControlResponse::Pasteboard { text: "Copied on the Mac".into() },
+            ControlResponse::Porthole { id: "simulators".into(), message: vec![0xA1, 0x00, 0xA0] },
         ]
     }
 
@@ -1819,8 +2050,8 @@ mod tests {
 
     #[test]
     fn byte_fields_are_byte_strings() {
-        let commit = ControlRequest::PasskeyCommit { round: Integer(1), commitment: vec![0xFB, 0xFF] };
-        assert_eq!(commit.encode(), [0xA1, 0x01, 0xA2, 0x00, 0x01, 0x01, 0x42, 0xFB, 0xFF]);
+        let exchange = ControlRequest::CodeExchange { message: vec![0xFB, 0xFF] };
+        assert_eq!(exchange.encode(), [0xA1, 0x01, 0xA1, 0x00, 0x42, 0xFB, 0xFF]);
     }
 
     #[test]
@@ -1828,7 +2059,7 @@ mod tests {
         let prompt = thread(ThreadAction::Prompt {
             text: String::new(),
             images: vec![vec![0xFB, 0xFF]],
-            settings: AgentSettings { model: None, effort: None, tier: None, approval: None, permission_mode: None },
+            settings: AgentSettings { model: None, effort: None, options: Vec::new() },
         });
         let bytes = prompt.encode();
         assert!(bytes.windows(4).any(|window| window == [0x81, 0x42, 0xFB, 0xFF]));
@@ -1856,7 +2087,7 @@ mod tests {
     fn requests_are_allowed_only_in_their_phases() {
         use RelayPhase::*;
         let phases = |request: ControlRequest| request.phases();
-        assert_eq!(phases(ControlRequest::PasskeyCommit { round: Integer(0), commitment: Vec::new() }), [Admission]);
+        assert_eq!(phases(ControlRequest::CodeExchange { message: Vec::new() }), [Admission]);
         assert_eq!(phases(ControlRequest::RequestPairing {}), [Admission, Admitted]);
         assert_eq!(phases(ControlRequest::BeginSession { options: options(), role: SessionRole::Control }), [Admitted]);
         assert_eq!(phases(ControlRequest::Leave {}), [Admitted, Starting, Session]);
@@ -1933,11 +2164,11 @@ mod tests {
 
     #[test]
     fn an_unknown_field_inside_a_model_is_refused() {
-        let mut hello = vec![0xA1, 0x00, 0xA1, 0x00, 0xA5, 0x00, 0x66];
+        let mut hello = vec![0xA1, 0x00, 0xA1, 0x00, 0xA6, 0x00, 0x66];
         hello.extend_from_slice(b"Studio");
         hello.extend([0x01, 0x00, 0x02, 0x65]);
         hello.extend_from_slice(b"0.1.7");
-        hello.extend([0x03, 0x81, 0x00, 0x04, 0x80]);
+        hello.extend([0x03, 0x81, 0x00, 0x04, 0x80, 0x08, 0x80]);
         assert_eq!(
             ControlResponse::decode(&hello).unwrap(),
             ControlResponse::Hello {
@@ -1950,11 +2181,12 @@ mod tests {
                     controller: None,
                     locked: None,
                     update: None,
+                    portholes: vec![],
                 },
             }
         );
         let mut unknown = hello.clone();
-        unknown[4] = 0xA6;
+        unknown[4] = 0xA7;
         unknown.extend([0x09, 0x02]);
         assert!(ControlResponse::decode(&unknown).is_err());
     }

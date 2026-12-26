@@ -6,13 +6,14 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pinnace_ffi::trust::pairing_code_interval;
+use pinnace_protocol::trust::pairing_code_interval;
 use pinnace_host_common::Approved;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::host::Host;
+use crate::remote;
 
 pub const PORT: u16 = 5989;
 const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
@@ -20,11 +21,14 @@ const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Serialize)]
 struct State<'a> {
     name: &'a str,
+    via: &'a str,
     key: &'a str,
     pairing: Option<Pairing>,
     approved: Vec<Approved>,
     /// The keys of the devices connected and let in.
     connected: Vec<String>,
+    #[serde(flatten)]
+    reach: remote::State,
 }
 
 #[derive(Serialize)]
@@ -48,7 +52,11 @@ enum Command {
     ClosePairing,
     Remove { key: String },
     Rename { key: String, name: String },
+    /// Lets the app turn wireless debugging on by itself, to start the host over it with nobody at the device.
+    AllowWirelessDebugging,
     Quit,
+    #[serde(untagged)]
+    Reach(remote::Command),
 }
 
 pub async fn serve(host: Arc<Host>, token: String) {
@@ -96,11 +104,22 @@ fn run(host: &Host, command: Command) {
             host.trust.remove(&key);
         }
         Command::Rename { key, name } => host.trust.rename(&key, &name),
+        Command::Reach(command) => host.reach.run(command),
+        Command::AllowWirelessDebugging => {
+            tokio::spawn(allow_wireless_debugging());
+        }
         Command::Quit => {
             log::info!("Stopping, as the app asked");
             std::process::exit(0);
         }
     }
+}
+
+/// `WRITE_SECURE_SETTINGS`, which the shell may grant and no dialog can.
+async fn allow_wireless_debugging() {
+    let grant = ["grant", "app.pinnace.host", "android.permission.WRITE_SECURE_SETTINGS"];
+    let output = tokio::process::Command::new("/system/bin/pm").args(grant).output().await;
+    log::info!("Let the app turn on wireless debugging: {output:?}");
 }
 
 fn state(host: &Host) -> String {
@@ -116,6 +135,53 @@ fn state(host: &Host) -> String {
     let mut connected: Vec<_> = host.connections.connected().into_iter().filter_map(|connected| connected.key).collect();
     connected.sort();
     connected.dedup();
-    let state = State { name: &host.computer_name, key: &host.key, pairing, approved: host.trust.approved(), connected };
+    let state = State {
+        name: &host.computer_name,
+        via: &host.via,
+        key: &host.key,
+        pairing,
+        approved: host.trust.approved(),
+        connected,
+        reach: host.reach.state(),
+    };
     serde_json::to_string(&state).expect("plain data") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::Command::*;
+
+    #[test]
+    fn the_apps_commands_are_read() {
+        let read = |line| serde_json::from_str::<Command>(line).unwrap();
+        assert!(matches!(read(r#"{"command":"open_pairing"}"#), Command::OpenPairing));
+        assert!(matches!(read(r#"{"command":"allow_wireless_debugging"}"#), Command::AllowWirelessDebugging));
+        let reach = |line| match read(line) {
+            Command::Reach(command) => command,
+            _ => panic!("{line}"),
+        };
+        assert!(matches!(
+            reach(r#"{"command":"show_address","ip":"192.0.2.1","shown":false}"#),
+            ShowAddress { ip, shown: false } if ip == "192.0.2.1"
+        ));
+        assert!(matches!(
+            reach(r#"{"command":"tailscale_sign_in"}"#),
+            TailscaleSignIn { server: None, auth_key: None }
+        ));
+        assert!(matches!(
+            reach(r#"{"command":"tailscale_sign_in","server":"https://example.com","auth_key":"key"}"#),
+            TailscaleSignIn { server: Some(server), auth_key: Some(key) } if server == "https://example.com" && key == "key"
+        ));
+        assert!(matches!(reach(r#"{"command":"tailscale_sign_out"}"#), TailscaleSignOut));
+        assert!(matches!(reach(r#"{"command":"cloudflare_confirm"}"#), CloudflareConfirm));
+        assert!(matches!(reach(r#"{"command":"cloudflare_turn_on"}"#), CloudflareTurnOn));
+        assert!(matches!(reach(r#"{"command":"cloudflare_cancel"}"#), CloudflareCancel));
+        assert!(matches!(
+            reach(r#"{"command":"cloudflare_turn_off","delete_database":true}"#),
+            CloudflareTurnOff { delete_database: true }
+        ));
+        assert!(matches!(reach(r#"{"command":"cloudflare_usage"}"#), CloudflareUsage));
+        assert!(matches!(reach(r#"{"command":"probe_network"}"#), ProbeNetwork));
+    }
 }

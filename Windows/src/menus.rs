@@ -11,7 +11,7 @@
 
 use std::time::{Duration, Instant};
 
-use pinnace_ffi::codec::{Failure, MenuItem};
+use pinnace_protocol::codec::{Failure, MenuItem};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{

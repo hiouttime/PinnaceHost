@@ -8,10 +8,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
-use pinnace_ffi::codec::{
+use pinnace_protocol::codec::{
     DisplaySize, Integer, ReceiverReport, StreamQuality, VideoCodec, VideoHeader,
 };
-use pinnace_ffi::rate::{RateControl, frame_rate};
+use pinnace_protocol::rate::{RateControl, frame_rate};
 use pinnace_ffi::{Connection, Frame};
 use tokio::sync::mpsc;
 

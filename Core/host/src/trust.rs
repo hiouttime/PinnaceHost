@@ -9,8 +9,8 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pinnace_ffi::codec::{AuthenticationFailure, ClientInfo, UnlockFailure};
-use pinnace_ffi::trust::{CodeAttempt, LoginPassword, PairingGate, PairingWindow};
+use pinnace_protocol::codec::{AuthenticationFailure, ClientInfo, UnlockFailure};
+use pinnace_protocol::trust::{CodeAttempt, LoginPassword, PairingGate, PairingWindow};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 

@@ -1,26 +1,84 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use pinnace_core::wire::UpdateStage;
-use pinnace_ffi::{Listener, UpdateRequest};
+use pinnace_core::wire::{Channel, UpdateStage};
+use pinnace_ffi::{Frame, Listener, UpdateRequest};
+use pinnace_host_common::agents::{AgentEventSink, AgentHub, DefaultAgentPlatform};
 use pinnace_host_common::{Connections, Trust};
+use pinnace_protocol::codec::ControlResponse;
+use tokio::sync::mpsc;
 
 use crate::platform::Platform;
+use crate::remote::Reach;
 use crate::session;
 use crate::stage::Stage;
+
+struct BroadcastSink(Weak<Host>);
+
+impl AgentEventSink for BroadcastSink {
+    fn send(&self, response: ControlResponse) {
+        if let Some(host) = self.0.upgrade() {
+            host.broadcast_control(response);
+        }
+    }
+}
 
 pub struct Host {
     pub key: String,
     pub computer_name: String,
+    /// What started this host, for the app to say.
+    pub via: String,
     pub trust: Arc<Trust>,
     pub platform: Arc<Platform>,
-    pub connections: Connections,
+    pub connections: Arc<Connections>,
+    pub reach: Arc<Reach>,
     pub stage: Arc<Stage>,
+    pub agents: Arc<AgentHub>,
+    admitted: Mutex<HashMap<u64, mpsc::UnboundedSender<Frame>>>,
 }
 
 impl Host {
-    pub fn new(key: String, computer_name: String, trust: Arc<Trust>, platform: Arc<Platform>) -> Arc<Self> {
+    pub fn new(
+        key: String,
+        computer_name: String,
+        via: String,
+        trust: Arc<Trust>,
+        platform: Arc<Platform>,
+        connections: Arc<Connections>,
+        reach: Arc<Reach>,
+    ) -> Arc<Self> {
         let stage = Stage::new(Arc::clone(&platform));
-        Arc::new(Host { key, computer_name, trust, platform, connections: Connections::new(), stage })
+        let agents = AgentHub::new(Arc::new(DefaultAgentPlatform), None);
+        let host = Arc::new(Host {
+            key,
+            computer_name,
+            via,
+            trust,
+            platform,
+            connections,
+            reach,
+            stage,
+            agents,
+            admitted: Mutex::new(HashMap::new()),
+        });
+        host.agents.set_sender(Arc::new(BroadcastSink(Arc::downgrade(&host))));
+        host
+    }
+
+    pub fn register_session(&self, id: u64, tx: mpsc::UnboundedSender<Frame>) {
+        self.admitted.lock().unwrap_or_else(PoisonError::into_inner).insert(id, tx);
+    }
+
+    pub fn unregister_session(&self, id: u64) {
+        self.admitted.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+    }
+
+    pub fn broadcast_control(&self, response: ControlResponse) {
+        let frame = Frame { channel: Channel::Control, payload: response.encode(), took_us: 0, lost: 0 };
+        let senders: Vec<_> = self.admitted.lock().unwrap_or_else(PoisonError::into_inner).values().cloned().collect();
+        for tx in senders {
+            let _ = tx.send(frame.clone());
+        }
     }
 
     pub async fn serve(self: Arc<Self>, listener: Arc<Listener>) -> anyhow::Result<()> {

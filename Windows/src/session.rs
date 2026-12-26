@@ -7,14 +7,27 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
-use pinnace_ffi::codec::{
+use pinnace_protocol::codec::{
     AudioCodec, AuthenticationFailure, Blob, ControlRequest, ControlResponse, Controller, DisplayMode, Failure,
     HostFeature, HostInfo, HostPlatform, InputEvent, MacUser, MenuSource, RelayPhase as Phase, SessionOptions,
-    SessionRole, UnlockFailure, UnlockTarget, VideoCodec, decode_input, decode_receiver_report, decode_request,
+    SessionRole, ThreadAction, UnlockFailure, UnlockTarget, VideoCodec, decode_input, decode_receiver_report,
+    decode_request,
 };
 use pinnace_ffi::{Connection, Frame};
+use pinnace_host_common::agents::AgentReplySink;
 use pinnace_host_common::{ADMISSION_TIMEOUT, Admission, CLOSING_TIMEOUT, Step, request_name, unserved};
 use tokio::sync::{mpsc, watch};
+
+struct SessionReplySink(mpsc::UnboundedSender<Frame>);
+
+impl AgentReplySink for SessionReplySink {
+    fn control(&self, response: ControlResponse) {
+        let _ = self.0.send(control_frame(response));
+    }
+    fn blob(&self, blob: Blob) {
+        let _ = self.0.send(Frame { channel: Channel::Blob, payload: blob.encode(), took_us: 0, lost: 0 });
+    }
+}
 
 use crate::audio::Audio;
 use crate::capture::Stage;
@@ -417,10 +430,40 @@ impl Session {
                 };
                 self.send_control(reply, false);
             }
+            ControlRequest::FetchThreads { provider } => {
+                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
+                tokio::spawn(async move {
+                    agents.fetch_threads(provider.as_deref(), reply.as_ref()).await;
+                });
+            }
+            ControlRequest::StartThread { provider, cwd } => {
+                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
+                tokio::spawn(async move {
+                    agents.start_thread(&provider, cwd, reply.as_ref()).await;
+                });
+            }
+            ControlRequest::FetchModels { provider } => {
+                let (agents, reply) = (Arc::clone(&self.host.agents), Arc::new(SessionReplySink(self.control.clone())));
+                tokio::spawn(async move {
+                    agents.fetch_models(&provider, reply.as_ref()).await;
+                });
+            }
+            ControlRequest::Thread { provider, id, action } => {
+                let reply: Arc<dyn AgentReplySink> = Arc::new(SessionReplySink(self.control.clone()));
+                let session_id = self.id.to_string();
+                if matches!(action, ThreadAction::Watch {}) {
+                    self.host.agents.watch(session_id, provider, id, reply);
+                } else {
+                    let agents = Arc::clone(&self.host.agents);
+                    tokio::spawn(async move {
+                        agents.thread_action(&session_id, &provider, &id, action, reply).await;
+                    });
+                }
+            }
             ControlRequest::CaptureFailed { source, reason } => log::info!("Client {} can't send its {source:?}: {reason:?}", self.id),
             // A host with no relay for a phone's developer tools ignores it (section 8).
             ControlRequest::BridgeDevice(_) => {}
-            // No Touch Bar, taskbar jump lists or agent provider yet: a client doesn't ask for what `hello` doesn't list,
+            // No Touch Bar or taskbar jump lists yet: a client doesn't ask for what `hello` doesn't list,
             // but one that does still hears an answer rather than waiting for one.
             other => {
                 log::info!("Client {} asked for {}, which this host doesn't serve yet", self.id, request_name(&other));
@@ -437,8 +480,8 @@ impl Session {
     fn take(&mut self, step: Step) {
         match step {
             Step::Send(response) => self.send_control(response, false),
-            Step::AskPassword(reveal) => {
-                self.send_control(reveal, false);
+            Step::AskPassword(confirmation) => {
+                self.send_control(confirmation, false);
                 let user = self.user();
                 self.send_control(ControlResponse::PasswordRequired { user }, false);
             }
@@ -459,16 +502,18 @@ impl Session {
     fn let_in(&mut self) {
         self.connection.admit();
         self.host.connections.admitted(self.id, &self.peer_key);
+        self.host.register_session(self.id, self.control.clone());
         self.offers_microphone = crate::microphone::available();
         let info = HostInfo {
             computer_name: self.host.computer_name.clone(),
             platform: HostPlatform::Windows,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             features: features(self.offers_microphone),
-            agent_providers: vec![],
+            agent_providers: self.host.agents.installed_providers(),
             controller: self.host.hub.operating_name(&self.peer_key),
             locked: crate::system::screen_locked().then(|| self.user()),
             update: self.host.updater.available(),
+            portholes: vec![],
         };
         self.send_control(ControlResponse::Hello { host: info }, false);
     }
@@ -874,6 +919,12 @@ impl Session {
     fn stop(&mut self) {
         self.stopped = true;
         self.admission.gone();
+        self.host.unregister_session(self.id);
+        let agents = Arc::clone(&self.host.agents);
+        let session_id = self.id.to_string();
+        tokio::spawn(async move {
+            agents.end_session(&session_id).await;
+        });
         if let Some(streamer) = self.streamer.take() {
             streamer.stop();
         }

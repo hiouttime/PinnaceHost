@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use pinnace_ffi::trust::LoginPassword;
+use pinnace_protocol::trust::LoginPassword;
 use pinnace_host_common::Vault;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{

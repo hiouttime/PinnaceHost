@@ -167,7 +167,7 @@ struct Started {
     key: String,
     tailnet: Arc<tailnet::Access>,
     /// Cloudflare, when this build has an OAuth client for it and the host listens.
-    remote: Option<Arc<pinnace_ffi::cloudflare::CloudflareRemote>>,
+    remote: Option<Arc<pinnace_protocol::cloudflare::CloudflareRemote>>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -317,7 +317,7 @@ fn first_instance(wait: Duration) -> bool {
 /// Loads this PC's key and paired devices, and starts listening, advertising and the pairing window's clock.
 async fn start(options: &Options) -> anyhow::Result<Started> {
     let identity = load_identity(&system::Sealed)?;
-    let key = identity.key();
+    let key = identity.key().to_owned();
     let password = match options.test_password.clone() {
         Some(password) => {
             let _ = TEST_PASSWORD.set(password);
@@ -334,7 +334,7 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
         move |text| hub.copied(text)
     });
     let mut bound = None;
-    let listening = match bind(identity, options.port, system::is_agent() || options.updated).await {
+    let listening = match bind(pinnace_ffi::Identity::from_core(identity), options.port, system::is_agent() || options.updated).await {
         Ok(listener) => {
             let port = listener.port();
             bound = Some(Arc::clone(&listener));

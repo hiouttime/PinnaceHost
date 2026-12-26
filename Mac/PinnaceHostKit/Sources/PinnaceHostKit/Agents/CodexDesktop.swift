@@ -1,13 +1,12 @@
 import AppKit
 import ApplicationServices
+import PinnaceCore
 
 /// The ChatGPT app's side of passing a Codex thread between it and Pinnace. The app's own app-server writes a thread the
 /// app showed, keeps it for hours, and lets go of it only when it is archived. The app offers no handoff to ask for, so
 /// this works its UI: deep links where it has them, its own shortcut and Accessibility where it doesn't.
 enum CodexDesktop {
   static let bundleID = "com.openai.codex"
-
-  static var isRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty }
 
   /// Settings' Archived chats item, in the languages it was seen in; the page has no deep link of its own.
   private static let archivedChatsTitles: Set = ["Archived chats", "已归档的聊天"] // l10n: not interface text
@@ -77,20 +76,21 @@ enum CodexDesktop {
   }
 
   private static func runningApp() throws -> NSRunningApplication {
-    guard AXIsProcessTrusted() else { throw AgentError.accessibilityRequired }
+    guard AXIsProcessTrusted() else { throw AgentError.AccessibilityRequired }
     guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else {
-      throw AgentError.actionFailed("The ChatGPT app isn't running")
+      throw AgentError.ActionFailed(detail: "The ChatGPT app isn't running")
     }
     return app
   }
 
   /// What `find` returns, asked every 100 ms for up to 5 s, as the app changes its UI asynchronously.
+  @discardableResult
   private static func poll<Found>(_ failure: String, _ find: () -> Found?) async throws -> Found {
     for _ in 0..<50 {
       if let found = find() { return found }
       try await Task.sleep(for: .milliseconds(100))
     }
-    throw AgentError.actionFailed(failure)
+    throw AgentError.ActionFailed(detail: failure)
   }
 }
 

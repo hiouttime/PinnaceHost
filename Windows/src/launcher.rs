@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use jpeg_encoder::{ColorType, Encoder};
-use pinnace_ffi::codec::{DockApp, LauncherApp, LauncherContents, LauncherWindow};
+use pinnace_protocol::codec::{DockApp, LauncherApp, LauncherContents, LauncherWindow};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, SIZE};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{

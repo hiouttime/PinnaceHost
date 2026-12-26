@@ -3,6 +3,7 @@ import ApplicationServices
 import Foundation
 import Observation
 import OSLog
+import PinnaceCore
 import PinnaceHostKit
 import PinnaceProtocol
 
@@ -24,7 +25,7 @@ final class HostModel {
   /// Displays ColorSync keeps that aren't connected, once there are enough to make apps hang coming forward; else 0.
   private(set) var disconnectedDisplays = 0
   private let launcher = AppLauncher()
-  private let agents = AgentHub()
+  private let agents = makeMacAgentHub()
   /// The Mac's own displays, Dock and keyboard layout while phones use it.
   private let desk = MacDesk()
   private let pointer = StagePointer()
@@ -42,6 +43,8 @@ final class HostModel {
   @ObservationIgnored private var authPrompt: AuthPromptFeed?
   /// Keeps the Mac's pasteboard and the operating phone's in step; made while a display session runs.
   @ObservationIgnored private var pasteboard: PasteboardFeed?
+  /// The simulator screen the operating phone last touched, which may still have fingers on it.
+  @ObservationIgnored private var touchedDevice: DeviceScreen?
   /// Makes `stage` while sessions begin without one; they all wait for it.
   private var stageMaking: Task<Void, Never>?
   /// Sessions waiting for `stage`, which leave the set if their phone goes meanwhile.
@@ -84,7 +87,7 @@ final class HostModel {
   @ObservationIgnored private(set) var remote: RemoteAccess?
   /// Optional; installed from the setup window.
   @ObservationIgnored let camera = CameraExtension()
-  /// Optional; installed from the setup window.
+  /// Optional; installed from the setup window or the panel's settings.
   @ObservationIgnored let microphone = MicrophoneDriver()
   @ObservationIgnored private let updater: HostUpdater
 
@@ -93,8 +96,8 @@ final class HostModel {
   func isBusy(except key: String?) async -> Bool {
     if !startingSessions.isEmpty || teardown != nil || trust?.isPairingOpen == true { return true }
     if viewers.values.contains(where: { $0.key != key }) || held.map({ $0.key != key }) == true { return true }
-    let watching = await agents.watchingSessions
-    return watching.contains { relayServer?.admittedKeys[$0] != key }
+    let watching = agents.watchingSessions()
+    return watching.contains { UUID(uuidString: $0).map { relayServer?.admittedKeys[$0] != key } ?? false }
   }
 
   init(updater: HostUpdater = HostUpdater()) {
@@ -122,14 +125,15 @@ final class HostModel {
         desk.followKeyboardFocus(on: stage)
       }
     )
-    Task { [weak self] in
-      await self?.agents.setSender { [weak self] response in
-        Task { @MainActor [weak self] in self?.relayServer?.broadcastAdmitted(response) }
-      }
-    }
+    agents.setSender(sink: AgentEventSinkBox { [weak self] response in
+      Task { @MainActor [weak self] in self?.relayServer?.broadcastAdmitted(response) }
+    })
     // Accessibility and Screen Recording are asked for in the setup window, not here.
     Task.detached(priority: .utility) { TouchBarSymbols.prepare() }
     relayFailure = trust == nil ? .keyUnavailable : nil
+    // A switch the last run left behind (it quit or crashed while a phone was connected) is given back before any phone
+    // can connect.
+    MicrophoneFeed.shared.restoreInput()
     if let trust {
       startRelay(trust: trust)
       tailscale = TailscaleAccess { [weak self] node in
@@ -193,6 +197,7 @@ final class HostModel {
         for id in self.startingSessions.union(self.viewers.keys) { await self.endSession(id: id, deliberate: true) }
         self.endHold(because: "quit")
         await self.teardown?.value
+        for porthole in portholes { await porthole.finish() }
       }
     }
   }
@@ -263,6 +268,7 @@ final class HostModel {
     // Whatever the last one held would stay held, under the new one's fingers.
     pointer.releaseButtons()
     keys.releaseModifiers()
+    touchedDevice?.end()
     controller = id
     announceController()
     tellController(.closeButton(rect: windows.closeButton))
@@ -311,7 +317,7 @@ final class HostModel {
   /// Ends session `id`. When the last one ends, its stage is put away: the windows back, and the Mac locked if a phone had
   /// unlocked it. A phone that dropped rather than left (not `deliberate`) holds that Mac for `holdTime` instead.
   func endSession(id: UUID, deliberate: Bool) async {
-    await agents.endSession(id)
+    await agents.endSession(sessionId: id.uuidString)
     guard let viewer = viewers.removeValue(forKey: id) else {
       startingSessions.remove(id)
       return
@@ -323,6 +329,7 @@ final class HostModel {
       // A phone gone mid-drag or with a modifier down would leave it held, and the Mac's own clicks and typing with it.
       pointer.releaseButtons()
       keys.releaseModifiers()
+      touchedDevice?.end()
       announceController()
     }
     guard viewers.isEmpty, stage != nil else { return }
@@ -505,10 +512,10 @@ final class HostModel {
       if viewers[id] != nil { guard id == controller else { return } }
     case .takeControl:
       return takeControl(for: id)
-    // Reads, which any phone may make.
-    case .fetchLauncher, .fetchMenuBar, .fetchMenu(source: .bar), .fetchTouchBar, .fetchThreads, .fetchModels:
+    // Reads, which any phone may make. A porthole tells its own reads from the rest.
+    case .fetchLauncher, .fetchMenuBar, .fetchMenu(source: .bar), .fetchTouchBar, .fetchThreads, .fetchModels, .porthole:
       break
-    case .requestCode, .passkeyCommit, .passkeyReveal, .authenticate, .requestPairing, .fetchPreview, .beginSession,
+    case .requestCode, .codeExchange, .codeConfirm, .authenticate, .requestPairing, .fetchPreview, .beginSession,
       .resizeDisplay, .requestKeyframe, .setStream, .text, .captureFailed, .leave, .bridgeDevice:
       // The relay session's own; it never hands them on.
       return
@@ -580,73 +587,31 @@ final class HostModel {
     case .touchBarItem(let processIdentifier, let path, .setValue(let value)):
       await frontApp?.setTouchBarValue(value, at: path, in: processIdentifier, reply: reply)
     case .fetchThreads(let provider):
-      let listed = await agents.threads(provider: provider)
-      reply(.threads(threads: listed.threads))
-      for (failedProvider, failure) in listed.failures {
-        reply(.threadError(provider: failedProvider, id: nil, failure: failure))
-      }
-      let iconPaths = Array(Set(listed.threads.compactMap(\.appPath)))
+      let iconPaths = await agents.fetchThreads(provider: provider, reply: AgentReplyBox(reply.control, reply.blob))
       if !iconPaths.isEmpty {
         await launcher.icons(iconPaths) { reply.blob(.appIcon(path: $0, png: $1)) }
       }
     case .startThread(let provider, let cwd):
-      await agentAction(provider, reply: reply) {
-        reply(.threadStarted(thread: try await $0.start(cwd: cwd)))
-      }
+      await agents.startThread(provider: provider, cwd: cwd, reply: AgentReplyBox(reply.control, reply.blob))
     case .fetchModels(let provider):
-      await agentAction(provider, reply: reply) {
-        reply(.models(provider: provider, models: try await $0.models()))
-      }
-    case .thread(let provider, let threadID, .watch):
-      await agents.watch(sessionID: id, provider: provider, id: threadID, send: reply.control)
-    case .thread(let provider, let threadID, .unwatch):
-      await agents.unwatch(sessionID: id, provider: provider, id: threadID)
+      await agents.fetchModels(provider: provider, reply: AgentReplyBox(reply.control, reply.blob))
     case .thread(let provider, let threadID, let action):
-      await agentAction(provider, id: threadID, reply: reply) { plugin in
-        switch action {
-        case .watch, .unwatch:
-          break
-        case .prompt(let text, let images, let settings):
-          try await plugin.send(threadID, text: text, images: images, settings: settings)
-        case .answer(let requestID, let decision, let text, let answers):
-          try await plugin.answer(threadID, request: requestID, decision: decision, text: text, answers: answers)
-        case .interrupt:
-          try await plugin.interrupt(threadID)
-        case .rename(let title):
-          try await plugin.rename(threadID, title: title)
-        case .fork:
-          reply(.threadStarted(thread: try await plugin.fork(threadID)))
-        case .revert(let beforeItem):
-          try await plugin.revert(threadID, beforeItem: beforeItem)
-        case .compact:
-          try await plugin.compact(threadID)
-        case .review(let target):
-          reply(.threadStarted(thread: try await plugin.review(threadID, target: target)))
-        case .fetchImage(let path):
-          reply.blob(.agentImage(path: path, data: try await plugin.image(threadID, path: path)))
-        case .terminalInput(let item, let text):
-          try await plugin.input(threadID, item: item, text: text)
-        }
-      }
+      await agents.threadAction(
+        sessionId: id.uuidString,
+        provider: provider,
+        id: threadID,
+        action: action,
+        reply: AgentReplyBox(reply.control, reply.blob)
+      )
     case .fetchMenuBar, .fetchMenu(source: .bar), .pressMenuItem(source: .bar, _):
       guard let response = await frontApp?.menuResponse(to: request) else { return }
       reply(response)
-    case .takeControl, .requestCode, .passkeyCommit, .passkeyReveal, .authenticate, .requestPairing, .fetchPreview,
+    case .porthole(let porthole, let message):
+      portholes.first { $0.info.id == porthole }?.receive(message, from: id, operating: id == controller)
+    case .takeControl, .requestCode, .codeExchange, .codeConfirm, .authenticate, .requestPairing, .fetchPreview,
       .beginSession, .resizeDisplay, .requestKeyframe, .setStream, .text, .captureFailed, .leave, .bridgeDevice:
       // Answered above, or the relay session's own.
       break
-    }
-  }
-
-  /// Does an action on a provider's thread, or on the provider itself when `id` is nil. A failure goes to the phone as the
-  /// thread's error; the thread's own changes come through its watch.
-  private func agentAction(
-    _ provider: String, id: String? = nil, reply: Reply, _ action: (any AgentPlugin) async throws -> Void
-  ) async {
-    do {
-      try await action(try await agents.plugin(provider))
-    } catch {
-      reply(.threadError(provider: provider, id: id, failure: Failure(error)))
     }
   }
 
@@ -666,6 +631,14 @@ final class HostModel {
     case .event(.magnify(let x, let y, let amount, let phase)):
       guard let area = stage?.area else { return }
       pointer.magnify(x: x, y: y, amount: amount, phase: phase, in: area)
+    case .touch(let screen, let finger, let phase, let x, let y):
+      touchedDevice = screen
+      screen.touch(finger: finger, phase: phase, x: x, y: y)
+    case .touchesEnded(let screen):
+      screen.end()
+    case .event(.touch):
+      // Comes as `.touch`, with the screen it is on.
+      break
     case .event(.key(let keysym, let down)):
       keys.key(keysym, down: down)
     case .text(let text):
@@ -682,7 +655,7 @@ final class HostModel {
       capabilities: { [weak self] key in
         // A device coming back, as after a dropped connection, takes over from itself without being asked.
         let operating = self?.controller.flatMap { self?.viewers[$0] }
-        let installed = await self?.agents.installedProviders() ?? []
+        let installed = self?.agents.installedProviders() ?? []
         return HostInfo(
           computerName: LocalMac.name, platform: .macos,
           version: HostUpdater.currentVersion,
@@ -691,7 +664,8 @@ final class HostModel {
           agentProviders: installed,
           controller: operating?.key == key ? nil : operating?.name,
           locked: ScreenLock.isLocked ? await LocalMac.user() : nil,
-          update: self?.updater.availableVersion
+          update: self?.updater.availableVersion,
+          portholes: portholes.filter(\.isAvailable).map(\.info)
         )
       },
       onBeginSession: { [weak self] id, options, role, key in
@@ -711,6 +685,23 @@ final class HostModel {
     relayServer = server
     server.start()
   }
+}
+
+private final class AgentEventSinkBox: AgentEventSink, Sendable {
+  private let handler: @Sendable (ControlResponse) -> Void
+  init(_ handler: @escaping @Sendable (ControlResponse) -> Void) { self.handler = handler }
+  func send(response: ControlResponse) { handler(response) }
+}
+
+private final class AgentReplyBox: AgentReplySink, Sendable {
+  private let sendControl: @Sendable (ControlResponse) -> Void
+  private let sendBlob: @Sendable (Blob) -> Void
+  init(_ control: @escaping @Sendable (ControlResponse) -> Void, _ blob: @escaping @Sendable (Blob) -> Void) {
+    sendControl = control
+    sendBlob = blob
+  }
+  func control(response: ControlResponse) { sendControl(response) }
+  func blob(blob: Blob) { sendBlob(blob) }
 }
 
 /// Why a session couldn't begin, sent to the phone as a `Failure` case.

@@ -11,7 +11,8 @@ let package = Package(
   ],
   targets: [
     .binaryTarget(name: "pinnace_ffiFFI", path: "pinnace_ffiFFI.xcframework"),
-    .target(name: "PinnaceCore", dependencies: ["pinnace_ffiFFI"]),
+    .target(name: "PinnaceProtocolFFI", dependencies: ["pinnace_ffiFFI"]),
+    .target(name: "PinnaceCore", dependencies: ["pinnace_ffiFFI", "PinnaceProtocolFFI"]),
     .testTarget(name: "PinnaceCoreTests", dependencies: ["PinnaceCore"]),
   ]
 )

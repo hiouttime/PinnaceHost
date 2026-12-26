@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use pinnace_ffi::codec::{Controller, DisplayMode, DisplayRequest, DisplaySize};
+use pinnace_protocol::codec::{Controller, DisplayMode, DisplayRequest, DisplaySize};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, POINT};
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Power::{

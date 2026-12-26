@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use pinnace_core::identity::key_for_point;
 use pinnace_core::wire::{self, Channel, Frame, Peer};
 use pinnace_ffi::codec::*;
+use rand_core::{CryptoRng, RngCore};
 use serde::de::{DeserializeOwned, Visitor};
 use serde_json::{Value, json};
 
@@ -22,8 +23,7 @@ const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Protocol/vecto
 /// is the bytes 1 to 32.
 const POINT: &str = "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354";
 
-const NO_SETTINGS: AgentSettings =
-    AgentSettings { model: None, effort: None, tier: None, approval: None, permission_mode: None };
+const NO_SETTINGS: AgentSettings = AgentSettings { model: None, effort: None, options: Vec::new() };
 
 #[test]
 fn vectors_file_is_what_the_encoders_write() {
@@ -46,6 +46,8 @@ fn every_case_has_a_vector() {
         ControlRequest::Thread { action, .. } => Some(cbor::to_vec(action).unwrap()),
         _ => None,
     }));
+    assert_every_case::<SimulatorsRequest>(simulators_requests().iter().map(SimulatorsRequest::encode));
+    assert_every_case::<SimulatorsResponse>(simulators_responses().iter().map(SimulatorsResponse::encode));
     assert_every_case::<Failure>(failures().iter().map(|failure| cbor::to_vec(failure).unwrap()));
     // The binary payloads aren't serde's: a case added to one stops this building until it is counted and has an example.
     let inputs: BTreeSet<_> = inputs()
@@ -55,9 +57,10 @@ fn every_case_has_a_vector() {
             InputEvent::Scroll { .. } => 1,
             InputEvent::Magnify { .. } => 2,
             InputEvent::Key { .. } => 3,
+            InputEvent::Touch { .. } => 4,
         })
         .collect();
-    assert_eq!(inputs.len(), 4, "vectors: an example of every input event");
+    assert_eq!(inputs.len(), 5, "vectors: an example of every input event");
     let blobs: BTreeSet<_> = blobs()
         .iter()
         .map(|blob| match blob {
@@ -67,9 +70,10 @@ fn every_case_has_a_vector() {
             Blob::TouchBarPreview { .. } => 3,
             Blob::AgentImage { .. } => 4,
             Blob::Cursor { .. } => 5,
+            Blob::Porthole { .. } => 6,
         })
         .collect();
-    assert_eq!(blobs.len(), 6, "vectors: an example of every blob");
+    assert_eq!(blobs.len(), 7, "vectors: an example of every blob");
     let tunnels: BTreeSet<_> = tunnels()
         .iter()
         .map(|message| match message {
@@ -123,6 +127,14 @@ fn payloads_round_trip() {
         let payload = hex_field(entry, "payload");
         let blob = decode_blob(payload.clone()).unwrap_or_else(|| panic!("vectors: blob {}", text(entry, "payload")));
         assert_eq!(blob.encode(), payload, "vectors: blob re-encodes differently");
+    }
+    for entry in entries(&vectors, "simulators") {
+        let message = hex_field(entry, "message");
+        let encoded = match text(entry, "direction") {
+            "request" => decode_simulators_request(message.clone()).expect("vectors: simulators request decodes").encode(),
+            _ => decode_simulators_response(message.clone()).expect("vectors: simulators response decodes").encode(),
+        };
+        assert_eq!(encoded, message, "vectors: simulators message re-encodes differently");
     }
     for entry in entries(&vectors, "tunnels") {
         let payload = hex_field(entry, "payload");
@@ -188,31 +200,26 @@ fn make() -> Value {
         .map(|request| json!({ "direction": "request", "cbor": hex::encode(request.encode()) }))
         .chain(responses().iter().map(|response| json!({ "direction": "response", "cbor": hex::encode(response.encode()) })))
         .collect();
+    let simulators: Vec<_> = simulators_requests()
+        .iter()
+        .map(|request| json!({ "direction": "request", "message": hex::encode(request.encode()) }))
+        .chain(
+            simulators_responses()
+                .iter()
+                .map(|response| json!({ "direction": "response", "message": hex::encode(response.encode()) })),
+        )
+        .collect();
     let payloads = |encoded: Vec<Vec<u8>>| -> Vec<Value> {
         encoded.into_iter().map(|payload| json!({ "payload": hex::encode(payload) })).collect()
     };
     let secret: Vec<u8> = (0..32).collect();
     let codes = [0, 1, 1_000_000].map(|index: u64| json!({ "index": index, "code": pairing_code(secret.clone(), index) }));
-    let (phone_key, host_key, nonce) = ("cd".repeat(32), "ab".repeat(32), vec![0x11; 16]);
-    let commitments = [0, 19].map(|round| {
-        let bit = passkey_bit(round, "042917".into()).unwrap();
-        let commitment =
-            passkey_commitment(PasskeyRole::Phone, phone_key.clone(), host_key.clone(), round, nonce.clone(), bit);
-        json!({
-            "role": PasskeyRole::Phone as u8,
-            "ownKey": phone_key,
-            "peerKey": host_key,
-            "round": round,
-            "bit": bit,
-            "nonce": hex::encode(&nonce),
-            "commitment": hex::encode(commitment),
-        })
-    });
     json!({
         "version": wire::VERSION,
         "preamble": hex::encode(wire::PREAMBLE),
         "frames": frames,
         "messages": messages,
+        "simulators": simulators,
         "deflated": [{ "frame": hex::encode(deflated), "payload": hex::encode(launcher) }],
         "inputs": payloads(inputs().iter().map(InputEvent::encode).collect()),
         "blobs": payloads(blobs().iter().map(Blob::encode).collect()),
@@ -220,8 +227,57 @@ fn make() -> Value {
         "files": payloads(files().iter().map(FileMessage::encode).collect()),
         "videoPackets": payloads(video_packets().to_vec()),
         "identities": [{ "point": POINT, "key": key_for_point(&hex::decode(POINT).unwrap()).unwrap() }],
-        "pairing": { "secret": hex::encode(&secret), "codes": codes, "commitments": commitments },
+        "pairing": { "secret": hex::encode(&secret), "codes": codes, "exchange": code_exchange() },
     })
+}
+
+/// One check of a code, with the random bytes each end makes its scalar of.
+fn code_exchange() -> Value {
+    let (code, client_key, host_key) = ("042917", "cd".repeat(32), "ab".repeat(32));
+    let (client_random, host_random) = ([0x11; 64], [0x22; 64]);
+    let (client, client_message) =
+        ClientCodeExchange::start_with_rng(code, &client_key, &host_key, FixedRandom(client_random));
+    let host =
+        answer_code_exchange_with_rng(code, &client_key, &host_key, &client_message, FixedRandom(host_random)).unwrap();
+    let key = client.finish(&host.message()).unwrap();
+    let client_confirmation = key.confirmation(CodeEnd::Client);
+    let host_confirmation = host.confirm(client_confirmation.clone()).unwrap();
+    assert!(key.confirms(CodeEnd::Host, &host_confirmation));
+    json!({
+        "code": code,
+        "clientKey": client_key,
+        "hostKey": host_key,
+        "clientRandom": hex::encode(client_random),
+        "hostRandom": hex::encode(host_random),
+        "clientMessage": hex::encode(client_message),
+        "hostMessage": hex::encode(host.message()),
+        "clientConfirmation": hex::encode(client_confirmation),
+        "hostConfirmation": hex::encode(host_confirmation),
+    })
+}
+
+/// Gives the same 64 bytes, all an end of an exchange asks for.
+struct FixedRandom([u8; 64]);
+
+impl CryptoRng for FixedRandom {}
+
+impl RngCore for FixedRandom {
+    fn next_u32(&mut self) -> u32 {
+        unimplemented!()
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        unimplemented!()
+    }
+
+    fn fill_bytes(&mut self, bytes: &mut [u8]) {
+        bytes.copy_from_slice(&self.0);
+    }
+
+    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> Result<(), rand_core::Error> {
+        self.fill_bytes(bytes);
+        Ok(())
+    }
 }
 
 /// One frame on each channel, by the name the core's vectors test knows it by.
@@ -237,6 +293,7 @@ fn frames() -> Vec<(&'static str, Frame)> {
             controller: None,
             locked: Some(MacUser { name: "Ann".into(), picture: None, computer_name: "Studio".into() }),
             update: None,
+            portholes: vec![],
         },
     };
     let ping = vec![0, 0, 0, 0, 0, 0, 0, 1];
@@ -265,6 +322,7 @@ fn requests() -> Vec<ControlRequest> {
         frame_spread: Integer(1),
         fits_content: true,
         audio: true,
+        porthole: None,
     };
     let bar = MenuSource::Bar { pid: 501, index: Integer(2) };
     let dock = MenuSource::Dock { path: "/Applications/Safari.app".into() };
@@ -289,8 +347,8 @@ fn requests() -> Vec<ControlRequest> {
         .map(|(name, kind)| ControlRequest::RequestCode { client: ClientInfo { name: name.into(), kind } })
         .into_iter()
         .chain([
-            ControlRequest::PasskeyCommit { round: Integer(0), commitment: vec![0xAB; 32] },
-            ControlRequest::PasskeyReveal { round: Integer(0), nonce: vec![0x11; 16] },
+            ControlRequest::CodeExchange { message: vec![0xAB; 33] },
+            ControlRequest::CodeConfirm { confirmation: vec![0x11; 32] },
             ControlRequest::Authenticate {
                 password: "pw".into(),
                 client: ClientInfo { name: "iPad".into(), kind: DeviceKind::Ipad },
@@ -300,7 +358,7 @@ fn requests() -> Vec<ControlRequest> {
             ControlRequest::BeginSession {
                 options: SessionOptions {
                     display: display(1180, 2556, DisplayMode::Windowed, 2.0),
-                    stream,
+                    stream: stream.clone(),
                     full_chroma: true,
                     hdr: false,
                     video_codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
@@ -311,7 +369,7 @@ fn requests() -> Vec<ControlRequest> {
             ControlRequest::BeginSession {
                 options: SessionOptions {
                     display: display(1640, 2360, DisplayMode::Extended, 1.15),
-                    stream,
+                    stream: stream.clone(),
                     full_chroma: false,
                     hdr: true,
                     video_codecs: vec![VideoCodec::Hevc],
@@ -330,6 +388,7 @@ fn requests() -> Vec<ControlRequest> {
                 frame_spread: Integer(4),
                 fits_content: false,
                 audio: false,
+                porthole: Some(PortholeView { id: "simulators".into(), item: device.into() }),
             }),
             ControlRequest::Text("Hello, 世界 👋".into()),
             ControlRequest::LeaveTextInput {},
@@ -371,6 +430,7 @@ fn requests() -> Vec<ControlRequest> {
             ControlRequest::FetchModels { provider: "codex".into() },
             ControlRequest::Leave {},
             ControlRequest::SetPasteboard { text: "从手机复制".into() },
+            ControlRequest::Porthole { id: "simulators".into(), message: SimulatorsRequest::List {}.encode() },
             ControlRequest::BridgeDevice(PairingAdvert {
                 name: device.into(),
                 port: 49152,
@@ -390,15 +450,19 @@ fn thread_actions() -> Vec<ThreadAction> {
             settings: AgentSettings {
                 model: Some("gpt-5".into()),
                 effort: Some("high".into()),
-                tier: Some("fast".into()),
-                approval: Some(Approval::OnRequest),
-                permission_mode: None,
+                options: vec![
+                    AgentSettingValue { key: "tier".into(), value: "fast".into() },
+                    AgentSettingValue { key: "approval".into(), value: "on-request".into() },
+                ],
             },
         },
         ThreadAction::Prompt {
             text: "plan it".into(),
             images: vec![],
-            settings: AgentSettings { permission_mode: Some(PermissionMode::Plan), ..NO_SETTINGS },
+            settings: AgentSettings {
+                options: vec![AgentSettingValue { key: "permission_mode".into(), value: "plan".into() }],
+                ..NO_SETTINGS
+            },
         },
         ThreadAction::Answer {
             request: "req_1".into(),
@@ -416,6 +480,8 @@ fn thread_actions() -> Vec<ThreadAction> {
         ThreadAction::Review { target: AgentReviewTarget { kind: ReviewKind::Uncommitted, text: None } },
         ThreadAction::FetchImage { path: "/tmp/a.png".into() },
         ThreadAction::TerminalInput { item: "item_4".into(), text: "y\n".into() },
+        ThreadAction::Unqueue { prompt: "q_1".into() },
+        ThreadAction::TakeOver {},
     ]
 }
 
@@ -445,6 +511,7 @@ fn responses() -> Vec<ControlResponse> {
                 controller: None,
                 locked: None,
                 update: None,
+                portholes: vec![simulators_porthole()],
             },
         },
         ControlResponse::Hello {
@@ -467,6 +534,7 @@ fn responses() -> Vec<ControlResponse> {
                 controller: Some("iPad".into()),
                 locked: None,
                 update: Some("0.1.8".into()),
+                portholes: vec![],
             },
         },
         ControlResponse::PairingRequired {},
@@ -475,8 +543,8 @@ fn responses() -> Vec<ControlResponse> {
         },
         ControlResponse::PasswordRejected {},
         ControlResponse::EnterCode {},
-        ControlResponse::PasskeyCommit { round: Integer(0), commitment: vec![0xCD; 32] },
-        ControlResponse::PasskeyReveal { round: Integer(19), nonce: vec![0x22; 16] },
+        ControlResponse::CodeExchange { message: vec![0xCD; 33] },
+        ControlResponse::CodeConfirm { confirmation: vec![0x22; 32] },
         ControlResponse::CodeRejected { reason: CodeRejection::Wrong },
         ControlResponse::CodeRejected { reason: CodeRejection::TooSoon },
     ]
@@ -609,7 +677,9 @@ fn responses() -> Vec<ControlResponse> {
         ControlResponse::CloseButton { rect: Some(rect(0.025, 0.015, 0.09, 0.02)) },
         ControlResponse::CloseButton { rect: None },
         ControlResponse::Threads { threads: vec![codex_thread()] },
-        ControlResponse::Threads { threads: vec![claude_thread()] },
+        ControlResponse::Threads {
+            threads: vec![AgentThread { read_only: true, in_terminal: true, ..claude_thread() }],
+        },
     ])
     .chain(thread_updates())
     .chain([
@@ -624,6 +694,9 @@ fn responses() -> Vec<ControlResponse> {
                 read_only: true,
                 settings: NO_SETTINGS,
                 status: status(ThreadState::Idle),
+                in_terminal: false,
+                capabilities: vec![],
+                config_options: vec![],
             },
         },
         ControlResponse::Models {
@@ -635,8 +708,32 @@ fn responses() -> Vec<ControlResponse> {
                 is_default: true,
                 efforts: vec!["low".into(), "high".into()],
                 default_effort: Some("high".into()),
-                tiers: vec![AgentTier { id: "fast".into(), name: "Fast".into(), detail: None }],
-                default_tier: None,
+                options: vec![AgentConfigOption {
+                    id: "tier".into(),
+                    role: AgentOptionRole::Speed,
+                    label: None,
+                    choices: vec![AgentOptionChoice { id: "fast".into(), name: "Fast".into(), detail: None }],
+                    default_value: None,
+                }],
+            }],
+            capabilities: vec![
+                AgentCapability::Rename,
+                AgentCapability::Fork,
+                AgentCapability::Compact,
+                AgentCapability::Review,
+                AgentCapability::Revert,
+                AgentCapability::Images,
+            ],
+            config_options: vec![AgentConfigOption {
+                id: "approval".into(),
+                role: AgentOptionRole::Approval,
+                label: None,
+                choices: vec![
+                    AgentOptionChoice { id: "untrusted".into(), name: "Untrusted".into(), detail: None },
+                    AgentOptionChoice { id: "on-request".into(), name: "On request".into(), detail: None },
+                    AgentOptionChoice { id: "never".into(), name: "Never".into(), detail: None },
+                ],
+                default_value: Some("on-request".into()),
             }],
         },
         ControlResponse::Models {
@@ -649,8 +746,17 @@ fn responses() -> Vec<ControlResponse> {
                     is_default: true,
                     efforts: vec!["low".into(), "high".into()],
                     default_effort: Some("high".into()),
-                    tiers: vec![AgentTier { id: "fast".into(), name: "Fast".into(), detail: Some("1.5× usage".into()) }],
-                    default_tier: Some("fast".into()),
+                    options: vec![AgentConfigOption {
+                        id: "tier".into(),
+                        role: AgentOptionRole::Speed,
+                        label: None,
+                        choices: vec![AgentOptionChoice {
+                            id: "fast".into(),
+                            name: "Fast".into(),
+                            detail: Some("1.5× usage".into()),
+                        }],
+                        default_value: Some("fast".into()),
+                    }],
                 },
                 AgentModel {
                     id: "gpt-5-mini".into(),
@@ -659,16 +765,30 @@ fn responses() -> Vec<ControlResponse> {
                     is_default: false,
                     efforts: vec![],
                     default_effort: None,
-                    tiers: vec![],
-                    default_tier: None,
+                    options: vec![],
                 },
             ],
+            capabilities: vec![AgentCapability::TakeOver, AgentCapability::Unqueue],
+            config_options: vec![AgentConfigOption {
+                id: "sandbox".into(),
+                role: AgentOptionRole::Custom,
+                label: Some("Sandbox".into()),
+                choices: vec![
+                    AgentOptionChoice { id: "workspace".into(), name: "Workspace".into(), detail: None },
+                    AgentOptionChoice { id: "read-only".into(), name: "Read-only".into(), detail: None },
+                ],
+                default_value: Some("workspace".into()),
+            }],
         },
         ControlResponse::ThreadError { provider: "codex".into(), id: Some("thr_1".into()), failure: Failure::ReadOnly {} },
         ControlResponse::ThreadError { provider: "claude".into(), id: None, failure: Failure::RequestGone {} },
         ControlResponse::AuthPrompt { text: Some("“Safari”正在尝试自动填充密码。".into()) },
         ControlResponse::AuthPrompt { text: None },
         ControlResponse::Pasteboard { text: "Copied on the Mac".into() },
+        ControlResponse::Porthole {
+            id: "simulators".into(),
+            message: SimulatorsResponse::Saved { file: "iPhone 18 Pro.png".into() }.encode(),
+        },
     ])
     .collect()
 }
@@ -685,13 +805,32 @@ fn codex_thread() -> AgentThread {
         settings: AgentSettings {
             model: Some("gpt-5".into()),
             effort: Some("high".into()),
-            approval: Some(Approval::Never),
-            ..NO_SETTINGS
+            options: vec![AgentSettingValue { key: "approval".into(), value: "never".into() }],
         },
         status: AgentStatus {
             current: Some(item("item_2", ItemKind::Command, ItemState::Running, "cargo test")),
             ..status(ThreadState::Running)
         },
+        in_terminal: false,
+        capabilities: vec![
+            AgentCapability::Rename,
+            AgentCapability::Fork,
+            AgentCapability::Compact,
+            AgentCapability::Review,
+            AgentCapability::Revert,
+            AgentCapability::Images,
+        ],
+        config_options: vec![AgentConfigOption {
+            id: "approval".into(),
+            role: AgentOptionRole::Approval,
+            label: None,
+            choices: vec![
+                AgentOptionChoice { id: "untrusted".into(), name: "Untrusted".into(), detail: None },
+                AgentOptionChoice { id: "on-request".into(), name: "On request".into(), detail: None },
+                AgentOptionChoice { id: "never".into(), name: "Never".into(), detail: None },
+            ],
+            default_value: Some("on-request".into()),
+        }],
     }
 }
 
@@ -706,10 +845,24 @@ fn claude_thread() -> AgentThread {
         read_only: false,
         settings: AgentSettings {
             model: Some("opus".into()),
-            permission_mode: Some(PermissionMode::AcceptEdits),
-            ..NO_SETTINGS
+            effort: None,
+            options: vec![AgentSettingValue { key: "permission_mode".into(), value: "acceptEdits".into() }],
         },
         status: AgentStatus { text: Some("Rate limited".into()), ..status(ThreadState::Failed) },
+        in_terminal: false,
+        capabilities: vec![AgentCapability::TakeOver, AgentCapability::Unqueue],
+        config_options: vec![AgentConfigOption {
+            id: "permission_mode".into(),
+            role: AgentOptionRole::Permissions,
+            label: None,
+            choices: vec![
+                AgentOptionChoice { id: "manual".into(), name: "Manual".into(), detail: None },
+                AgentOptionChoice { id: "acceptEdits".into(), name: "Accept edits".into(), detail: None },
+                AgentOptionChoice { id: "plan".into(), name: "Plan".into(), detail: None },
+                AgentOptionChoice { id: "auto".into(), name: "Auto".into(), detail: None },
+            ],
+            default_value: Some("manual".into()),
+        }],
     }
 }
 
@@ -748,9 +901,10 @@ fn thread_updates() -> [ControlResponse; 2] {
             settings: AgentSettings {
                 model: Some("gpt-5".into()),
                 effort: Some("high".into()),
-                tier: Some("fast".into()),
-                approval: Some(Approval::OnRequest),
-                permission_mode: None,
+                options: vec![
+                    AgentSettingValue { key: "tier".into(), value: "fast".into() },
+                    AgentSettingValue { key: "approval".into(), value: "on-request".into() },
+                ],
             },
             status: AgentStatus {
                 requests: vec![
@@ -845,6 +999,11 @@ fn thread_updates() -> [ControlResponse; 2] {
                     tokens_used: 52_000,
                     token_budget: Some(200_000),
                 }),
+                elsewhere: true,
+                queued: vec![
+                    QueuedPrompt { id: "q_1".into(), text: "Then run the tests".into(), failure: None },
+                    QueuedPrompt { id: "q_2".into(), text: "And tag it".into(), failure: Some(Failure::ReadOnly {}) },
+                ],
                 ..status(ThreadState::Waiting)
             },
             ..claude_thread()
@@ -893,6 +1052,57 @@ fn failures() -> Vec<Failure> {
         Failure::Other { detail: "plugin crashed".into() },
         Failure::ReadOnly {},
         Failure::RequestGone {},
+        Failure::EndedAtHost {},
+    ]
+}
+
+const SIMULATOR: &str = "6A1C2E0B-5D7F-4E8A-9B3C-2F1D0E4A7C9B";
+
+fn simulators_requests() -> Vec<SimulatorsRequest> {
+    use SimulatorControl::*;
+    let control = |control| SimulatorsRequest::Control { udid: SIMULATOR.into(), control };
+    vec![SimulatorsRequest::List {}, control(Boot), control(Rotate), control(ShutDown), control(FoldOpen)]
+}
+
+/// The body last, which `blobs` carries.
+fn simulators_responses() -> Vec<SimulatorsResponse> {
+    vec![
+        SimulatorsResponse::Listed { simulators: vec![], shown: None },
+        SimulatorsResponse::Listed {
+            simulators: vec![
+                SimulatorInfo {
+                    udid: SIMULATOR.into(),
+                    name: "iPhone 18 Pro".into(),
+                    system: "iOS 27.2".into(),
+                    is_booted: true,
+                    on: vec![SimulatorControl::Record, SimulatorControl::Appearance],
+                },
+                SimulatorInfo {
+                    udid: "0F3A9C52-7B1E-4D2A-8C6F-5E9B1A2D3C4E".into(),
+                    name: "iPhone 17".into(),
+                    system: "iOS 27.2".into(),
+                    is_booted: false,
+                    on: vec![],
+                },
+            ],
+            shown: Some(SIMULATOR.into()),
+        },
+        SimulatorsResponse::Failed { failure: Failure::Changed {} },
+        SimulatorsResponse::Saved { file: "iPhone 18 Pro.png".into() },
+        SimulatorsResponse::Body {
+            udid: SIMULATOR.into(),
+            screen: FramedScreen {
+                x: 47,
+                y: 47,
+                width: 1060,
+                height: 2304,
+                top_left: 82,
+                top_right: 82,
+                bottom_right: 82,
+                bottom_left: 0,
+            },
+            png: vec![0x89, 0x50],
+        },
     ]
 }
 
@@ -905,6 +1115,7 @@ fn inputs() -> Vec<InputEvent> {
         InputEvent::Magnify { x: 0.5, y: 0.5, amount: -0.5, phase: MagnifyPhase::Ended },
         // Return.
         InputEvent::Key { keysym: 0xFF0D, down: false },
+        InputEvent::Touch { x: 0.25, y: 0.75, finger: 1, phase: TouchPhase::Moved },
     ]
 }
 
@@ -916,6 +1127,7 @@ fn blobs() -> Vec<Blob> {
         Blob::TouchBarPreview { title: "新标签页".into(), jpeg: vec![0xFF] },
         Blob::AgentImage { path: "/tmp/a.png".into(), data: vec![0x89, 0x50] },
         Blob::Cursor { png: vec![0x89, 0x50] },
+        Blob::Porthole { id: "simulators".into(), message: simulators_responses().pop().unwrap().encode() },
     ]
 }
 
@@ -992,7 +1204,16 @@ fn item(id: &str, kind: ItemKind, state: ItemState, text: &str) -> AgentItem {
 }
 
 fn status(state: ThreadState) -> AgentStatus {
-    AgentStatus { state, current: None, text: None, requests: vec![], usage: None, goal: None }
+    AgentStatus {
+        state,
+        current: None,
+        text: None,
+        requests: vec![],
+        usage: None,
+        goal: None,
+        elsewhere: false,
+        queued: vec![],
+    }
 }
 
 /// Fails unless `examples`, encoded, hold every case of `T`: each starts as a one-entry map from its case's index.

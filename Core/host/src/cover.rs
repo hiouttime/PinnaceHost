@@ -1,4 +1,4 @@
-use pinnace_ffi::codec::DisplayMode;
+use pinnace_protocol::codec::DisplayMode;
 
 /// How a host's own screens are while phones use it, as `cover` decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

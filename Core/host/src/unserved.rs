@@ -1,6 +1,6 @@
 //! The answers to requests a Rust host doesn't serve (yet), so a phone that asks anyway hears back instead of waiting.
 
-use pinnace_ffi::codec::{ControlRequest, ControlResponse, Failure, MenuSource};
+use pinnace_protocol::codec::{ControlRequest, ControlResponse, Failure, MenuSource};
 
 /// The answer to `request` if this host serves none of it, else `None`: no Touch Bar, no Dock menus, and no agent
 /// provider, which `hello` offers none of.

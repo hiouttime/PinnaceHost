@@ -1,7 +1,7 @@
 //! Pictures for the phone: the encoder's Annex B access units split into the units the phone reads. Each unit is
 //! length-prefixed, as the Windows host sends them (`encode::units` there reads them back).
 
-use pinnace_ffi::codec::VideoCodec;
+use pinnace_protocol::codec::VideoCodec;
 
 /// The access unit as length-prefixed units, without the access unit delimiters and filler the phone's decoder doesn't
 /// read.

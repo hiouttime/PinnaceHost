@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use pinnace_ffi::codec::{CgRect, Failure, LauncherContents, TextInputState, VideoCodec, WireRect};
-use pinnace_ffi::trust::LoginPassword;
-use pinnace_host_common::Packets;
+use pinnace_protocol::codec::{CgRect, Failure, LauncherContents, TextInputState, VideoCodec, WireRect};
+use pinnace_protocol::trust::LoginPassword;
+use pinnace_host_common::{Cover, Packets};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -30,6 +30,8 @@ const ORIENT: u8 = 0x0D;
 const CLIPBOARD: u8 = 0x0E;
 const KEEP: u8 = 0x0F;
 const SLEEP: u8 = 0x10;
+const HINT: u8 = 0x19;
+const LOCK_NOW: u8 = 0x1A;
 
 // Events from the child.
 const DISPLAY: u8 = 0x11;
@@ -97,6 +99,8 @@ pub struct Platform {
     asking: Mutex<Option<HashMap<u32, oneshot::Sender<Vec<u8>>>>>,
     next_ask: AtomicU32,
     hevc: AtomicBool,
+    /// Whether the child covers the device's own screen, and so may have turned its panel off.
+    covered: AtomicBool,
 }
 
 impl Platform {
@@ -130,10 +134,11 @@ impl Platform {
             asking: Mutex::new(Some(HashMap::new())),
             next_ask: AtomicU32::new(0),
             hevc: AtomicBool::new(false),
+            covered: AtomicBool::new(false),
         });
         tokio::spawn(write_commands(stdin, queue));
         tokio::spawn(receive(Arc::clone(&platform), stdout));
-        tokio::spawn(wait_for_exit(child));
+        tokio::spawn(wait_for_exit(Arc::clone(&platform), child));
         Ok(platform)
     }
 
@@ -247,15 +252,32 @@ impl Platform {
         self.send(ORIENT, &[u8::from(wide)]);
     }
 
-    /// Keeps the device awake while phones are there, or lets it sleep again, and darkens its own screen while `dark`:
-    /// the panel alone goes dark, its picture is still captured. The child lights it again as it goes.
-    pub fn keep(&self, awake: bool, dark: bool) {
-        self.send(KEEP, &[u8::from(awake), u8::from(dark)]);
+    /// Keeps the device awake while phones are there, or lets it sleep again, and covers its own screen as `cover` says:
+    /// its picture is still captured, without the cover. The child brings the screen back in view as it goes.
+    pub fn keep(&self, awake: bool, cover: Cover) {
+        self.covered.store(cover != Cover::Open, Ordering::Relaxed);
+        let cover = match cover {
+            Cover::Open => 0,
+            Cover::Covered => 1,
+            Cover::Waiting => 2,
+        };
+        self.send(KEEP, &[u8::from(awake), cover]);
     }
 
-    /// Puts the device to sleep, which locks it.
+    /// Lights the covered screen for a few seconds, for someone at the device to see why it is dark. `left` is how many
+    /// more seconds they have to hold the button they hold, 0 when none.
+    pub fn hint(&self, left: u8) {
+        self.send(HINT, &[left]);
+    }
+
+    /// Locks the device and puts it to sleep.
     pub fn sleep(&self) {
         self.send(SLEEP, &[]);
+    }
+
+    /// Locks the device, which stays awake on its lock screen.
+    pub fn lock_now(&self) {
+        self.send(LOCK_NOW, &[]);
     }
 
     /// Puts `text` on the device's clipboard, which doesn't come back as copied.
@@ -420,10 +442,15 @@ async fn read_message(stdout: &mut ChildStdout) -> Option<(u8, Vec<u8>)> {
     Some((kind, body))
 }
 
-/// The host can neither show the screen nor check a password without the child, so it goes down with it.
-async fn wait_for_exit(mut child: Child) {
+/// The host can neither show the screen nor check a password without the child, so it goes down with it. A child that
+/// died couldn't light the panel it had turned off, and the awake device looks dead: asleep, it is lit as it wakes.
+async fn wait_for_exit(platform: Arc<Platform>, mut child: Child) {
     let status = child.wait().await;
     log::error!("Platform child exited: {status:?}");
+    if platform.covered.load(Ordering::Relaxed) {
+        let slept = Command::new("/system/bin/input").args(["keyevent", "KEYCODE_SLEEP"]).status().await;
+        log::info!("Put the covered device to sleep: {slept:?}");
+    }
     std::process::exit(1);
 }
 

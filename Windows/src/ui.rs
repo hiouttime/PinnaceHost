@@ -13,9 +13,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use pinnace_ffi::cloudflare::{CloudflareRemote, RemotePhase};
-use pinnace_ffi::nat::NatKind;
-use pinnace_ffi::trust::{PairingWindow, pairing_code_interval};
+use pinnace_protocol::cloudflare::{CloudflareRemote, RemotePhase};
+use pinnace_protocol::nat::NatKind;
+use pinnace_protocol::trust::{PairingWindow, pairing_code_interval};
 use pinnace_host_common::Trust;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -646,7 +646,7 @@ fn pairing_view(window: Option<PairingWindow>) -> (Pairing, Vec<SharedString>) {
 
 /// The devices paired by hand, each with its kind and its outline in Segoe Fluent Icons.
 fn device_rows(trust: &Trust) -> Vec<Device> {
-    use pinnace_ffi::codec::DeviceKind;
+    use pinnace_protocol::codec::DeviceKind;
     trust
         .approved()
         .iter()
@@ -667,7 +667,7 @@ fn device_rows(trust: &Trust) -> Vec<Device> {
 
 /// What a paired device is, by its `DeviceKind`'s number, as the panel and the console list it.
 pub fn kind_name(kind: u8) -> &'static str {
-    use pinnace_ffi::codec::DeviceKind;
+    use pinnace_protocol::codec::DeviceKind;
     match kind {
         k if k == DeviceKind::Iphone as u8 => "iPhone",
         k if k == DeviceKind::Ipad as u8 => "iPad",
@@ -1119,7 +1119,7 @@ fn probe_nat(app: &App) {
         return;
     }
     tokio::spawn(async {
-        let nat = pinnace_ffi::nat::probe_nat().await.map_or(NatKind::Unknown, |report| report.kind);
+        let nat = pinnace_protocol::nat::probe_nat().await.map_or(NatKind::Unknown, |report| report.kind);
         let _ = slint::invoke_from_event_loop(move || act(|app| app.nat.set(Some(nat))));
     });
 }

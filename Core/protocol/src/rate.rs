@@ -19,21 +19,22 @@ pub const MINIMUM_BITRATE: i64 = 400_000;
 /// under what a link carries keeps the first picture from queueing on a slow one before the first report can cut it.
 /// Until the link is measured, motion without a queue doubles the bitrate each report, so a LAN reaches its ceiling
 /// within about a second.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn initial_bitrate(max: i64) -> i64 {
     max.min(10_000_000).max(MINIMUM_BITRATE)
 }
 
 /// The frame rate to send at `bitrate`, sending at `fps` now: below about 3 Mbps 30 a second, so each picture keeps its
 /// detail. It goes back to 60 only at 3 Mbps, so a bitrate around the line doesn't move it each report.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn frame_rate(fps: u32, bitrate: i64, max_fps: u32) -> u32 {
     let fast = bitrate >= if fps == 60 { 2_500_000 } else { 3_000_000 };
     max_fps.min(if fast { 60 } else { 30 })
 }
 
 /// Where a report or a new ceiling took the bitrate, and why, for the log.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RateStep {
     pub bitrate: i64,
     pub because: String,
@@ -43,15 +44,15 @@ pub struct RateStep {
 }
 
 /// One stream's bitrate.
-#[derive(uniffi::Object)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct RateControl {
     rate: Mutex<Rate>,
 }
 
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl RateControl {
     /// Starts at `initial_bitrate(max)`.
-    #[uniffi::constructor]
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn new(max: i64) -> Arc<Self> {
         Arc::new(RateControl { rate: Mutex::new(Rate::new(max, Instant::now())) })
     }

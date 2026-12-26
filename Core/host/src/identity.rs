@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pinnace_ffi::Identity;
+use pinnace_core::identity::Identity;
 use serde::{Deserialize, Serialize};
 
 use crate::Vault;
@@ -21,12 +21,12 @@ pub fn load_identity(vault: &dyn Vault) -> anyhow::Result<Arc<Identity>> {
             Identity::from_der(hex::decode(saved.certificate).ok()?, hex::decode(saved.private_key).ok()?).ok()
         });
         match restored {
-            Some(identity) => return Ok(identity),
+            Some(identity) => return Ok(Arc::new(identity)),
             None => log::error!("The saved device key can't be read; making a new one"),
         }
     }
-    let identity = Identity::generate()?;
-    let saved = Saved { certificate: hex::encode(identity.certificate()), private_key: hex::encode(identity.private_key()) };
+    let identity = Arc::new(Identity::generate()?);
+    let saved = Saved { certificate: hex::encode(identity.certificate()), private_key: hex::encode(identity.private_key_der()) };
     vault.write(FILE, &serde_json::to_vec(&saved)?)?;
     log::info!("Made the device key {}", identity.key());
     Ok(identity)

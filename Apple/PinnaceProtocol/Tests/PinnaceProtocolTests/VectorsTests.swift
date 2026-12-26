@@ -26,6 +26,18 @@ private let vectorsFile = URL(filePath: #filePath)
   }
 }
 
+@Test func vectorSimulatorsMessagesRoundTripThroughTheBindings() throws {
+  for example in try Vectors.load().simulators {
+    let bytes = try #require(Data(hex: example.message))
+    let encoded: Data? = switch example.direction {
+    case "request": decodeSimulatorsRequest(message: bytes)?.encode()
+    case "response": decodeSimulatorsResponse(message: bytes)?.encode()
+    default: nil
+    }
+    #expect(encoded == bytes, "\(example.direction) \(example.message)")
+  }
+}
+
 @Test func vectorPayloadsRoundTripThroughTheBindings() throws {
   let vectors = try Vectors.load()
   for input in vectors.inputs {
@@ -56,14 +68,17 @@ private let vectorsFile = URL(filePath: #filePath)
   for code in vectors.pairing.codes {
     #expect(Pairing.code(secret: secret, index: code.index) == code.code)
   }
-  for commitment in vectors.pairing.commitments {
-    #expect(commitment.role == PasskeyRole.phone.rawValue)
-    let made = Passkey.commitment(
-      role: .phone, ownKey: commitment.ownKey, peerKey: commitment.peerKey, round: commitment.round,
-      nonce: try #require(Data(hex: commitment.nonce)), bit: commitment.bit
-    )
-    #expect(made == Data(hex: commitment.commitment), "round \(commitment.round)")
-  }
+  // The Mac's end picks its own random numbers, so of the exchange only what it refuses can be checked here.
+  let exchange = vectors.pairing.exchange
+  let clientMessage = try #require(Data(hex: exchange.clientMessage))
+  let host = try #require(answerCodeExchange(
+    code: exchange.code, clientKey: exchange.clientKey, hostKey: exchange.hostKey, clientMessage: clientMessage
+  ))
+  #expect(host.message().count == 33)
+  #expect(host.confirm(clientConfirmation: try #require(Data(hex: exchange.clientConfirmation))) == nil)
+  #expect(answerCodeExchange(
+    code: exchange.code, clientKey: exchange.clientKey, hostKey: exchange.hostKey, clientMessage: clientMessage.dropLast()
+  ) == nil)
   for identity in vectors.identities {
     let point = try #require(Data(hex: identity.point))
     #expect(Data(SHA256.hash(data: point)) == Data(hex: identity.key))
@@ -75,6 +90,11 @@ private struct Vectors: Decodable {
   struct Message: Decodable {
     var direction: String
     var cbor: String
+  }
+
+  struct PortholeMessage: Decodable {
+    var direction: String
+    var message: String
   }
 
   struct Payload: Decodable {
@@ -91,23 +111,22 @@ private struct Vectors: Decodable {
     var code: String
   }
 
-  struct PairingCommitment: Decodable {
-    var role: UInt8
-    var ownKey: String
-    var peerKey: String
-    var round: Int
-    var bit: UInt8
-    var nonce: String
-    var commitment: String
+  struct CodeExchange: Decodable {
+    var code: String
+    var clientKey: String
+    var hostKey: String
+    var clientMessage: String
+    var clientConfirmation: String
   }
 
   struct PairingVectors: Decodable {
     var secret: String
     var codes: [Code]
-    var commitments: [PairingCommitment]
+    var exchange: CodeExchange
   }
 
   var messages: [Message]
+  var simulators: [PortholeMessage]
   var inputs: [Payload]
   var blobs: [Payload]
   var tunnels: [Payload]

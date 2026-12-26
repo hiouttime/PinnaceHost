@@ -3,13 +3,15 @@
 //! and writes what is in them, so every app speaks the protocol through the same code.
 
 uniffi::setup_scaffolding!();
+pinnace_protocol::uniffi_reexport_scaffolding!();
 
+pub mod agents;
 pub mod client;
 pub mod cloudflare;
-pub mod codec;
 pub mod nat;
-pub mod rate;
 pub mod trust;
+
+pub use pinnace_protocol::{codec, rate};
 
 use std::future::poll_fn;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -175,19 +177,29 @@ pub struct Frame {
 /// This device's key pair and certificate. The app keeps `certificate` and `private_key` and gives them back to
 /// `from_der` on the next launch.
 #[derive(uniffi::Object)]
-pub struct Identity(identity::Identity);
+pub struct Identity(Arc<identity::Identity>);
+
+impl Identity {
+    pub fn from_core(identity: Arc<identity::Identity>) -> Arc<Self> {
+        Arc::new(Identity(identity))
+    }
+
+    pub fn core(&self) -> Arc<identity::Identity> {
+        Arc::clone(&self.0)
+    }
+}
 
 #[uniffi::export]
 impl Identity {
     #[uniffi::constructor]
     pub fn generate() -> Result<Arc<Self>, PinnaceError> {
-        Ok(Arc::new(Identity(identity::Identity::generate()?)))
+        Ok(Arc::new(Identity(Arc::new(identity::Identity::generate()?))))
     }
 
     /// The certificate and the PKCS #8 private key, both DER.
     #[uniffi::constructor]
     pub fn from_der(certificate: Vec<u8>, private_key: Vec<u8>) -> Result<Arc<Self>, PinnaceError> {
-        Ok(Arc::new(Identity(identity::Identity::from_der(certificate, private_key)?)))
+        Ok(Arc::new(Identity(Arc::new(identity::Identity::from_der(certificate, private_key)?))))
     }
 
     /// The key other devices know this one by (section 1).
@@ -1045,4 +1057,47 @@ impl Drop for Tailnet {
         let _entered = RUNTIME.enter();
         self.node.close();
     }
+}
+
+/// Trims whitespace, strips Windows extended-length prefixes, and removes redundant trailing separators while keeping
+/// valid remote OS syntax.
+#[uniffi::export]
+pub fn remote_path_clean(path: String) -> Option<String> {
+    pinnace_core::path::clean_remote_path(&path)
+}
+
+/// Display basename (final folder or file name) of a POSIX, Windows drive, or UNC path.
+#[uniffi::export]
+pub fn remote_path_name(path: String) -> String {
+    pinnace_core::path::remote_path_name(&path)
+}
+
+/// Trailing `components` non-root segments joined by `/`, for disambiguating same-named project folders on one host.
+#[uniffi::export]
+pub fn remote_path_short(path: String, components: u32) -> String {
+    pinnace_core::path::remote_path_short(&path, components as usize)
+}
+
+/// Whether `path` is a bare filesystem or share root (`/`, `C:\`, `\\server\share`).
+#[uniffi::export]
+pub fn remote_path_is_root(path: String) -> bool {
+    pinnace_core::path::remote_path_is_root(&path)
+}
+
+/// Shortens `/Users/<user>`, `/home/<user>`, and `<Drive>:\Users\<user>` prefixes to `~`.
+#[uniffi::export]
+pub fn remote_path_abbreviate(path: String) -> String {
+    pinnace_core::path::remote_path_abbreviate(&path)
+}
+
+/// Extracts a display application name from a macOS `.app` bundle, Windows executable, or POSIX binary path.
+#[uniffi::export]
+pub fn remote_app_name(app_path: String) -> Option<String> {
+    pinnace_core::path::remote_app_name(&app_path)
+}
+
+/// Stable workspace identifier scoped to `(device_id, canonical_cwd)`, or `"ungrouped"` when `cwd` is absent.
+#[uniffi::export]
+pub fn remote_workspace_id(device_id: String, cwd: Option<String>) -> String {
+    pinnace_core::path::remote_workspace_id(&device_id, cwd.as_deref())
 }

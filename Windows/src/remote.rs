@@ -7,10 +7,10 @@
 
 use std::sync::Arc;
 
-use pinnace_core::cloudflare::RedirectPage;
+use pinnace_core::cloudflare::{RedirectPage, Responder};
 use pinnace_ffi::Listener;
-use pinnace_ffi::cloudflare::{
-    CloudflareError, CloudflareRemote, RemoteAccessHost, RemoteFailure, RemoteListing, SignalResponder,
+use pinnace_protocol::cloudflare::{
+    CloudflareError, CloudflareRemote, RemoteAccessHost, RemoteFailure, RemoteListing,
 };
 
 use crate::hub::Hub;
@@ -43,7 +43,7 @@ pub fn start(
             not_signed_in_title: t(T::RedirectNotSignedInTitle).into(),
             not_signed_in_detail: t(T::RedirectNotSignedInDetail).into(),
         },
-        SignalResponder::with_listener(listener?),
+        Responder::new(listener?.answerer()),
         Arc::new(Pc { computer_name, hub }),
         system::read_sealed(SAVED_FILE),
     ))

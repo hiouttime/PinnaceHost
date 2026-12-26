@@ -2,7 +2,7 @@
 //! which hands over each new picture the compositor made, and nothing while the screen stands still. The pictures leave
 //! the pointer out; its shape comes with the frame it changed in, for the phone to draw (`Blob.cursor`).
 
-use pinnace_ffi::codec::{DisplaySize, Integer};
+use pinnace_protocol::codec::{DisplaySize, Integer};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{

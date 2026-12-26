@@ -1,7 +1,9 @@
 mod adb;
 mod control;
 mod host;
+mod local;
 mod platform;
+mod remote;
 mod session;
 mod stage;
 mod vault;
@@ -11,11 +13,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pinnace_core::cloudflare::RedirectPage;
 use pinnace_ffi::Listener;
-use pinnace_host_common::{Trust, load_identity};
+use pinnace_host_common::{Connections, Trust, load_identity};
 
 use crate::host::Host;
 use crate::platform::Platform;
+use crate::remote::Reach;
 use crate::vault::Folder;
 
 struct Options {
@@ -23,6 +27,10 @@ struct Options {
     data: PathBuf,
     name: String,
     pair: bool,
+    /// What started the host, by the app's name for it (Host.kt); `adb` for a computer.
+    via: String,
+    /// Where a sign-in to Cloudflare ends, in the app's words: only the app starts one.
+    redirect_page: RedirectPage,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -41,18 +49,28 @@ async fn serve(options: Options) -> anyhow::Result<()> {
     let vault = Arc::new(Folder(options.data));
     let identity = load_identity(&*vault)?;
     let platform = Platform::launch()?;
-    let trust = Trust::load(vault, platform.clone());
+    let trust = Trust::load(vault.clone(), platform.clone());
     if options.pair {
         trust.open_pairing_window();
     }
     tokio::spawn(watch_pairing(Arc::clone(&trust)));
-    let host = Host::new(identity.key(), options.name, trust, platform);
+    let key = identity.key().to_owned();
+    let listener = Listener::bind(pinnace_ffi::Identity::from_core(identity), options.port).await?;
+    log::info!("Listening on port {}", listener.port());
+    let connections = Arc::new(Connections::new());
+    let reach = Reach::start(
+        options.name.clone(),
+        key.clone(),
+        options.redirect_page,
+        &listener,
+        Arc::clone(&connections),
+        vault,
+    );
+    let host = Host::new(key, options.name, options.via, trust, platform, connections, reach);
     // The app starts the host with a token of its own, to see and steer it; one started from a computer has none.
     if let Ok(token) = std::env::var("PINNACE_CONTROL") {
         tokio::spawn(control::serve(Arc::clone(&host), token));
     }
-    let listener = Listener::bind(identity, options.port).await?;
-    log::info!("Listening on port {}", listener.port());
     host.serve(listener).await
 }
 
@@ -62,6 +80,14 @@ fn options(args: Vec<String>) -> anyhow::Result<Options> {
         data: PathBuf::from("/data/local/tmp/pinnace"),
         name: "Android device".into(),
         pair: false,
+        via: "adb".into(),
+        redirect_page: RedirectPage {
+            language: "en".into(),
+            signed_in_title: "Signed In to Cloudflare".into(),
+            signed_in_detail: "You can close this tab now.".into(),
+            not_signed_in_title: "Cloudflare Sign-In Not Finished".into(),
+            not_signed_in_detail: "Close this page and try again.".into(),
+        },
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -70,6 +96,17 @@ fn options(args: Vec<String>) -> anyhow::Result<Options> {
             "--data" => options.data = PathBuf::from(value(&mut args, &arg)?),
             "--name" => options.name = value(&mut args, &arg)?,
             "--pair" => options.pair = true,
+            "--via" => options.via = value(&mut args, &arg)?,
+            // Its five texts follow, in this order.
+            "--redirect-page" => {
+                options.redirect_page = RedirectPage {
+                    language: value(&mut args, &arg)?,
+                    signed_in_title: value(&mut args, &arg)?,
+                    signed_in_detail: value(&mut args, &arg)?,
+                    not_signed_in_title: value(&mut args, &arg)?,
+                    not_signed_in_detail: value(&mut args, &arg)?,
+                }
+            }
             other => anyhow::bail!("unknown option {other}"),
         }
     }

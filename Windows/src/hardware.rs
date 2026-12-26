@@ -9,7 +9,7 @@
 use std::sync::Once;
 use std::time::{Duration, Instant};
 
-use pinnace_ffi::codec::VideoCodec;
+use pinnace_protocol::codec::VideoCodec;
 use windows::Win32::Foundation::VARIANT_TRUE;
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use pinnace_ffi::codec::{InputEvent, MagnifyPhase, ScrollGesturePhase};
+use pinnace_protocol::codec::{InputEvent, MagnifyPhase, ScrollGesturePhase};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC_EX, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
@@ -185,6 +185,8 @@ impl Pointer {
                 }
             }
             InputEvent::Key { keysym, down } => self.keys.key(keysym, down),
+            // Touches are for a porthole's picture, and this host has none.
+            InputEvent::Touch { .. } => {}
         }
     }
 

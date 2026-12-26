@@ -7,8 +7,8 @@ use openh264::encoder::{
     BitRate, Encoder, EncoderConfig, FrameRate, FrameType, RateControlMode, UsageType, VuiConfig,
 };
 use openh264::formats::YUVSource;
-use pinnace_ffi::codec::VideoCodec;
-use pinnace_ffi::rate::{MINIMUM_BITRATE, initial_bitrate};
+use pinnace_protocol::codec::VideoCodec;
+use pinnace_protocol::rate::{MINIMUM_BITRATE, initial_bitrate};
 
 use crate::capture::Picture;
 use crate::hardware;

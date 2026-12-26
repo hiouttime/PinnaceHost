@@ -75,6 +75,11 @@ impl Connections {
         list.sort_by_key(|connected| connected.id);
         list
     }
+
+    /// Whether a phone is let in, so remote access checks its mailbox less often.
+    pub fn in_session(&self) -> bool {
+        self.entries().values().any(|entry| entry.admitted.is_some())
+    }
 }
 
 /// Closes the oldest connections not yet let in, from `source` and in all, so a new one from `source` fits.

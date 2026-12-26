@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pinnace_ffi::codec::DisplaySize;
+use pinnace_protocol::codec::DisplaySize;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_DEVNODE_STATUS_FLAGS, CM_DISABLE_UI_NOT_OK, CM_Disable_DevNode, CM_Enable_DevNode,
     CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_DevNode_Status, CM_Get_Device_Interface_ListW,
@@ -624,7 +624,7 @@ fn wait_for_stage(name: &str, width: u32, height: u32, scale: f64) -> anyhow::Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pinnace_ffi::codec::Integer;
+    use pinnace_protocol::codec::Integer;
 
     #[test]
     #[ignore = "enables and disables SudoVDA's adapter: run elevated, on a PC with SudoVDA and no phone streaming"]
