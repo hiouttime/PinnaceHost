@@ -71,6 +71,15 @@ enum Flow {
     Behind,
 }
 
+/// The pictures on their way to a phone once they are too many, to time how fast its link carries them.
+struct Queue {
+    /// How many bytes there were when they began `moving`, with those sent since.
+    left: usize,
+    /// When the first of them arrived. Before that the link may have stood still, as Wi-Fi does for a tenth of a second,
+    /// which a lower bitrate doesn't help.
+    moving: Option<Instant>,
+}
+
 struct Session {
     host: Arc<Host>,
     connection: Arc<Connection>,
@@ -207,11 +216,11 @@ async fn send_frames(
 }
 
 /// Sends each picture the platform encodes, from a keyframe on. Once as much is on its way as the link carries in time,
-/// the encoder waits until half of it has arrived (`Stage::crowd`), so what the phone sees stays current. Where that
-/// isn't enough, as for a phone that only watches, nothing is sent, a
-/// keyframe neither, until then; then one keyframe resyncs the phone. A keyframe asked for at once would be
-/// the largest picture on the longest queue, and each takes the place of the one before it, so on a slow link none would
-/// ever arrive whole.
+/// the encoder waits until half of it has arrived (`Stage::crowded`), so what the phone sees stays current, and goes on
+/// at what the link carried meanwhile. Where that isn't enough, as for a phone that only watches, nothing is sent, a
+/// keyframe neither, until then; then one keyframe resyncs the phone. A keyframe asked for at once would be the largest
+/// picture on the longest queue, and each takes the place of the one before it, so on a slow link none would ever arrive
+/// whole.
 async fn send_pictures(
     mut pictures: broadcast::Receiver<Arc<Picture>>,
     host: Arc<Host>,
@@ -222,7 +231,7 @@ async fn send_pictures(
     bitrate: Arc<RateControl>,
 ) {
     let mut flow = Flow::Syncing(Instant::now());
-    let mut crowded = false;
+    let mut queue: Option<Queue> = None;
     let mut sequence = 0u32;
     let mut sent = (Instant::now(), 0usize, 0u32);
     let mut looks = tokio::time::interval(LOOK_AFTER);
@@ -231,11 +240,18 @@ async fn send_pictures(
         let received = tokio::select! {
             received = pictures.recv() => received,
             // A still screen or a waiting encoder brings no picture to look by.
-            _ = looks.tick(), if crowded || !matches!(flow, Flow::Synced) => {
-                let cleared = connection.video_in_flight() as usize <= room(&connection, &bitrate) / 2;
-                if crowded && cleared {
-                    crowded = false;
-                    host.stage.crowd(id, false);
+            _ = looks.tick(), if queue.is_some() || !matches!(flow, Flow::Synced) => {
+                let on_the_way = connection.video_in_flight() as usize;
+                let cleared = on_the_way <= room(&connection, &bitrate) / 2;
+                if let Some(waiting) = &mut queue {
+                    if waiting.moving.is_none() && on_the_way < waiting.left {
+                        *waiting = Queue { left: on_the_way, moving: Some(Instant::now()) };
+                    }
+                    if cleared {
+                        let took = waiting.moving.map_or(Duration::ZERO, |since| since.elapsed());
+                        host.stage.cleared(id, waiting.left.saturating_sub(on_the_way), took);
+                        queue = None;
+                    }
                 }
                 let due = match flow {
                     Flow::Synced => false,
@@ -265,9 +281,9 @@ async fn send_pictures(
         }
         let on_the_way = connection.video_in_flight() as usize;
         let room = room(&connection, &bitrate);
-        if !crowded && on_the_way + picture.packed.len() >= room {
-            crowded = true;
-            host.stage.crowd(id, true);
+        if queue.is_none() && on_the_way + picture.packed.len() >= room {
+            queue = Some(Queue { left: on_the_way, moving: None });
+            host.stage.crowded(id);
         }
         if on_the_way >= room + KEYFRAME_ROOM {
             flow = Flow::Behind;
@@ -284,6 +300,10 @@ async fn send_pictures(
                 continue;
             }
             Err(TrySendError::Closed(_)) => return,
+        }
+        // The encoder may have begun a picture or two before it was told to wait.
+        if let Some(waiting) = &mut queue {
+            waiting.left += length;
         }
         sequence = sequence.wrapping_add(1);
         bitrate.sent(length as i64);
@@ -405,9 +425,8 @@ impl Session {
             }
             // One encoder serves every phone, at the operating one's rate; each hears the sound or not.
             ControlRequest::SetStream(options) => {
-                let Some(display) = self.host.platform.display() else { return };
                 let hears = self.hear(options.audio);
-                self.host.stage.set_stream(self.id, Rate::of(&options, display), hears);
+                self.host.stage.set_stream(self.id, Rate::of(&options), hears);
             }
             ControlRequest::Text(text) if self.operating => self.host.platform.text(&text),
             ControlRequest::LeaveTextInput {} if self.operating => self.host.platform.leave_text_input(),
@@ -546,7 +565,7 @@ impl Session {
         let tell = Box::new(move |told| {
             events.send(Event::Told(told)).ok();
         });
-        let viewer = Viewer::new(self.peer.clone(), name, Rate::of(&options.stream, size), hears, tell);
+        let viewer = Viewer::new(self.peer.clone(), name, Rate::of(&options.stream), hears, tell);
         let bitrate = viewer.bitrate();
         let operate = role == SessionRole::Control;
         let Some(joined) = self.host.stage.join(self.id, viewer, &options.video_codecs, operate, options.display.mode)
