@@ -12,7 +12,7 @@ Open an [issue](https://github.com/hiouttime/PinnaceHost/issues) with:
 - Steps taken, expected behavior, and actual behavior;
 - Host logs if available (on macOS, filter Console.app by `PinnaceHost`; for camera issues, also `.pinnace.host.camera`). Review logs before posting, as they may contain device names and network addresses.
 
-**Security issues** — anything that allows unauthorized pairing, connection, or screen unlock — must not be posted in public issues. Email [hello@pinnace.app](mailto:hello@pinnace.app) instead.
+**Security issues** — anything that allows unauthorized pairing, connection, or screen unlock — must not be posted in public issues. Report them privately through [GitHub Security Advisories](https://github.com/hiouttime/PinnaceHost/security/advisories/new) instead.
 
 ---
 

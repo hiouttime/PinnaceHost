@@ -71,7 +71,7 @@ Pinnace 是一款为触控重塑的远程桌面与编程智能体软件。从手
 
 欢迎使用中文或英文提交 Issue 与 Pull Request。关于源码架构、目录结构、线上协议规范、macOS 私有系统接口，以及 Mac、Windows、Android 三端从源码构建和测试的详细说明，请参阅 **[开发与贡献指南（CONTRIBUTING.zh-CN.md）](CONTRIBUTING.zh-CN.md)**（[English](CONTRIBUTING.md)）。
 
-如发现安全相关问题，请私信发送至 [hello@pinnace.app](mailto:hello@pinnace.app)，请勿在公开 Issue 中披露。
+如发现安全相关问题，请通过 [GitHub Security Advisories](https://github.com/hiouttime/PinnaceHost/security/advisories/new) 私密报告，请勿在公开 Issue 中披露。
 
 ## 贡献者
 

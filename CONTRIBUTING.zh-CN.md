@@ -12,7 +12,7 @@
 - 操作步骤、预期表现与实际发生的情况；
 - 服务端日志（macOS 可在「控制台」中按进程 `PinnaceHost` 过滤；摄像头问题请同时查看 `.pinnace.host.camera`）。日志中可能包含设备名和网络地址，公开发布前请先检查。
 
-**安全问题** —— 任何可能绕过用户授权完成连接、配对或解锁屏幕的漏洞，请勿在公开 Issue 中报告，请直接发送邮件至 [hello@pinnace.app](mailto:hello@pinnace.app)。
+**安全问题** —— 任何可能绕过用户授权完成连接、配对或解锁屏幕的漏洞，请勿在公开 Issue 中报告，请通过 [GitHub Security Advisories](https://github.com/hiouttime/PinnaceHost/security/advisories/new) 私密提交。
 
 ---
 

@@ -71,7 +71,7 @@ Your devices talk directly to each other, and every remote channel runs inside a
 
 Issues and pull requests are welcome in English or Chinese. For architecture details, repository layout, wire protocol specifications, macOS private interfaces, and instructions on building from source for Mac, Windows, and Android, see **[CONTRIBUTING.md](CONTRIBUTING.md)** ([简体中文](CONTRIBUTING.zh-CN.md)).
 
-Please report security vulnerabilities privately to [hello@pinnace.app](mailto:hello@pinnace.app).
+Please report security vulnerabilities privately through [GitHub Security Advisories](https://github.com/hiouttime/PinnaceHost/security/advisories/new) rather than in public issues.
 
 ## Contributors
 
