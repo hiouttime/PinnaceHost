@@ -114,12 +114,8 @@ final class RelayServer {
   /// Binds the port and takes connections in until the listener closes. Bonjour is advertised only once it is bound,
   /// so a phone never finds a Mac that isn't listening.
   private func listen() async {
-    guard let der = trust.identity.transportDER else {
-      return onStateChange(nil, .keyUnavailable)
-    }
     do {
-      let identity = try Identity.fromDer(certificate: der.certificate, privateKey: der.privateKey)
-      let bound = try await Listener.bind(identity: identity, port: Relay.defaultPort)
+      let bound = try await Listener.bind(identity: trust.identity, port: Relay.defaultPort)
       listener = bound
       if let tailnet {
         tailnet.attachListener(listener: bound)
@@ -162,7 +158,7 @@ final class RelayServer {
     guard pairing else { return }
     let service = NetService(domain: "local.", type: "\(Relay.bonjourType).", name: "", port: Int32(Relay.defaultPort))
     let txt: [String: Data?] = [
-      Relay.txtKey: Data(trust.identity.key.utf8),
+      Relay.txtKey: Data(trust.identity.key().utf8),
       Relay.txtHost: LocalMac.localName.map { Data($0.utf8) },
     ]
     service.setTXTRecord(NetService.data(fromTXTRecord: txt.compactMapValues { $0 }))

@@ -35,13 +35,6 @@ extension AgentSettings {
       options.append(AgentSettingValue(key: key, value: value))
     }
   }
-
-  /// Returns a copy with declarative config option `key` updated or cleared.
-  public func settingOption(_ key: String, to value: String?) -> AgentSettings {
-    var next = self
-    next.setOption(key, to: value)
-    return next
-  }
 }
 
 extension AgentConfigOption {

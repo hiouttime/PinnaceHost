@@ -32,6 +32,7 @@ impl AgentReplySink for SessionReplySink {
 use crate::audio::Audio;
 use crate::capture::Stage;
 use crate::desk::{self, Desk};
+use crate::hardware::Com;
 use crate::input::Injector;
 use crate::microphone::Microphone;
 use crate::server::Host;
@@ -480,8 +481,7 @@ impl Session {
     /// connection the host hasn't let in.
     fn let_in(&mut self) {
         self.connection.admit();
-        self.host.connections.admitted(self.id, &self.peer_key);
-        self.host.register_session(self.id, self.control.clone());
+        self.host.connections.admitted(self.id, &self.peer_key, SessionReplySink(self.control.clone()));
         self.offers_microphone = crate::microphone::available();
         let info = HostInfo {
             computer_name: self.host.computer_name.clone(),
@@ -813,10 +813,8 @@ impl Session {
         let spawned = std::thread::Builder::new()
             .name("pinnace-launcher".into())
             .spawn(move || {
-                use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-                // SAFETY: COM for this thread, undone at its end, after every object of it is gone.
-                let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-                // In a closure of its own, so that leaving early still gets to undoing COM below.
+                let _com = Com::single_threaded();
+                // In a closure of its own, so that leaving early still lets the next fetch in below.
                 (|| {
                     let start = Instant::now();
                     let contents = crate::launcher::contents(scale);
@@ -858,10 +856,6 @@ impl Session {
                     }
                     log::info!("Launcher for client {id}: previews by {:?}", start.elapsed());
                 })();
-                if com {
-                    // SAFETY: as above.
-                    unsafe { CoUninitialize() };
-                }
                 fetching.store(false, Ordering::Release);
             });
         if let Err(error) = spawned {
@@ -898,7 +892,6 @@ impl Session {
     fn stop(&mut self) {
         self.stopped = true;
         self.admission.gone();
-        self.host.unregister_session(self.id);
         let agents = Arc::clone(&self.host.agents);
         let session_id = self.id.to_string();
         tokio::spawn(async move {

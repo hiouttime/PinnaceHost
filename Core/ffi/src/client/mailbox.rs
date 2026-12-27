@@ -58,7 +58,7 @@ impl Mailbox {
     /// The STUN and TURN servers the host known by `host_key` lists here; `None` when this mailbox doesn't know it.
     pub async fn ice_servers(&self, host_key: &str) -> Result<Option<Vec<IceServerEntry>>, ClientError> {
         match &self.0 {
-            Backend::Cloudflare(session) => Ok(session.ice_servers(host_key.to_owned()).await?),
+            Backend::Cloudflare(session) => Ok(session.ice_servers(host_key).await?),
             Backend::Foreign(channel) => channel.ice_servers(host_key.to_owned()).await,
         }
     }
@@ -79,11 +79,11 @@ async fn exchange_through_cloudflare(
     to: &str,
 ) -> Result<Ice, ClientError> {
     let attempt = offer.attempt.clone();
-    session.send_offer(offer, from.to_owned(), to.to_owned()).await?;
+    session.send_offer(offer, from, to).await?;
     let deadline = Instant::now() + ANSWER_WAIT;
     sleep(FIRST_LOOK).await;
     loop {
-        if let Some(answer) = session.take_answer(attempt.clone(), from.to_owned()).await? {
+        if let Some(answer) = session.take_answer(&attempt, from).await? {
             return Ok(answer);
         }
         if Instant::now() >= deadline {

@@ -258,11 +258,6 @@ impl Connection {
         self.same_tailnet_user
     }
 
-    /// QUIC's current round-trip estimate in milliseconds; 0 on the stream carrier, which has none.
-    pub fn rtt_ms(&self) -> u32 {
-        self.sender.rtt().map_or(0, |rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX))
-    }
-
     /// QUIC's round trip above the shortest it has seen, in milliseconds: a queue on the path, which the sender sees
     /// before the phone's reports do. `None` on the stream carrier.
     pub fn path_queue_ms(&self) -> Option<u32> {
@@ -325,12 +320,6 @@ impl Connection {
         self.sender.video_backlog() as u64
     }
 
-    /// The bytes of video handed to `send` that the peer hasn't acknowledged, a queue on the path among them. The
-    /// stream carrier hears of no acknowledgement and gives `video_backlog`.
-    pub fn video_in_flight(&self) -> u64 {
-        self.sender.video_in_flight() as u64
-    }
-
     /// Ends the connection. A `recv` waiting returns `Closed`.
     pub fn close(&self) {
         self.closed.send_replace(true);
@@ -339,6 +328,19 @@ impl Connection {
             let _entered = RUNTIME.enter();
             *connection = None;
         }
+    }
+}
+
+impl Connection {
+    /// QUIC's current round-trip estimate in milliseconds; 0 on the stream carrier, which has none.
+    pub fn rtt_ms(&self) -> u32 {
+        self.sender.rtt().map_or(0, |rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX))
+    }
+
+    /// The bytes of video handed to `send` that the peer hasn't acknowledged, a queue on the path among them. The
+    /// stream carrier hears of no acknowledgement and gives `video_backlog`.
+    pub fn video_in_flight(&self) -> u64 {
+        self.sender.video_in_flight() as u64
     }
 }
 
@@ -486,13 +488,6 @@ fn used_agent() -> PinnaceError {
 
 #[uniffi::export]
 impl IceAgent {
-    /// Starts gathering host and relay candidates, and maps the NAT with the STUN servers in `servers`.
-    #[uniffi::constructor]
-    pub async fn gather(servers: Vec<IceServer>) -> Result<Arc<Self>, PinnaceError> {
-        let agent = on_runtime(transport::IceAgent::gather(&servers, false)).await?;
-        Ok(Arc::new(IceAgent { agent: Mutex::new(Some(agent)), cancelled: watch::Sender::new(false) }))
-    }
-
     /// The candidates gathered, in section 11's SDP form, once gathering finishes or its timeout passes.
     pub async fn candidates(&self) -> Result<Vec<String>, PinnaceError> {
         on_runtime(async {
@@ -515,15 +510,6 @@ impl IceAgent {
     pub async fn mapping(&self) -> Result<Mapping, PinnaceError> {
         let agent = self.agent.lock().await;
         Ok(agent.as_ref().ok_or_else(used_agent)?.mapping())
-    }
-
-    /// Adds the other side's candidates, as `candidates` returned them, and its mapping, as `mapping` did.
-    pub async fn add_remote(&self, candidates: Vec<String>, mapping: Mapping) -> Result<(), PinnaceError> {
-        on_runtime(async {
-            let agent = self.agent.lock().await;
-            Ok(agent.as_ref().ok_or_else(used_agent)?.add_remote(&candidates, mapping).await?)
-        })
-        .await
     }
 
     /// The phone's side: checks until a pair is selected, then adds it to `group` as a way to the host, named `label`.
@@ -554,6 +540,24 @@ impl IceAgent {
         if let Ok(mut agent) = self.agent.try_lock() {
             drop(agent.take());
         }
+    }
+}
+
+/// The attempt as the core's own look from afar makes it.
+impl IceAgent {
+    /// Starts gathering host and relay candidates, and maps the NAT with the STUN servers in `servers`.
+    pub(crate) async fn gather(servers: Vec<IceServer>) -> Result<Arc<Self>, PinnaceError> {
+        let agent = on_runtime(transport::IceAgent::gather(&servers, false)).await?;
+        Ok(Arc::new(IceAgent { agent: Mutex::new(Some(agent)), cancelled: watch::Sender::new(false) }))
+    }
+
+    /// Adds the other side's candidates, as `candidates` returned them, and its mapping, as `mapping` did.
+    pub(crate) async fn add_remote(&self, candidates: Vec<String>, mapping: Mapping) -> Result<(), PinnaceError> {
+        on_runtime(async {
+            let agent = self.agent.lock().await;
+            Ok(agent.as_ref().ok_or_else(used_agent)?.add_remote(&candidates, mapping).await?)
+        })
+        .await
     }
 }
 
@@ -820,13 +824,6 @@ impl PathGroup {
         .await
     }
 
-    /// Takes out the saved addresses that are none of `kept`, as added by `add_address`, so an address the person
-    /// edited or deleted is no longer tried.
-    pub fn keep_addresses(&self, kept: Vec<SavedAddress>) {
-        let kept: Vec<(String, u16)> = kept.into_iter().map(|address| (address.host, address.port)).collect();
-        self.paths.keep_addresses(&kept);
-    }
-
     /// Whether a way is confirmed, waiting up to `within_ms` for the first. A wait can't be given up from the app, so
     /// it asks in short turns and stops asking when its task is cancelled.
     pub async fn confirmed(&self, within_ms: u32) -> bool {
@@ -858,13 +855,6 @@ impl PathGroup {
         self.paths.refresh();
     }
 
-    /// Confirms every way anew, as when the phone's network changed. The connections stay on the way they go by until
-    /// one is confirmed.
-    pub fn network_changed(&self) {
-        let _entered = RUNTIME.enter();
-        self.paths.renew();
-    }
-
     /// The best kind among the ways confirmed.
     pub fn best(&self) -> Option<PathKind> {
         self.paths.best()
@@ -874,6 +864,23 @@ impl PathGroup {
     pub fn active(&self) -> Option<ActivePath> {
         let active = self.paths.active()?;
         Some(ActivePath { kind: active.kind, label: active.label, ip: active.ip.to_string() })
+    }
+}
+
+/// What the core's `HostPaths` does with its group.
+impl PathGroup {
+    /// Takes out the saved addresses that are none of `kept`, as added by `add_address`, so an address the person
+    /// edited or deleted is no longer tried.
+    pub(crate) fn keep_addresses(&self, kept: Vec<SavedAddress>) {
+        let kept: Vec<(String, u16)> = kept.into_iter().map(|address| (address.host, address.port)).collect();
+        self.paths.keep_addresses(&kept);
+    }
+
+    /// Confirms every way anew, as when the phone's network changed. The connections stay on the way they go by until
+    /// one is confirmed.
+    pub(crate) fn network_changed(&self) {
+        let _entered = RUNTIME.enter();
+        self.paths.renew();
     }
 
     /// Whether a host answered at a saved address with a key that is none of the group's.

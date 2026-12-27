@@ -4,10 +4,10 @@
 // allows, the system service and the virtual display driver; how phones find it; and adding the first one, with
 // keeping up to date. Opened at launch until finished once, and again from the tray icon's menu.
 
-import { Button, Spinner, ScrollView, Switch } from "std-widgets.slint";
+import { Button, ScrollView, Switch } from "std-widgets.slint";
 import {
     Theme, Words, Host, Way, Glyph, Clickable, CopyButton, PairButton, Card, DeviceCard, Divider, Reveal, Row, Done,
-    InstallState, Hint, Note, Mono, CloudflareControls,
+    InstallState, Hint, Note, Mono, TailscaleControls, CloudflareControls,
 } from "common.slint";
 
 // One of the buttons at the title bar's right, as Windows 11 draws them: Close turns red under the pointer.
@@ -303,23 +303,12 @@ component Network inherits Page {
             way: Way.tailscale;
             lit: Host.tailnet.lit;
             title: "Tailscale";
-            detail: Host.tailscale.phase == 1 ? Words.t("waitingForBrowser") : Host.tailscale.phase == 2 ? Host.tailscale.summary : Words.t("tailscaleIntro");
-            note: Host.tailscale.error;
-            if Host.tailscale.phase == 0: Button {
-                text: Words.t("signIn");
-                clicked => {
-                    Host.tailscale-sign-in();
-                }
-            }
-            if Host.tailscale.phase == 1: Spinner {
-                indeterminate: true;
-            }
-            if Host.tailscale.phase == 2: Button {
-                text: Words.t("signOut");
-                clicked => {
-                    Host.tailscale-sign-out();
-                }
-            }
+            detail: Words.t("tailscaleIntro");
+        }
+        Divider { }
+        TailscaleControls {
+            padding: 14px;
+            padding-left: 48px;
         }
     }
     if Host.has-cloudflare: Card {

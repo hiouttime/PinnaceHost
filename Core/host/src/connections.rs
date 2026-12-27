@@ -1,12 +1,15 @@
 //! The connections on a host's port and which are still being let in, making room when too many are (section 6,
-//! Limits).
+//! Limits); and what a host tells every device it let in.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
+use pinnace_protocol::codec::ControlResponse;
 use tokio::sync::watch;
+
+use crate::agents::{AgentEventSink, AgentReplySink};
 
 /// How many connections a host keeps that it hasn't let in, in all and from one address; the oldest makes room.
 const MAX_UNADMITTED: usize = 32;
@@ -15,11 +18,16 @@ const MAX_UNADMITTED_PER_SOURCE: usize = 4;
 struct Entry {
     source: String,
     began: Instant,
-    /// The device's key once it is let in; until then it counts toward the limits.
-    admitted: Option<String>,
+    /// The device once it is let in; until then it counts toward the limits.
+    admitted: Option<Admitted>,
     /// Set to close the connection, as when a newer one needs its place.
     kill: watch::Sender<bool>,
     killed: bool,
+}
+
+struct Admitted {
+    key: String,
+    session: Box<dyn AgentReplySink>,
 }
 
 /// One connected device, as the host lists it.
@@ -55,10 +63,10 @@ impl Connections {
         (id, killed)
     }
 
-    /// The client was let in: it no longer counts toward the limits.
-    pub fn admitted(&self, id: u64, key: &str) {
+    /// The client was let in: it no longer counts toward the limits, and hears by `session` what the host tells everyone.
+    pub fn admitted(&self, id: u64, key: &str, session: impl AgentReplySink + 'static) {
         if let Some(entry) = self.entries().get_mut(&id) {
-            entry.admitted = Some(key.to_owned());
+            entry.admitted = Some(Admitted { key: key.to_owned(), session: Box::new(session) });
         }
     }
 
@@ -70,7 +78,12 @@ impl Connections {
         let mut list: Vec<_> = self
             .entries()
             .iter()
-            .map(|(id, entry)| Connected { id: *id, source: entry.source.clone(), key: entry.admitted.clone(), since: entry.began })
+            .map(|(id, entry)| Connected {
+                id: *id,
+                source: entry.source.clone(),
+                key: entry.admitted.as_ref().map(|admitted| admitted.key.clone()),
+                since: entry.began,
+            })
             .collect();
         list.sort_by_key(|connected| connected.id);
         list
@@ -79,6 +92,15 @@ impl Connections {
     /// Whether a phone is let in, so remote access checks its mailbox less often.
     pub fn in_session(&self) -> bool {
         self.entries().values().any(|entry| entry.admitted.is_some())
+    }
+}
+
+/// The coding agents' news goes to every device let in.
+impl AgentEventSink for Connections {
+    fn send(&self, response: ControlResponse) {
+        for admitted in self.entries().values().filter_map(|entry| entry.admitted.as_ref()) {
+            admitted.session.control(response.clone());
+        }
     }
 }
 
@@ -108,7 +130,18 @@ fn make_room(entries: &mut HashMap<u64, Entry>, source: &str) {
 mod tests {
     use std::time::Duration;
 
+    use pinnace_protocol::codec::{Blob, Failure};
+
     use super::*;
+
+    struct Device(std::sync::mpsc::Sender<ControlResponse>);
+
+    impl AgentReplySink for Device {
+        fn control(&self, response: ControlResponse) {
+            self.0.send(response).unwrap();
+        }
+        fn blob(&self, _: Blob) {}
+    }
 
     fn entry(source: &str, began: Instant) -> Entry {
         Entry { source: source.into(), began, admitted: None, kill: watch::channel(false).0, killed: false }
@@ -133,10 +166,25 @@ mod tests {
         let mut entries = HashMap::new();
         for id in 0..40u64 {
             let mut admitted = entry(&format!("10.0.1.{id}"), start);
-            admitted.admitted = Some("key".into());
+            let session = Box::new(Device(std::sync::mpsc::channel().0));
+            admitted.admitted = Some(Admitted { key: "key".into(), session });
             entries.insert(id, admitted);
         }
         make_room(&mut entries, "10.0.1.1");
         assert!(entries.values().all(|entry| !entry.killed));
+    }
+
+    #[test]
+    fn what_the_host_tells_everyone_reaches_only_those_let_in() {
+        let connections = Connections::new();
+        let (tells, heard) = std::sync::mpsc::channel();
+        let (id, _) = connections.welcome("10.0.0.2".into());
+        connections.welcome("10.0.0.3".into());
+        connections.admitted(id, "key", Device(tells));
+        connections.send(ControlResponse::SessionFailed { failure: Failure::ScreenLocked {} });
+        assert_eq!(heard.try_iter().count(), 1);
+        connections.finished(id);
+        connections.send(ControlResponse::SessionFailed { failure: Failure::ScreenLocked {} });
+        assert_eq!(heard.try_iter().count(), 0);
     }
 }

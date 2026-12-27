@@ -106,7 +106,7 @@ pub fn uninstall() -> anyhow::Result<()> {
 /// Where the host is installed, or goes unless the person chooses another folder: `Program Files\Pinnace`.
 pub fn folder() -> PathBuf {
     installed_folder().unwrap_or_else(|| {
-        crate::system::known_folder(&FOLDERID_ProgramFiles)
+        crate::system::known_folder(&FOLDERID_ProgramFiles, None)
             .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
             .join("Pinnace")
     })
@@ -184,7 +184,7 @@ fn protect(folder: &Path) -> anyhow::Result<()> {
 /// The Start menu's shortcut, for everyone on the PC.
 fn shortcut() -> anyhow::Result<PathBuf> {
     let programs =
-        crate::system::known_folder(&FOLDERID_CommonPrograms).ok_or_else(|| anyhow::anyhow!("no Start menu"))?;
+        crate::system::known_folder(&FOLDERID_CommonPrograms, None).ok_or_else(|| anyhow::anyhow!("no Start menu"))?;
     Ok(programs.join("Pinnace Host.lnk"))
 }
 

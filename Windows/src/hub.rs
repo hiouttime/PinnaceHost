@@ -143,11 +143,6 @@ impl Hub {
         hub
     }
 
-    /// Whether a phone is connected, so remote access checks its mailbox less often.
-    pub fn in_session(&self) -> bool {
-        !self.inner().viewers.is_empty()
-    }
-
     /// Whether restarting the host would cut off a phone other than the one with `except` (any phone, for none): one
     /// watching, one whose stage is held for it, a stage being made for one, or, for none, the stage kept for one whose
     /// connection dropped.

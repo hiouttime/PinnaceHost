@@ -144,7 +144,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     queue = DispatchQueue(label: "PinnaceHost.relay.\(id.uuidString.prefix(8))", qos: .userInteractive)
     self.connection = connection
     self.source = source
-    hostKey = trust.identity.key
+    hostKey = trust.identity.key()
     self.trust = trust
     self.capabilities = capabilities
     self.onBeginSession = onBeginSession

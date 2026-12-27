@@ -4,14 +4,13 @@
 
 use std::sync::Arc;
 
-use pinnace_core::cloudflare::{Ice, IceServerEntry};
+use pinnace_core::cloudflare::{self, Ice, IceServerEntry};
 use pinnace_core::transport::{IceServer, Mapping};
 use ring::rand::SystemRandom;
 use tokio::task::JoinSet;
 
 use super::mailbox::Mailbox;
 use super::{AfarStage, ClientError, PathChoice};
-use crate::cloudflare::merged_ice_servers;
 use crate::{IceAgent, PathGroup};
 
 /// Told as an attempt moves on: the attempt, the stage it reached, and the mailboxes it is using, or the one that
@@ -42,7 +41,7 @@ pub async fn join(
     if known.is_empty() {
         return false;
     }
-    let servers = merged_ice_servers(known.iter().flat_map(|(_, servers)| servers.clone()).collect());
+    let servers = cloudflare::merged(&known.iter().flat_map(|(_, servers)| servers.clone()).collect::<Vec<_>>());
     let dial = Arc::new(Dial {
         group,
         host_key: host_key.to_owned(),

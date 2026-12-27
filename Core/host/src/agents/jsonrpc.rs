@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::task::JoinHandle;
 
 use crate::agents::{AgentError, items::ValueExt};
 
@@ -150,7 +151,7 @@ impl JsonRpcPeer {
         let stdout = child.stdout.take().expect("piped stdout");
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
 
-        tokio::spawn(async move {
+        let writing = tokio::spawn(async move {
             let _child = child;
             while let Some(mut line) = out_rx.recv().await {
                 line.push('\n');
@@ -170,7 +171,7 @@ impl JsonRpcPeer {
                     dispatch_message(line.as_bytes(), &pending, &incoming_tx).await;
                 }
             }
-            fail_all_pending(name, &pending, &incoming_tx).await;
+            disconnected(name, writing, &pending, &incoming_tx).await;
         });
 
         Ok(out_tx)
@@ -226,7 +227,7 @@ impl JsonRpcPeer {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
         let (pong_tx, mut pong_rx) = mpsc::unbounded_channel::<Vec<u8>>();
 
-        tokio::spawn(async move {
+        let writing = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     Some(text) = out_rx.recv() => {
@@ -250,27 +251,22 @@ impl JsonRpcPeer {
         tokio::spawn(async move {
             let mut ws = WebSocketReader::new(leftover);
             let mut chunk = vec![0u8; 64 * 1024];
-            loop {
+            'connected: loop {
                 while let Some(frame) = ws.next_frame() {
                     match frame {
                         WsFrame::Message(payload) => dispatch_message(&payload, &pending, &incoming_tx).await,
                         WsFrame::Ping(payload) => {
                             let _ = pong_tx.send(payload);
                         }
-                        WsFrame::Close => {
-                            fail_all_pending(name, &pending, &incoming_tx).await;
-                            return;
-                        }
+                        WsFrame::Close => break 'connected,
                     }
                 }
                 match reader.read(&mut chunk).await {
-                    Ok(0) | Err(_) => {
-                        fail_all_pending(name, &pending, &incoming_tx).await;
-                        return;
-                    }
+                    Ok(0) | Err(_) => break,
                     Ok(n) => ws.buffer.extend_from_slice(&chunk[..n]),
                 }
             }
+            disconnected(name, writing, &pending, &incoming_tx).await;
         });
 
         Ok(out_tx)
@@ -302,7 +298,16 @@ async fn dispatch_message(payload: &[u8], pending: &PendingMap, incoming_tx: &mp
     }
 }
 
-async fn fail_all_pending(name: &str, pending: &PendingMap, incoming_tx: &mpsc::UnboundedSender<Incoming>) {
+/// Ends a connection whose reading ended. `writing` goes first, and with it the receiving end of the transport: the next
+/// call then connects again, where one sent to the dead connection would wait out `REQUEST_TIMEOUT`.
+async fn disconnected(
+    name: &str,
+    writing: JoinHandle<()>,
+    pending: &PendingMap,
+    incoming_tx: &mpsc::UnboundedSender<Incoming>,
+) {
+    writing.abort();
+    let _ = writing.await;
     let drained: Vec<_> = pending.lock().await.drain().collect();
     let err = format!("{name} closed the connection");
     for (_, tx) in drained {
@@ -443,6 +448,25 @@ impl WebSocketReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_after_the_connection_drops_connects_again() {
+        let (peer, mut incoming) = JsonRpcPeer::new("Test");
+        let shell = |script: &'static str| {
+            let peer = Arc::clone(&peer);
+            move || async move { peer.connect_stdio(Path::new("/bin/sh"), &["-c", script]).await }
+        };
+        let soon = Duration::from_secs(5);
+
+        let unanswered = peer.call_with("first", Value::Null, shell("read request"));
+        assert!(tokio::time::timeout(soon, unanswered).await.expect("fails once the child ends").is_err());
+        assert!(matches!(incoming.recv().await, Some(Incoming::Dropped)));
+
+        let answering = shell(r#"read request; echo '{"id":2,"result":"back"}'; read more"#);
+        let answered = peer.call_with("second", Value::Null, answering);
+        assert_eq!(tokio::time::timeout(soon, answered).await.expect("connects again").unwrap(), json!("back"));
+    }
 
     #[test]
     fn websocket_frames_round_trip() {

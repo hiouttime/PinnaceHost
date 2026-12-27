@@ -392,13 +392,24 @@ fn wire(host: &Host, words: &Words, app: &App) {
         }
     });
     host.on_show_address(|ip, shown| act(move |app| *app.hidden.borrow_mut() = advertise::set_hidden(&ip, !shown)));
-    host.on_tailscale_sign_in(|| act(|app| app.panel.tailnet.sign_in(None, None)));
+    host.on_tailscale_sign_in(|server, key| {
+        let typed = |text: SharedString| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        act(|app| app.panel.tailnet.sign_in(typed(server), typed(key)));
+    });
+    host.on_tailscale_reopen_page(|| {
+        act(|app| {
+            let TailnetPhase::SigningIn { page: Some(page) } = app.panel.tailnet.phase() else { return };
+            if let Err(error) = crate::system::open_for_user(&page) {
+                log::warn!("Couldn't open the sign-in page: {error}");
+            }
+        })
+    });
     host.on_tailscale_sign_out(|| act(|app| app.panel.tailnet.sign_out()));
     host.on_cloudflare_sign_in(|| act_on_cloudflare(|remote| remote.remote.confirm()));
     host.on_cloudflare_cancel(|| act_on_cloudflare(|remote| remote.remote.cancel()));
     host.on_cloudflare_continue(|| act_on_cloudflare(|remote| remote.turn_on()));
     host.on_cloudflare_turn_off(|deleting_database| {
-        act_on_cloudflare(move |remote| remote.remote.turn_off(deleting_database))
+        act_on_cloudflare(move |remote| Arc::clone(&remote.remote).turn_off(deleting_database))
     });
     host.on_probe(|| act(probe_nat));
     host.on_nat_help(|| {
@@ -580,7 +591,7 @@ fn tailscale_row(tailnet: &TailnetAccess) -> (Channel, TailscaleState) {
         TailnetPhase::Off { problem: Some(problem) } => {
             TailscaleState { error: crate::remote::tailnet_failure(&problem).into(), ..Default::default() }
         }
-        TailnetPhase::SigningIn { .. } => TailscaleState { phase: 1, ..Default::default() },
+        TailnetPhase::SigningIn { page } => TailscaleState { phase: 1, page: page.is_some(), ..Default::default() },
         TailnetPhase::On(status) => TailscaleState {
             phase: 2,
             summary: match status.account.as_str() {

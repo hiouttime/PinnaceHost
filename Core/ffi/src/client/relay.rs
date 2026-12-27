@@ -182,11 +182,6 @@ impl RelayClient {
         self.tell(Command::Tunnel(message));
     }
 
-    /// Called once the host says the session is ready: input and reports go out from here, and what was held goes out in order.
-    pub fn mark_session_ready(&self) {
-        self.tell(Command::SessionReady);
-    }
-
     /// The phone's network as it is now, whenever the platform reports a change to it.
     pub fn path_changed(&self, path: NetworkSnapshot) {
         self.tell(Command::Path(path));
@@ -246,6 +241,12 @@ impl RelayClient {
 impl RelayClient {
     fn tell(&self, command: Command) {
         let _ = self.commands.send(command);
+    }
+
+    /// Called once the host says the session is ready: input and reports go out from here, and what was held goes out in
+    /// order.
+    pub(super) fn mark_session_ready(&self) {
+        self.tell(Command::SessionReady);
     }
 
     /// The key this device presents, which pairing proofs are tied to.

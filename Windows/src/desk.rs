@@ -22,9 +22,7 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow,
 };
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, SAFEARRAY,
-};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, SAFEARRAY};
 use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{
@@ -42,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 use crate::capture::Stage;
+use crate::hardware::Com;
 use crate::launcher;
 use crate::menus;
 
@@ -94,17 +93,11 @@ impl Desk {
         std::thread::Builder::new()
             .name("pinnace-desk".into())
             .spawn(move || {
-                // SAFETY: COM for this thread, undone when it ends, after every object of it is gone.
-                let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+                // Before the worker, so it goes after the worker's COM objects.
+                let _com = Com::single_threaded();
                 let mut worker = Worker::new(stage, mode, controlling, user, send);
                 worker.shows_window = shown;
                 worker.run(&received);
-                // Its COM objects go before COM does.
-                drop(worker);
-                if com {
-                    // SAFETY: as above.
-                    unsafe { CoUninitialize() };
-                }
             })
             .expect("a thread for the desktop");
         Desk { requests, shows_window }
@@ -383,13 +376,11 @@ impl Worker {
     fn focused_input(&self) -> Option<(IUIAutomationElement, Option<TextInputState>)> {
         let automation = self.automation.as_ref()?;
         // SAFETY: COM calls on this thread's apartment.
-        let (element, kind, frame) = unsafe {
+        let (element, frame) = unsafe {
             let element = automation.GetFocusedElement().ok()?;
-            let kind = element.CurrentControlType().ok()?;
             let frame = element.CurrentBoundingRectangle().ok()?;
-            (element, kind, frame)
+            (element, frame)
         };
-        let _ = kind;
         if !is_editable(&element) {
             return None;
         }

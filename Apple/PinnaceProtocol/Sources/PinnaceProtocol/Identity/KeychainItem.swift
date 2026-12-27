@@ -26,6 +26,26 @@ public struct KeychainItem<Value: Codable>: Sendable {
     }
   }
 
+  /// The value kept, or what `make` gives when nothing is yet, kept from now on. Nil when the Keychain won't read the
+  /// item or keep the new one: a value that is there but can't be read, as before a phone's first unlock, is never
+  /// replaced.
+  func load(orMake make: () -> Value?) -> Value? {
+    keychain.sync {
+      let item = query(service, account)
+      var data: CFTypeRef?
+      switch SecItemCopyMatching(item.merging([kSecReturnData: true]) { $1 } as CFDictionary, &data) {
+      case errSecSuccess:
+        return (data as? Data).flatMap { try? JSONDecoder().decode(Value.self, from: $0) }
+      case errSecItemNotFound:
+        guard let value = make(), let data = try? JSONEncoder().encode(value) else { return nil }
+        let added = item.merging(keychainProtection) { $1 }.merging([kSecValueData: data]) { $1 }
+        return SecItemAdd(added as CFDictionary, nil) == errSecSuccess ? value : nil
+      default:
+        return nil
+      }
+    }
+  }
+
   public func save(_ value: Value) {
     guard let data = try? JSONEncoder().encode(value) else { return }
     // The service and account alone: the item would bring `Value`'s metatype along, which isn't Sendable.

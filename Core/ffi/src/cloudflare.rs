@@ -13,7 +13,7 @@ pub use pinnace_protocol::cloudflare::{CloudflareError, CloudflareUsage, RemoteF
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::{AnswerOutcome, IceAgent, Listener, PinnaceError, RUNTIME, on_runtime};
+use crate::{AnswerOutcome, IceAgent, PinnaceError, RUNTIME, on_runtime};
 
 #[uniffi::remote(Record)]
 pub struct IceServerEntry {
@@ -47,16 +47,34 @@ pub struct Ice {
     pub nat: SignalMapping,
 }
 
+#[uniffi::remote(Enum)]
+pub enum SignalBody {
+    Offer(Ice),
+    Answer(Ice),
+}
+
+/// How long an uncollected signal lives in a mailbox before cleanup clears it away, in seconds.
+#[uniffi::export]
+pub fn signal_lifetime() -> u64 {
+    cloudflare::SIGNAL_LIFETIME
+}
+
+/// `body` as a mailbox that isn't the core's own, such as CloudKit, carries it: the JSON object of section 11.
+#[uniffi::export]
+pub fn encode_signal(body: SignalBody) -> String {
+    serde_json::to_string(&body).expect("strings and a tag always serialize")
+}
+
+/// The signal in `json`; nil when it can't be read, which the recipient ignores (section 11).
+#[uniffi::export]
+pub fn decode_signal(json: String) -> Option<SignalBody> {
+    serde_json::from_str(&json).ok()
+}
+
 /// The public STUN servers as one entry, which every attempt maps the NAT with.
 #[uniffi::export]
 pub fn stun_entry() -> IceServerEntry {
     cloudflare::stun_entry()
-}
-
-/// `entries` with every STUN URL once, in one entry, then each TURN entry with its sign-in.
-#[uniffi::export]
-pub fn merged_ice_servers(entries: Vec<IceServerEntry>) -> Vec<IceServerEntry> {
-    cloudflare::merged(&entries)
 }
 
 /// Hands an answered attempt's agent to the host's listener, as `Listener.answer` does; nil when the listener is gone.
@@ -97,13 +115,6 @@ impl Answering for ForeignAnswering {
             let outcome = self.0.answer(agent, ufrag, pwd).await?;
             outcome.outcome.lock().await.take()
         })
-    }
-}
-
-impl SignalResponder {
-    /// For a host written in Rust: answers into `listener`.
-    pub fn with_listener(listener: &Listener) -> Arc<Self> {
-        Arc::new(SignalResponder { responder: Responder::new(listener.answerer()) })
     }
 }
 
@@ -313,24 +324,27 @@ impl CloudflareSession {
         Ok(on_runtime(async { Usage::fetch(&mailbox.account, &self.session.api().await?).await }).await?.into())
     }
 
-    pub async fn ice_servers(&self, key: String) -> Result<Option<Vec<IceServerEntry>>, CloudflareError> {
-        let Some(mailbox) = self.mailbox() else { return Ok(None) };
-        Ok(on_runtime(async { mailbox.ice_servers(&key, &self.session.api().await?).await }).await?)
-    }
-
-    pub async fn send_offer(&self, offer: Ice, sender: String, recipient: String) -> Result<(), CloudflareError> {
-        let mailbox = self.mailbox().ok_or(CloudflareError::NoAccount)?;
-        let body = SignalBody::Offer(offer);
-        Ok(on_runtime(async { mailbox.send(&body, &sender, &recipient, &self.session.api().await?).await }).await?)
-    }
-
-    pub async fn take_answer(&self, attempt: String, recipient: String) -> Result<Option<Ice>, CloudflareError> {
-        let mailbox = self.mailbox().ok_or(CloudflareError::NoAccount)?;
-        Ok(on_runtime(async { mailbox.take_answer(&attempt, &recipient, &self.session.api().await?).await }).await?)
-    }
-
     pub async fn revoke(&self) {
         on_runtime(self.session.revoke()).await;
+    }
+}
+
+/// What the look from afar asks of the mailbox.
+impl CloudflareSession {
+    pub(crate) async fn ice_servers(&self, key: &str) -> Result<Option<Vec<IceServerEntry>>, CloudflareError> {
+        let Some(mailbox) = self.mailbox() else { return Ok(None) };
+        Ok(on_runtime(async { mailbox.ice_servers(key, &self.session.api().await?).await }).await?)
+    }
+
+    pub(crate) async fn send_offer(&self, offer: Ice, sender: &str, recipient: &str) -> Result<(), CloudflareError> {
+        let mailbox = self.mailbox().ok_or(CloudflareError::NoAccount)?;
+        let body = SignalBody::Offer(offer);
+        Ok(on_runtime(async { mailbox.send(&body, sender, recipient, &self.session.api().await?).await }).await?)
+    }
+
+    pub(crate) async fn take_answer(&self, attempt: &str, recipient: &str) -> Result<Option<Ice>, CloudflareError> {
+        let mailbox = self.mailbox().ok_or(CloudflareError::NoAccount)?;
+        Ok(on_runtime(async { mailbox.take_answer(attempt, recipient, &self.session.api().await?).await }).await?)
     }
 }
 

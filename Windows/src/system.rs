@@ -1,7 +1,7 @@
 //! What the host asks of Windows itself: where it keeps its files, sealing them to this user, the computer's and
 //! user's names, and checking the login password.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pinnace_protocol::trust::LoginPassword;
 use pinnace_host_common::Vault;
@@ -12,8 +12,10 @@ use windows::Win32::Security::Cryptography::{
 use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
 use windows::Win32::Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW};
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
+use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
+use windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
 use windows::Win32::System::WindowsProgramming::GetUserNameW;
-use windows::core::{HSTRING, PCWSTR, PWSTR};
+use windows::core::{HSTRING, Owned, PCWSTR, PWSTR};
 
 /// `%APPDATA%\Pinnace`, made if missing.
 static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -32,18 +34,25 @@ pub fn data_dir() -> PathBuf {
 /// This account's roaming application data: the user's own, or `SYSTEM`'s for the service, which has no `APPDATA` in
 /// its environment.
 fn roaming_app_data() -> PathBuf {
-    known_folder(&windows::Win32::UI::Shell::FOLDERID_RoamingAppData)
+    known_folder(&FOLDERID_RoamingAppData, None)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// A folder Windows knows by `id`, as Program Files.
-pub fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+/// The roaming application data of the person using the PC: for the system service's process, the user signed in at the
+/// console, whose folder it isn't `roaming_app_data`'s.
+pub fn user_app_data() -> Option<PathBuf> {
+    let user = if is_agent() { Some(console_user().ok()?) } else { None };
+    known_folder(&FOLDERID_RoamingAppData, user.as_deref().copied())
+}
+
+/// A folder Windows knows by `id`, as Program Files: `user`'s, or this process's own user's.
+pub fn known_folder(id: &windows::core::GUID, user: Option<HANDLE>) -> Option<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
     // SAFETY: the path the call allocates is read, then freed.
     unsafe {
-        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, user).ok()?;
         let read = path.to_string().ok();
         CoTaskMemFree(Some(path.0.cast()));
         read.map(PathBuf::from)
@@ -322,52 +331,67 @@ pub fn open_for_user(target: &str) -> Result<(), String> {
 }
 
 fn open_as_console_user(target: &str) -> windows::core::Result<()> {
-    use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
-    use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
-    use windows::Win32::System::Threading::{
-        CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcessId, PROCESS_INFORMATION, STARTUPINFOW,
-    };
     let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let explorer = root.join("explorer.exe");
-    let mut command: Vec<u16> =
-        format!("\"{}\" \"{target}\"", explorer.display()).encode_utf16().chain(Some(0)).collect();
-    // SAFETY: every handle is closed below; strings and blocks outlive the calls that read them.
+    let command = format!("\"{}\" \"{target}\"", explorer.display());
+    start_as(*console_user()?, &explorer, &command, PROCESS_CREATION_FLAGS(0))?;
+    Ok(())
+}
+
+/// The user signed in to this process's session, which only `SYSTEM` may ask for.
+fn console_user() -> windows::core::Result<Owned<HANDLE>> {
+    use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    // SAFETY: the token the call gives is closed as it drops.
     unsafe {
         let mut session = 0u32;
         ProcessIdToSessionId(GetCurrentProcessId(), &mut session)?;
         let mut token = HANDLE::default();
         WTSQueryUserToken(session, &mut token)?;
-        let opened = (|| {
-            let mut environment = std::ptr::null_mut();
-            CreateEnvironmentBlock(&mut environment, Some(token), false)?;
-            let desktop = windows::core::w!("winsta0\\default");
-            let startup = STARTUPINFOW {
-                cb: size_of::<STARTUPINFOW>() as u32,
-                lpDesktop: PWSTR(desktop.as_ptr() as *mut u16),
-                ..Default::default()
-            };
-            let mut process = PROCESS_INFORMATION::default();
-            let created = CreateProcessAsUserW(
-                Some(token),
-                &HSTRING::from(explorer.as_os_str()),
-                Some(PWSTR(command.as_mut_ptr())),
-                None,
-                None,
-                false,
-                CREATE_UNICODE_ENVIRONMENT,
-                Some(environment),
-                PCWSTR::null(),
-                &startup,
-                &mut process,
-            );
-            let _ = DestroyEnvironmentBlock(environment);
-            created?;
-            let _ = CloseHandle(process.hThread);
-            let _ = CloseHandle(process.hProcess);
-            Ok(())
-        })();
-        let _ = CloseHandle(token);
-        opened
+        Ok(Owned::new(token))
+    }
+}
+
+/// Starts `program` with the command line `command` as `token`'s user, on the desktop of the token's session and with
+/// that user's environment, and gives its process.
+pub fn start_as(
+    token: HANDLE,
+    program: &Path,
+    command: &str,
+    flags: PROCESS_CREATION_FLAGS,
+) -> windows::core::Result<Owned<HANDLE>> {
+    use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    use windows::Win32::System::Threading::{
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+    let mut command: Vec<u16> = command.encode_utf16().chain(Some(0)).collect();
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        lpDesktop: PWSTR(windows::core::w!("winsta0\\default").as_ptr() as *mut u16),
+        ..Default::default()
+    };
+    let mut process = PROCESS_INFORMATION::default();
+    // SAFETY: strings and the environment outlive the call that reads them; both handles it gives are closed.
+    unsafe {
+        let mut environment = std::ptr::null_mut();
+        CreateEnvironmentBlock(&mut environment, Some(token), false)?;
+        let created = CreateProcessAsUserW(
+            Some(token),
+            &HSTRING::from(program.as_os_str()),
+            Some(PWSTR(command.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_UNICODE_ENVIRONMENT | flags,
+            Some(environment),
+            PCWSTR::null(),
+            &startup,
+            &mut process,
+        );
+        let _ = DestroyEnvironmentBlock(environment);
+        created?;
+        let _ = CloseHandle(process.hThread);
+        Ok(Owned::new(process.hProcess))
     }
 }
 

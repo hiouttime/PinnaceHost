@@ -568,7 +568,7 @@ struct HostPanel: View {
           microphoneSettingRow
           if model.microphone.status == .installed {
             Divider()
-            microphoneSwitchRow
+            settingToggle(.Panel.microphoneSwitchesInput, isOn: Bindable(model.microphone).switchesInput)
           }
         }
       }
@@ -576,37 +576,15 @@ struct HostPanel: View {
       VStack(alignment: .leading, spacing: 4) {
         SectionCaption(title: .Panel.general)
         SectionBox {
-          HStack {
-            Text(.Panel.openAtLogin)
-              .font(.system(size: 12.5))
-            Spacer()
-            Toggle(
-              "",
-              isOn: Binding(
-                get: { permissions.launchesAtLogin },
-                set: { permissions.setLaunchesAtLogin($0) }
-              )
+          settingToggle(
+            .Panel.openAtLogin,
+            isOn: Binding(
+              get: { permissions.launchesAtLogin },
+              set: { permissions.setLaunchesAtLogin($0) }
             )
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-          }
-          .padding(.horizontal, 11)
-          .frame(minHeight: 36)
-
+          )
           Divider()
-
-          HStack {
-            Text(.Updates.automaticUpdates)
-              .font(.system(size: 12.5))
-            Spacer()
-            Toggle("", isOn: Bindable(updater).automaticallyUpdates)
-              .labelsHidden()
-              .toggleStyle(.switch)
-              .controlSize(.mini)
-          }
-          .padding(.horizontal, 11)
-          .frame(minHeight: 36)
+          settingToggle(.Updates.automaticUpdates, isOn: Bindable(updater).automaticallyUpdates)
         }
       }
 
@@ -626,128 +604,105 @@ struct HostPanel: View {
     status: HostPermissions.Status,
     request: @escaping () -> Void
   ) -> some View {
-    HStack(spacing: 8) {
-      VStack(alignment: .leading, spacing: 1.5) {
-        Text(title)
-          .font(.system(size: 12.5))
-        if status == .needsRelaunch {
-          Text(.Panel.needsReopen)
-            .font(.system(size: 10.5))
-            .foregroundStyle(.orange)
-        }
-      }
-      Spacer()
+    settingRow(title, problem: status == .needsRelaunch ? .Panel.needsReopen : nil) {
       switch status {
       case .granted:
-        Image(systemName: "checkmark")
-          .font(.system(size: 11.5, weight: .bold))
-          .foregroundStyle(.green)
+        settingDone
       case .needsRelaunch:
         Button(String(localized: .Panel.reopen), action: permissions.relaunch)
-          .controlSize(.small)
       case .missing:
         Button(String(localized: .Setup.allow), action: request)
           .buttonStyle(.borderedProminent)
-          .controlSize(.small)
       }
     }
-    .padding(.horizontal, 11)
-    .padding(.vertical, 7)
-    .frame(minHeight: 36)
   }
 
   private var cameraSettingRow: some View {
     let status = model.camera.status
-    return HStack(spacing: 8) {
-      VStack(alignment: .leading, spacing: 1.5) {
-        Text(.Panel.virtualCamera)
-          .font(.system(size: 12.5))
-        if status == .awaitingApproval {
-          Text(.Panel.cameraNotEnabled)
-            .font(.system(size: 10.5))
-            .foregroundStyle(.orange)
-        } else if status == .failed {
-          Text(.Panel.cameraIncomplete)
-            .font(.system(size: 10.5))
-            .foregroundStyle(.orange)
-        }
-      }
-      Spacer()
+    let problem: LocalizedStringResource? = switch status {
+    case .awaitingApproval: .Panel.cameraNotEnabled
+    case .failed: .Panel.cameraIncomplete
+    default: nil
+    }
+    return settingRow(.Panel.virtualCamera, problem: problem) {
       switch status {
       case .installed:
-        Image(systemName: "checkmark")
-          .font(.system(size: 11.5, weight: .bold))
-          .foregroundStyle(.green)
+        settingDone
       case .unknown, .installing:
-        ProgressView().controlSize(.small)
+        ProgressView()
       case .awaitingApproval:
         Button(String(localized: .Panel.openSettings), action: model.camera.openSettings)
-          .controlSize(.small)
       case .notInstalled, .failed:
         Button(
           status == .failed ? String(localized: .Common.retry) : String(localized: .Panel.enable),
           action: model.camera.install
         )
-          .controlSize(.small)
       }
     }
-    .padding(.horizontal, 11)
-    .padding(.vertical, 7)
-    .frame(minHeight: 36)
   }
 
   private var microphoneSettingRow: some View {
     let status = model.microphone.status
-    return HStack(spacing: 8) {
-      VStack(alignment: .leading, spacing: 1.5) {
-        Text(.Panel.virtualMicrophone)
-          .font(.system(size: 12.5))
-        if status == .failed {
-          Text(.Setup.cameraFailed)
-            .font(.system(size: 10.5))
-            .foregroundStyle(.orange)
-        } else if status != .installed {
-          // Said before the button is pressed: it asks for a password and cuts the Mac's sound for a moment.
-          Text(.Setup.microphoneNotInstalled)
-            .font(.system(size: 10.5))
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      Spacer()
+    return settingRow(
+      .Panel.virtualMicrophone,
+      problem: status == .failed ? .Setup.cameraFailed : nil,
+      // Said before the button is pressed: it asks for a password and cuts the Mac's sound for a moment.
+      detail: status == .installed ? nil : .Setup.microphoneNotInstalled
+    ) {
       switch status {
       case .installed:
-        Image(systemName: "checkmark")
-          .font(.system(size: 11.5, weight: .bold))
-          .foregroundStyle(.green)
+        settingDone
       case .installing:
-        ProgressView().controlSize(.small)
+        ProgressView()
       case .notInstalled, .failed:
         Button(
           status == .failed ? String(localized: .Common.retry) : String(localized: .Setup.install),
           action: model.microphone.install
         )
-          .controlSize(.small)
       }
+    }
+  }
+
+  private func settingToggle(_ title: LocalizedStringResource, isOn: Binding<Bool>) -> some View {
+    settingRow(title) {
+      Toggle("", isOn: isOn)
+        .labelsHidden()
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+    }
+  }
+
+  /// One setting: its title, over what is wrong with it or else what it does, and its control.
+  private func settingRow(
+    _ title: LocalizedStringResource,
+    problem: LocalizedStringResource? = nil,
+    detail: LocalizedStringResource? = nil,
+    @ViewBuilder control: () -> some View
+  ) -> some View {
+    HStack(spacing: 8) {
+      VStack(alignment: .leading, spacing: 1.5) {
+        Text(title)
+          .font(.system(size: 12.5))
+        if let note = problem ?? detail {
+          Text(note)
+            .font(.system(size: 10.5))
+            .foregroundStyle(problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      Spacer()
+      control()
+        .controlSize(.small)
     }
     .padding(.horizontal, 11)
     .padding(.vertical, 7)
     .frame(minHeight: 36)
   }
 
-  private var microphoneSwitchRow: some View {
-    HStack(spacing: 8) {
-      Text(.Panel.microphoneSwitchesInput)
-        .font(.system(size: 12.5))
-      Spacer()
-      Toggle("", isOn: Bindable(model.microphone).switchesInput)
-        .labelsHidden()
-        .toggleStyle(.switch)
-        .controlSize(.mini)
-    }
-    .padding(.horizontal, 11)
-    .padding(.vertical, 7)
-    .frame(minHeight: 36)
+  private var settingDone: some View {
+    Image(systemName: "checkmark")
+      .font(.system(size: 11.5, weight: .bold))
+      .foregroundStyle(.green)
   }
 
   // MARK: - Footer

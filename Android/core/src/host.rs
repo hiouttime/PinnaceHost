@@ -1,27 +1,14 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::Arc;
 
-use pinnace_core::wire::{Channel, UpdateStage};
-use pinnace_ffi::{Frame, Listener, UpdateRequest};
-use pinnace_host_common::agents::{AgentEventSink, AgentHub, DefaultAgentPlatform};
+use pinnace_core::wire::UpdateStage;
+use pinnace_ffi::{Listener, UpdateRequest};
+use pinnace_host_common::agents::{AgentHub, DefaultAgentPlatform};
 use pinnace_host_common::{Connections, Trust};
-use pinnace_protocol::codec::ControlResponse;
-use tokio::sync::mpsc;
 
 use crate::platform::Platform;
 use crate::remote::Reach;
 use crate::session;
 use crate::stage::Stage;
-
-struct BroadcastSink(Weak<Host>);
-
-impl AgentEventSink for BroadcastSink {
-    fn send(&self, response: ControlResponse) {
-        if let Some(host) = self.0.upgrade() {
-            host.broadcast_control(response);
-        }
-    }
-}
 
 pub struct Host {
     pub key: String,
@@ -34,7 +21,6 @@ pub struct Host {
     pub reach: Arc<Reach>,
     pub stage: Arc<Stage>,
     pub agents: Arc<AgentHub>,
-    admitted: Mutex<HashMap<u64, mpsc::UnboundedSender<Frame>>>,
 }
 
 impl Host {
@@ -49,7 +35,8 @@ impl Host {
     ) -> Arc<Self> {
         let stage = Stage::new(Arc::clone(&platform));
         let agents = AgentHub::new(Arc::new(DefaultAgentPlatform));
-        let host = Arc::new(Host {
+        agents.set_sender(connections.clone());
+        Arc::new(Host {
             key,
             computer_name,
             via,
@@ -59,26 +46,7 @@ impl Host {
             reach,
             stage,
             agents,
-            admitted: Mutex::new(HashMap::new()),
-        });
-        host.agents.set_sender(Arc::new(BroadcastSink(Arc::downgrade(&host))));
-        host
-    }
-
-    pub fn register_session(&self, id: u64, tx: mpsc::UnboundedSender<Frame>) {
-        self.admitted.lock().unwrap_or_else(PoisonError::into_inner).insert(id, tx);
-    }
-
-    pub fn unregister_session(&self, id: u64) {
-        self.admitted.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
-    }
-
-    pub fn broadcast_control(&self, response: ControlResponse) {
-        let frame = Frame { channel: Channel::Control, payload: response.encode(), took_us: 0, lost: 0 };
-        let senders: Vec<_> = self.admitted.lock().unwrap_or_else(PoisonError::into_inner).values().cloned().collect();
-        for tx in senders {
-            let _ = tx.send(frame.clone());
-        }
+        })
     }
 
     pub async fn serve(self: Arc<Self>, listener: Arc<Listener>) -> anyhow::Result<()> {

@@ -521,8 +521,7 @@ impl Session {
 
     fn let_in(&mut self) {
         self.connection.admit();
-        self.host.connections.admitted(self.id, &self.peer);
-        self.host.register_session(self.id, self.control.clone());
+        self.host.connections.admitted(self.id, &self.peer, SessionReplySink(self.control.clone()));
         let info = HostInfo {
             computer_name: self.host.computer_name.clone(),
             platform: HostPlatform::Android,
@@ -812,7 +811,6 @@ impl Session {
     fn stop(&mut self) {
         self.stopped = true;
         self.admission.gone();
-        self.host.unregister_session(self.id);
         let agents = Arc::clone(&self.host.agents);
         let session_id = self.id.to_string();
         tokio::spawn(async move {

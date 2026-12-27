@@ -1,7 +1,6 @@
 #!/bin/sh
-# Packages a signed/notarized PinnaceHost.app (or repacks an existing plain DMG in place) into a styled Retina DMG.
-# Uses `create-dmg` (https://github.com/create-dmg/create-dmg) when installed, and otherwise falls back to macOS's
-# built-in `hdiutil` + `SetFile` + Finder AppleScript pipeline with identical layout and icons.
+# Packages a signed/notarized PinnaceHost.app (or repacks an existing plain DMG in place) into a styled Retina DMG,
+# with macOS's own `hdiutil` and `SetFile`, and the Finder over AppleScript for the window's layout.
 #
 # Usage:
 #   Mac/scripts/build-dmg.sh <path/to/PinnaceHost.app> <output.dmg>
@@ -68,39 +67,23 @@ fi
 
 built_dmg="$work/PinnaceHost.dmg"
 
-if command -v create-dmg >/dev/null 2>&1; then
-  create-dmg \
-    --volname "$volname" \
-    --volicon "$volicon" \
-    --background "$background" \
-    --window-pos 200 140 \
-    --window-size 660 428 \
-    --icon-size 112 \
-    --text-size 13 \
-    --icon "$app_name" 178 204 \
-    --hide-extension "$app_name" \
-    --app-drop-link 482 204 \
-    --no-internet-enable \
-    "$built_dmg" \
-    "$stage"
-else
-  ln -s /Applications "$stage/Applications"
-  mkdir -p "$stage/.background"
-  cp "$background" "$stage/.background/background.tiff"
-  cp "$volicon" "$stage/.VolumeIcon.icns"
+ln -s /Applications "$stage/Applications"
+mkdir -p "$stage/.background"
+cp "$background" "$stage/.background/background.tiff"
+cp "$volicon" "$stage/.VolumeIcon.icns"
 
-  rw_dmg="$work/rw.dmg"
-  hdiutil create -volname "$volname" -srcfolder "$stage" -fs HFS+ -format UDRW "$rw_dmg" -quiet
+rw_dmg="$work/rw.dmg"
+hdiutil create -volname "$volname" -srcfolder "$stage" -fs HFS+ -format UDRW "$rw_dmg" -quiet
 
-  device=$(hdiutil attach -readwrite -noverify -noautoopen "$rw_dmg" | awk '/^\/dev\// { print $1; exit }')
-  mount_dir="/Volumes/$volname"
+device=$(hdiutil attach -readwrite -noverify -noautoopen "$rw_dmg" | awk '/^\/dev\// { print $1; exit }')
+mount_dir="/Volumes/$volname"
 
-  if command -v SetFile >/dev/null 2>&1; then
-    SetFile -a V "$mount_dir/.background" "$mount_dir/.VolumeIcon.icns" 2>/dev/null || true
-    SetFile -a C "$mount_dir" 2>/dev/null || true
-  fi
+if command -v SetFile >/dev/null 2>&1; then
+  SetFile -a V "$mount_dir/.background" "$mount_dir/.VolumeIcon.icns" 2>/dev/null || true
+  SetFile -a C "$mount_dir" 2>/dev/null || true
+fi
 
-  osascript <<EOF >/dev/null
+osascript <<EOF >/dev/null
 tell application "Finder"
   tell disk "$volname"
     open
@@ -125,11 +108,10 @@ tell application "Finder"
 end tell
 EOF
 
-  rm -rf "$mount_dir/.fseventsd" "$mount_dir/.Trashes" 2>/dev/null || true
-  sync
-  hdiutil detach "$device" -quiet
-  hdiutil convert "$rw_dmg" -format UDZO -imagekey zlib-level=9 -o "$built_dmg" -quiet
-fi
+rm -rf "$mount_dir/.fseventsd" "$mount_dir/.Trashes" 2>/dev/null || true
+sync
+hdiutil detach "$device" -quiet
+hdiutil convert "$rw_dmg" -format UDZO -imagekey zlib-level=9 -o "$built_dmg" -quiet
 
 mkdir -p "$(dirname "$out_dmg")"
 mv -f "$built_dmg" "$out_dmg"

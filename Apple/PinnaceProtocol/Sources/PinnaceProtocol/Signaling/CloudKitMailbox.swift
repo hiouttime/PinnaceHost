@@ -2,6 +2,12 @@ import CloudKit
 import Foundation
 import Synchronization
 
+/// One signal delivered to its recipient, with the sender's device key.
+public struct SignalEnvelope: Sendable {
+  public let sender: String
+  public let body: SignalBody
+}
+
 /// Trades ICE offers and answers between devices on the same iCloud account, in a zone of the account's private
 /// CloudKit database. Silent push notifications (`CKRecordZoneSubscription`) wake the recipient as soon as a signal is
 /// saved; a recipient that still polls, in case a push is lost, reads only the zone's changes since its last read.
@@ -48,7 +54,7 @@ public actor CloudKitMailbox {
 
   /// Leaves `body` in the private database for `recipient`, both ends named by their device keys.
   public func send(_ body: SignalBody, from sender: String, to recipient: String) async throws {
-    let encodedBody = String(decoding: try JSONEncoder().encode(body), as: UTF8.self)
+    let encodedBody = encodeSignal(body: body)
     try await withSignalingQoS { db in
       try await self.sendConfigured(encodedBody, from: sender, to: recipient, in: db)
     }
@@ -76,7 +82,7 @@ public actor CloudKitMailbox {
   }
 
   /// Reads and removes signals waiting for `recipient`, oldest first, and clears away any signal older than
-  /// `SignalBody.lifetime` that nobody came for. Because consumed and expired signals are deleted at once, the zone
+  /// `signalLifetime` that nobody came for. Because consumed and expired signals are deleted at once, the zone
   /// holds at most a handful of live records and needs no CloudKit query index. Reads only the changes since the last
   /// call, but the whole zone every `fullReadInterval`.
   public func takeSignals(for recipient: String) async throws -> [SignalEnvelope] {
@@ -86,7 +92,7 @@ public actor CloudKitMailbox {
   }
 
   private func takeSignalsConfigured(for recipient: String, in db: CKDatabase) async throws -> [SignalEnvelope] {
-    let cutoff = Date.now.addingTimeInterval(-TimeInterval(SignalBody.lifetime))
+    let cutoff = Date.now.addingTimeInterval(-TimeInterval(signalLifetime()))
     var matched: [(created: Date, id: String, envelope: SignalEnvelope)] = []
     var obsolete: [CKRecord.ID] = []
     if lastFullRead.map({ ContinuousClock.now - $0 >= Self.fullReadInterval }) ?? true {
@@ -109,7 +115,7 @@ public actor CloudKitMailbox {
           obsolete.append(id)
           guard let sender = record["sender"] as? String,
                 let raw = record["body"] as? String,
-                let body = try? JSONDecoder().decode(SignalBody.self, from: Data(raw.utf8))
+                let body = decodeSignal(json: raw)
           else { continue }
           matched.append((created, id.recordName, SignalEnvelope(sender: sender, body: body)))
         }

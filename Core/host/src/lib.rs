@@ -17,7 +17,7 @@ mod trust;
 mod unserved;
 
 pub use admission::{ADMISSION_TIMEOUT, Admission, CLOSING_TIMEOUT, Step, request_name};
-pub use audio::Packets;
+pub use audio::{CHANNELS, Packets, RATE};
 pub use connections::{Connected, Connections};
 pub use cover::{Cover, cover};
 pub use identity::load_identity;

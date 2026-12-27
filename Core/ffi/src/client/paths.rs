@@ -116,7 +116,6 @@ impl Drop for CloseUpdateOnDrop {
 }
 
 /// Holds a look from afar for as long as it lives, so the connections waiting for one keep it going.
-#[derive(uniffi::Object)]
 pub struct AfarHold(Arc<Inner>);
 
 impl Drop for AfarHold {
@@ -154,12 +153,6 @@ impl HostPaths {
         self.0.client_key.clone()
     }
 
-    /// Holds a look from afar until the returned hold is dropped, for a connection that outlives the looks it asked for,
-    /// as an update does while its host restarts.
-    pub fn afar_hold(&self) -> Arc<AfarHold> {
-        Arc::new(self.hold_afar())
-    }
-
     /// Where the host is looked for from the next look on.
     pub fn sources(&self) -> PathSources {
         self.0.state().sources.clone()
@@ -183,12 +176,6 @@ impl HostPaths {
     /// How far the look from afar has come, while one is under way.
     pub fn afar_stage(&self) -> Option<AfarProgress> {
         self.0.state().stage.clone().map(|(stage, channels)| AfarProgress { stage, channels })
-    }
-
-    /// How far each attempt of the last look from afar came. One that isn't there wasn't made: no mailbox knew the host,
-    /// or none gave servers of its kind.
-    pub fn afar_reached(&self) -> HashMap<PathChoice, AfarStage> {
-        self.0.state().reached.clone()
     }
 
     /// Looks for the host from afar as well, for up to `within_ms`, and gives the best kind of way it answered over; `None`
@@ -291,16 +278,22 @@ impl HostPaths {
         })
         .await
     }
-
-    /// The phone's network changed, or the host restarted: from where it is now no way is known to reach the host, so every
-    /// one is confirmed anew, the one in use carrying the connections meanwhile, and the host is looked for again.
-    pub fn network_changed(&self) {
-        self.0.network_changed();
-    }
 }
 
-/// What the relay reads of its paths, and the looks it asks for.
+/// What the relay and the diagnosis read of the paths, and the looks they ask for.
 impl HostPaths {
+    /// The phone's network changed: from where it is now no way is known to reach the host, so every one is confirmed
+    /// anew, the one in use carrying the connections meanwhile, and the host is looked for again.
+    pub(super) fn network_changed(&self) {
+        self.0.network_changed();
+    }
+
+    /// How far each attempt of the last look from afar came. One that isn't there wasn't made: no mailbox knew the host,
+    /// or none gave servers of its kind.
+    pub(super) fn afar_reached(&self) -> HashMap<PathChoice, AfarStage> {
+        self.0.state().reached.clone()
+    }
+
     pub(super) fn name(&self) -> &str {
         &self.0.name
     }

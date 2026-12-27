@@ -1,6 +1,6 @@
 // What the tray panel and the welcome guide share: Windows 11's colors, the host's state and words, and what both show.
 
-import { Button, Spinner, Palette } from "std-widgets.slint";
+import { Button, LineEdit, Spinner, Palette } from "std-widgets.slint";
 
 // Windows 11's own flyout colors (WinUI's theme resources), light and dark.
 export global Theme {
@@ -70,9 +70,10 @@ export struct Channel {
     held: bool,
 }
 
-// Off (or failed, `error` saying why), signing in, or on.
+// Off (or failed, `error` saying why), signing in, once there is one on a page in the browser, or on.
 export struct TailscaleState {
     phase: int,
+    page: bool,
     summary: string,
     error: string,
 }
@@ -141,7 +142,9 @@ export global Host {
 
     callback copy(string);
     callback show-address(string, bool);
-    callback tailscale-sign-in;
+    // On the control server given, Tailscale's own if blank, with the auth key given, in the browser if blank.
+    callback tailscale-sign-in(string, string);
+    callback tailscale-reopen-page;
     callback tailscale-sign-out;
     callback cloudflare-sign-in;
     callback cloudflare-cancel;
@@ -508,14 +511,71 @@ component SignIn inherits HorizontalLayout {
 }
 
 export component TailscaleControls inherits VerticalLayout {
+    // Signing in to a control server of the person's own, as Headscale, or with an auth key, asks for them.
+    property <bool> custom;
+    property <string> server;
     spacing: 8px;
-    if Host.tailscale.phase == 0: SignIn {
-        clicked => {
-            Host.tailscale-sign-in();
+    if Host.tailscale.phase == 0 && !root.custom: HorizontalLayout {
+        alignment: space-between;
+        Button {
+            text: Words.t("customServer");
+            clicked => {
+                root.custom = true;
+            }
+        }
+        SignIn {
+            clicked => {
+                Host.tailscale-sign-in("", "");
+            }
+        }
+    }
+    if Host.tailscale.phase == 0 && root.custom: VerticalLayout {
+        spacing: 8px;
+        LineEdit {
+            placeholder-text: Words.t("controlServerPrompt");
+            text <=> root.server;
+            accepted => {
+                Host.tailscale-sign-in(root.server, key.text);
+            }
+        }
+        key := LineEdit {
+            placeholder-text: Words.t("authKeyPrompt");
+            input-type: password;
+            accepted => {
+                Host.tailscale-sign-in(root.server, key.text);
+            }
+        }
+        HorizontalLayout {
+            alignment: space-between;
+            Button {
+                text: Words.t("back");
+                clicked => {
+                    root.custom = false;
+                }
+            }
+            Button {
+                text: key.text == "" ? Words.t("signIn") : Words.t("signInWithKey");
+                primary: true;
+                clicked => {
+                    Host.tailscale-sign-in(root.server, key.text);
+                }
+            }
         }
     }
     if Host.tailscale.phase == 1: Busy {
-        text: Words.t("waitingForBrowser");
+        text: Host.tailscale.page ? Words.t("waitingForBrowser") : Words.t("connecting");
+        if Host.tailscale.page: Button {
+            text: Words.t("reopenPage");
+            clicked => {
+                Host.tailscale-reopen-page();
+            }
+        }
+        Button {
+            text: Words.t("cancel");
+            clicked => {
+                Host.tailscale-sign-out();
+            }
+        }
     }
     if Host.tailscale.phase == 2: Account {
         text: Host.tailscale.summary;

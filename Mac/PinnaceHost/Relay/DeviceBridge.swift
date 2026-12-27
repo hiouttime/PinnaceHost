@@ -260,16 +260,6 @@ nonisolated final class DeviceBridge: @unchecked Sendable {
 
 /// This Mac's IPv4 on its Wi‑Fi or Ethernet, where Xcode looks for phones.
 private nonisolated struct LAN {
-  /// An address of this Mac with its mask, IPv4 or IPv6, each in network order.
-  struct Subnet {
-    let ip: Data
-    let mask: Data
-
-    func contains(_ other: Data) -> Bool {
-      other.count == ip.count && zip(zip(other, ip), mask).allSatisfy { $0.0 & $1 == $0.1 & $1 }
-    }
-  }
-
   var interface: String
   var ip: IPv4Address
   /// The `en` interfaces up on this network, this one among them, each with its IPv4.
@@ -278,14 +268,14 @@ private nonisolated struct LAN {
   /// its interfaces arrives from.
   var own: Set<Data>
   /// The networks of this Mac's Wi‑Fi and Ethernet.
-  let networks: [Subnet]
+  let networks: [InterfaceAddress]
 
   /// Whether `address` is on this Mac's own network, where Xcode finds the phone without a stand-in. An IPv6 address
   /// in the dual-stack form is an IPv4 one.
   func holds(_ address: String) -> Bool {
     let v6 = IPv6Address(address)
     guard let ip = v6?.asIPv4?.rawValue ?? v6?.rawValue ?? IPv4Address(address)?.rawValue else { return false }
-    return v6?.isLinkLocal == true || networks.contains { $0.contains(ip) }
+    return v6?.isLinkLocal == true || networks.contains { $0.sharesNetwork(with: ip) }
   }
 
   /// This network at the first member's address that a connection from every member carries data both ways to, or as
@@ -344,34 +334,17 @@ private nonisolated struct LAN {
 
   /// en0's, or else the first other `en` interface's that is up, leaving out self-assigned addresses.
   static func current() -> LAN? {
-    var list: UnsafeMutablePointer<ifaddrs>?
-    guard getifaddrs(&list) == 0, let first = list else { return nil }
-    defer { freeifaddrs(list) }
-    let up = UInt32(IFF_UP | IFF_RUNNING)
-    let all = sequence(first: first) { $0.pointee.ifa_next }.compactMap { pointer -> (name: String, network: Subnet, up: Bool)? in
-      let item = pointer.pointee
-      guard let address = item.ifa_addr, let mask = item.ifa_netmask else { return nil }
-      let family = Int32(address.pointee.sa_family)
-      let bytes = { (socket: UnsafeMutablePointer<sockaddr>) -> Data? in
-        switch family {
-        case AF_INET: socket.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { withUnsafeBytes(of: $0.pointee.sin_addr) { Data($0) } }
-        case AF_INET6: socket.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { withUnsafeBytes(of: $0.pointee.sin6_addr) { Data($0) } }
-        default: nil
-        }
-      }
-      guard let ip = bytes(address), let mask = bytes(mask) else { return nil }
-      return (String(cString: item.ifa_name), Subnet(ip: ip, mask: mask), item.ifa_flags & up == up)
-    }
-    let lan = all.filter { $0.up && $0.name.hasPrefix("en") }
-    let found = lan.compactMap { entry in IPv4Address(entry.network.ip).map { (name: entry.name, ip: $0, network: entry.network) } }
-      .filter { $0.ip.rawValue.prefix(2) != Data([169, 254]) }
+    let all = InterfaceAddress.all
+    let lan = all.filter { $0.isRunning && $0.interface.hasPrefix("en") }
+    let found = lan.compactMap { entry in (entry.ip as? IPv4Address).map { (name: entry.interface, ip: $0, network: entry) } }
+      .filter { !$0.ip.isLinkLocal }
     guard let chosen = found.first(where: { $0.name == "en0" }) ?? found.first else { return nil }
     return LAN(
       interface: chosen.name,
       ip: chosen.ip,
-      members: found.filter { chosen.network.contains($0.ip.rawValue) }.map { (name: $0.name, ip: $0.ip) },
-      own: Set(all.map(\.network.ip).filter { $0.count == 4 }),
-      networks: lan.map(\.network)
+      members: found.filter { chosen.network.sharesNetwork(with: $0.ip.rawValue) }.map { (name: $0.name, ip: $0.ip) },
+      own: Set(all.compactMap { ($0.ip as? IPv4Address)?.rawValue }),
+      networks: lan
     )
   }
 }

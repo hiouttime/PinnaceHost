@@ -102,7 +102,7 @@ final class HostModel {
 
   init(updater: HostUpdater = HostUpdater()) {
     self.updater = updater
-    trust = DeviceIdentity.load(tag: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".identity")
+    trust = Identity.load(service: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".identity")
       .map(DeviceTrust.init(identity:))
     updater.isBusy = { [weak self] key in await self?.isBusy(except: key) ?? false }
     focusWatcher = FocusWatcher { [weak self] in self?.handleFocus($0) }
@@ -146,13 +146,13 @@ final class HostModel {
       if let container = trust.containerIdentifier {
         cloudKitChannel = CloudKitSignalChannel(
           containerIdentifier: container,
-          deviceKey: trust.identity.key,
+          deviceKey: trust.identity.key(),
           hasSessions: { [weak self] in self?.hasSessions ?? false },
           responder: responder
         )
       }
       remote = RemoteAccess(
-        deviceKey: trust.identity.key,
+        deviceKey: trust.identity.key(),
         hasSessions: { [weak self] in self?.hasSessions ?? false },
         responder: responder
       )

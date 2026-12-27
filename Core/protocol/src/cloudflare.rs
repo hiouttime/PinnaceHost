@@ -5,9 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pinnace_core::cloudflare::{
-    self, AccountHost, Ice, OAuth, RedirectPage, Remote, RemoteAccount, RemoteEvent, Responder, Session, Tokens, Usage,
+    self, AccountHost, OAuth, RedirectPage, Remote, RemoteAccount, RemoteEvent, Responder, Session, Tokens, Usage,
 };
-use pinnace_core::transport::Answerer;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
@@ -115,30 +114,6 @@ pub trait RemoteAccessHost: Send + Sync {
     async fn in_session(&self) -> bool;
     /// Keeps what `CloudflareRemote` was made with, sealed to the person, or forgets it with nil.
     fn save(&self, saved: Option<Vec<u8>>);
-}
-
-/// Answers offers the same way whatever channel brings them, the first delivery of an attempt only (see
-/// `pinnace_core::cloudflare::Responder`).
-pub struct SignalResponder {
-    pub responder: Arc<Responder>,
-}
-
-impl SignalResponder {
-    pub fn with_answerer(answerer: Answerer) -> Arc<Self> {
-        Arc::new(SignalResponder { responder: Responder::new(answerer) })
-    }
-
-    pub fn from_responder(responder: Arc<Responder>) -> Arc<Self> {
-        Arc::new(SignalResponder { responder })
-    }
-
-    pub fn answer<F, Fut>(&self, offer: Ice, phone: String, via: String, send: F)
-    where
-        F: FnOnce(Ice) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), cloudflare::Error>> + Send + 'static,
-    {
-        self.responder.answer(offer, phone, via, send);
-    }
 }
 
 /// The sign-in and what it made in the account, as `RemoteAccessHost::save` keeps them.

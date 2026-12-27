@@ -17,12 +17,11 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, NO_ERROR, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, NO_ERROR, WAIT_OBJECT_0};
 use windows::Win32::Security::{
     DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TOKEN_ACCESS_MASK, TOKEN_ADJUST_DEFAULT,
     TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, TokenSessionId,
 };
-use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
 use windows::Win32::System::Services::{
     ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
@@ -36,11 +35,11 @@ use windows::Win32::System::Services::{
     SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
 };
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess,
-    OpenProcessToken, PROCESS_INFORMATION, ResetEvent, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, ResetEvent, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{WTS_SESSION_LOGOFF, WTS_SESSION_LOGON};
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, Owned, PCWSTR, PWSTR, w};
 
 /// The service's name, as `sc` and the Services console know it.
 pub const NAME: &str = "PinnaceHost";
@@ -189,12 +188,7 @@ fn supervise(now: bool) {
         match launch(&program, session, std::mem::take(&mut with_panel)) {
             Ok(process) => {
                 log::info!("Started the host in session {session}");
-                let ended = watch(process, session);
-                // SAFETY: the process handle CreateProcessAsUserW gave; not used after.
-                unsafe {
-                    let _ = CloseHandle(process);
-                }
-                match ended {
+                match watch(*process, session) {
                     None => continue,
                     Some(QUIT) => {
                         quit = true;
@@ -273,56 +267,27 @@ fn watch(process: HANDLE, session: u32) -> Option<u32> {
 }
 
 /// Starts the host as `SYSTEM` in `session`, on its user's desktop, in the tray unless `with_panel`.
-fn launch(program: &std::path::Path, session: u32, with_panel: bool) -> windows::core::Result<HANDLE> {
-    // SAFETY: every handle is closed below; strings and blocks outlive the calls that read them.
-    unsafe {
+fn launch(program: &std::path::Path, session: u32, with_panel: bool) -> windows::core::Result<Owned<HANDLE>> {
+    // SAFETY: the tokens close as they drop, `session` outlives the call that reads it.
+    let token = unsafe {
         let mut own = HANDLE::default();
         OpenProcessToken(
             GetCurrentProcess(),
             TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
             &mut own,
         )?;
+        let own = Owned::new(own);
         let mut token = HANDLE::default();
         // MAXIMUM_ALLOWED.
         let access = TOKEN_ACCESS_MASK(0x0200_0000);
-        let duplicated = DuplicateTokenEx(own, access, None, SecurityImpersonation, TokenPrimary, &mut token);
-        let _ = CloseHandle(own);
-        duplicated?;
-        let started = (|| {
-            SetTokenInformation(token, TokenSessionId, (&raw const session).cast(), size_of::<u32>() as u32)?;
-            let mut environment = std::ptr::null_mut();
-            CreateEnvironmentBlock(&mut environment, Some(token), false)?;
-            let background = if with_panel { "" } else { IN_BACKGROUND };
-            let mut command: Vec<u16> =
-                format!("\"{}\" {AGENT} {background}", program.display()).encode_utf16().chain(Some(0)).collect();
-            let desktop = w!("winsta0\\default");
-            let startup = STARTUPINFOW {
-                cb: size_of::<STARTUPINFOW>() as u32,
-                lpDesktop: PWSTR(desktop.as_ptr() as *mut u16),
-                ..Default::default()
-            };
-            let mut process = PROCESS_INFORMATION::default();
-            let created = CreateProcessAsUserW(
-                Some(token),
-                &HSTRING::from(program.as_os_str()),
-                Some(PWSTR(command.as_mut_ptr())),
-                None,
-                None,
-                false,
-                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-                Some(environment),
-                PCWSTR::null(),
-                &startup,
-                &mut process,
-            );
-            let _ = DestroyEnvironmentBlock(environment);
-            created?;
-            let _ = CloseHandle(process.hThread);
-            Ok(process.hProcess)
-        })();
-        let _ = CloseHandle(token);
-        started
-    }
+        DuplicateTokenEx(*own, access, None, SecurityImpersonation, TokenPrimary, &mut token)?;
+        let token = Owned::new(token);
+        SetTokenInformation(*token, TokenSessionId, (&raw const session).cast(), size_of::<u32>() as u32)?;
+        token
+    };
+    let background = if with_panel { "" } else { IN_BACKGROUND };
+    let command = format!("\"{}\" {AGENT} {background}", program.display());
+    crate::system::start_as(*token, program, &command, CREATE_NO_WINDOW)
 }
 
 /// Registers the service to start `program` with Windows, starting it again if it fails, and starts it. Run stopped

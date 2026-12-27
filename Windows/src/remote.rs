@@ -63,7 +63,16 @@ pub fn start(
 
 /// What went wrong last with Tailscale, in the panel's words.
 pub fn tailnet_failure(problem: &Problem) -> String {
-    format!("{problem:?}")
+    match problem {
+        Problem::NodeRemoved => t(T::TailnetNodeRemoved).to_owned(),
+        Problem::KeyExpired => t(T::TailnetKeyExpired).to_owned(),
+        Problem::NoLoginLink => t(T::TailnetNoLoginLink).to_owned(),
+        Problem::LoginTimedOut => t(T::TailnetLoginTimedOut).to_owned(),
+        Problem::LoginEnded => t(T::TailnetLoginEnded).to_owned(),
+        Problem::BadState { detail } => tf(T::TailnetBadState, detail),
+        Problem::Refused { message } => tf(T::TailnetRefused, message),
+        Problem::Other { detail } => tf(T::TailnetOther, detail),
+    }
 }
 
 /// What went wrong last with Cloudflare, in the panel's words.

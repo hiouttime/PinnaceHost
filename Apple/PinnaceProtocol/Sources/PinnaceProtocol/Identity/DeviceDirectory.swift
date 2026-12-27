@@ -82,7 +82,7 @@ public actor DeviceDirectory {
   }
 
   public struct Entry: Sendable, Hashable {
-    /// As `DeviceIdentity.key`.
+    /// As `Identity.key`.
     public var key: String
     public var role: Role
     public var name: String

@@ -13,7 +13,7 @@ public enum Relay {
   /// saved it connects by address, so only one about to pair needs to find it. Its TXT record carries `txtKey` and
   /// `txtHost`.
   public static let bonjourType = "_pinnace._tcp"
-  /// The host's key, as `DeviceIdentity.key`. Anyone on the network can advertise any key, so a phone takes it only as
+  /// The host's key, as `Identity.key`. Anyone on the network can advertise any key, so a phone takes it only as
   /// a hint of which Mac is which, never as a reason to trust one: only the Mac's own screen tells it the key, through
   /// `Pairing`.
   public static let txtKey = "key"

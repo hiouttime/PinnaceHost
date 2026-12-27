@@ -34,7 +34,9 @@ use windows::Win32::Media::MediaFoundation::{
     eAVEncH265VProfile_Main_420_8, eAVEncVideoColorPrimaries_BT709, eAVEncVideoColorTransferFunction_22,
     eAVEncVideoColorTransferMatrix_BT709,
 };
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0_0, VT_BOOL, VT_UI4};
 use windows::core::{GUID, Interface, PWSTR};
 
@@ -52,12 +54,18 @@ impl Com {
         // apartment keeps it; Media Foundation's objects work from either.
         Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
     }
+
+    /// In an apartment of this thread's own, for UI Automation and the shell.
+    pub fn single_threaded() -> Self {
+        // SAFETY: as in `new`.
+        Com(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+    }
 }
 
 impl Drop for Com {
     fn drop(&mut self) {
         if self.0 {
-            // SAFETY: matches the CoInitializeEx in `new`.
+            // SAFETY: matches the CoInitializeEx that made this.
             unsafe { CoUninitialize() };
         }
     }
@@ -627,7 +635,7 @@ pub fn packetize(
         ordered.extend(written);
     }
     ordered.extend(picture);
-    let mut packed = Vec::new();
+    let mut packed = Vec::with_capacity(ordered.iter().map(|unit| 4 + unit.len()).sum());
     for unit in ordered {
         packed.extend_from_slice(&(unit.len() as u32).to_be_bytes());
         packed.extend_from_slice(unit);

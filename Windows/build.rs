@@ -41,8 +41,8 @@ fn main() {
     }
 }
 
-/// `$OUT_DIR/texts.rs`, the rows of src/i18n.rs's `texts!`: every string in Windows.xcstrings and in the Mac host's
-/// catalogs, the first catalog with a key giving it, so Windows' own wording wins over the Mac's.
+/// `$OUT_DIR/texts.rs`, the rows of src/i18n.rs's `texts!`: every string in Windows.xcstrings and in the catalogs the
+/// Mac host uses, the first catalog with a key giving it, so Windows' own wording wins over the Mac's.
 fn texts() {
     let mut mac: Vec<PathBuf> = std::fs::read_dir("../Mac/PinnaceHost/Localization")
         .expect("the Mac host's catalogs sit beside this one")
@@ -56,6 +56,7 @@ fn texts() {
         .chain([
             PathBuf::from("../Mac/PinnaceHostKit/Sources/PinnaceHostKit/Resources/HostKit.xcstrings"),
             PathBuf::from("../Apple/PinnaceProtocol/Sources/PinnaceCloudflare/Resources/Cloudflare.xcstrings"),
+            PathBuf::from("../Apple/PinnaceProtocol/Sources/PinnaceProtocol/Resources/Failures.xcstrings"),
         ]);
     println!("cargo:rerun-if-changed=../Mac/PinnaceHost/Localization");
     let mut seen = HashSet::new();

@@ -36,12 +36,12 @@ nonisolated final class AfarResponder: Sendable {
 
   /// Answers `offer` in the background, sending the answer over `sendAnswer`.
   func answer(
-    _ offer: SignalBody.Ice,
+    _ offer: Ice,
     from phone: String,
     via channel: String,
-    sendAnswer: @escaping @Sendable (SignalBody.Ice) async throws -> Void
+    sendAnswer: @escaping @Sendable (Ice) async throws -> Void
   ) {
-    core.answer(offer: Ice(offer), phone: phone, via: channel, sender: Sender(sending: sendAnswer))
+    core.answer(offer: offer, phone: phone, via: channel, sender: Sender(sending: sendAnswer))
   }
 }
 
@@ -59,13 +59,13 @@ nonisolated private final class Answerer: AttemptAnswerer {
 }
 
 nonisolated private final class Sender: AnswerSender {
-  let sending: @Sendable (SignalBody.Ice) async throws -> Void
+  let sending: @Sendable (Ice) async throws -> Void
 
-  init(sending: @escaping @Sendable (SignalBody.Ice) async throws -> Void) {
+  init(sending: @escaping @Sendable (Ice) async throws -> Void) {
     self.sending = sending
   }
 
   func send(answer: Ice) async throws {
-    try await sending(SignalBody.Ice(answer))
+    try await sending(answer)
   }
 }

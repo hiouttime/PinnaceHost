@@ -391,15 +391,15 @@ pub enum FileMessage {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl FileMessage {
     pub fn encode(&self) -> Vec<u8> {
-        let (transfer, op, body) = match self {
-            FileMessage::Offer { transfer, size, name } => (*transfer, 1, [&size.to_be_bytes()[..], name.as_bytes()].concat()),
-            FileMessage::Data { transfer, bytes } => (*transfer, 2, bytes.clone()),
-            FileMessage::End { transfer } => (*transfer, 3, Vec::new()),
-            FileMessage::Cancel { transfer } => (*transfer, 4, Vec::new()),
-            FileMessage::Took { transfer, bytes } => (*transfer, 5, bytes.to_be_bytes().to_vec()),
-            FileMessage::Kept { transfer, name } => (*transfer, 6, name.as_bytes().to_vec()),
+        let (transfer, op, body): (u32, u8, [&[u8]; 2]) = match self {
+            FileMessage::Offer { transfer, size, name } => (*transfer, 1, [&size.to_be_bytes(), name.as_bytes()]),
+            FileMessage::Data { transfer, bytes } => (*transfer, 2, [bytes, &[]]),
+            FileMessage::End { transfer } => (*transfer, 3, [&[], &[]]),
+            FileMessage::Cancel { transfer } => (*transfer, 4, [&[], &[]]),
+            FileMessage::Took { transfer, bytes } => (*transfer, 5, [&bytes.to_be_bytes(), &[]]),
+            FileMessage::Kept { transfer, name } => (*transfer, 6, [name.as_bytes(), &[]]),
         };
-        [&transfer.to_be_bytes()[..], &[op], &body].concat()
+        [&transfer.to_be_bytes()[..], &[op], body[0], body[1]].concat()
     }
 }
 

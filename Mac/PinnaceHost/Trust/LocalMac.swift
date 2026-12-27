@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import Network
 import OpenDirectory
 import PinnaceHostKit
 import PinnaceProtocol
@@ -68,22 +69,11 @@ nonisolated enum LocalMac {
 
   /// The IPv4 addresses of this Mac's Wi-Fi and Ethernet.
   static var ips: [String] {
-    var first: UnsafeMutablePointer<ifaddrs>?
-    guard getifaddrs(&first) == 0 else { return [] }
-    defer { freeifaddrs(first) }
-    let interfaces = sequence(first: first, next: { $0?.pointee.ifa_next }).compactMap { $0?.pointee }
-    return interfaces.compactMap { interface -> String? in
-      let flags = Int32(interface.ifa_flags)
-      guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
-            flags & IFF_UP != 0, flags & IFF_RUNNING != 0, flags & IFF_LOOPBACK == 0,
-            String(cString: interface.ifa_name).hasPrefix("en")
-      else { return nil }
-      var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-      guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0
-      else { return nil }
-      let ip = String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-      // Self-assigned, when no network gave the Mac an address: no phone reaches it there.
-      return ip.hasPrefix("169.254.") ? nil : ip
-    }
+    // One self-assigned is link-local: no network gave the Mac an address, and no phone reaches it there.
+    InterfaceAddress.all
+      .filter { $0.isRunning && $0.interface.hasPrefix("en") }
+      .compactMap { $0.ip as? IPv4Address }
+      .filter { !$0.isLinkLocal }
+      .map { "\($0)" }
   }
 }

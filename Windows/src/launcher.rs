@@ -249,14 +249,10 @@ fn windows(scale: f64) -> Vec<LauncherWindow> {
 }
 
 /// The taskbar's pins, which Windows keeps as shortcuts in a folder of the user's.
-fn pins_folder() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join("Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar"))
-}
-
 fn dock(running: &HashSet<String>) -> Vec<DockApp> {
-    let Some(folder) = pins_folder() else { return vec![] };
-    let Ok(entries) = std::fs::read_dir(folder) else { return vec![] };
+    let Some(roaming) = crate::system::user_app_data() else { return vec![] };
+    let pinned = roaming.join("Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar");
+    let Ok(entries) = std::fs::read_dir(pinned) else { return vec![] };
     let mut pins: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lnk")))

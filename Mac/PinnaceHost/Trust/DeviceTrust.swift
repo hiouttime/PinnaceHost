@@ -48,7 +48,7 @@ final class DeviceTrust {
   }
 
   private(set) var approved: [Approved]
-  /// User-defined custom display names keyed by `DeviceIdentity.key`, covering both iCloud and manually paired devices.
+  /// User-defined custom display names keyed by `Identity.key`, covering both iCloud and manually paired devices.
   private(set) var aliases: [String: String]
   /// Phones whose password is being checked. Listing one doesn't let it connect, so a second connection from it
   /// meanwhile still has to give it.
@@ -60,7 +60,7 @@ final class DeviceTrust {
   /// When this Mac was last listed on the iCloud account, which the panel shows; nil until it has been.
   private(set) var accountPublished: Date?
   /// This Mac's own key.
-  let identity: DeviceIdentity
+  let identity: Identity
   /// The signed CloudKit container identifier, or nil in an open-source build without iCloud entitlements.
   let containerIdentifier: String?
   /// Nil in a build without the iCloud entitlement, as anyone's own build of the host is.
@@ -86,7 +86,7 @@ final class DeviceTrust {
   /// How long after each failed look the next one waits; the last applies from then on.
   private static let retryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(60), .seconds(300)]
 
-  init(identity: DeviceIdentity) {
+  init(identity: Identity) {
     self.identity = identity
     approved = Self.savedApproved()
     aliases = UserDefaults.standard.dictionary(forKey: Self.aliasesDefaultsKey) as? [String: String] ?? [:]
@@ -329,7 +329,7 @@ final class DeviceTrust {
       repeat {
         needsResync = false
         let own = DeviceDirectory.Entry(
-          key: identity.key, role: .host, name: LocalMac.name, addresses: LocalMac.addresses, kind: .mac
+          key: identity.key(), role: .host, name: LocalMac.name, addresses: LocalMac.addresses, kind: .mac
         )
         do {
           let listed = try await directory.sync(publishing: own)
