@@ -5,6 +5,7 @@
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
+pub mod agents;
 pub mod cloudflare;
 pub mod codec;
 pub mod nat;

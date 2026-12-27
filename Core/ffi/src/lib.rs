@@ -13,6 +13,7 @@ pub mod trust;
 
 pub use pinnace_protocol::{codec, rate};
 
+use std::collections::BTreeMap;
 use std::future::poll_fn;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::pin;
@@ -779,7 +780,7 @@ pub struct ActivePath {
 }
 
 /// A saved address as `PathGroup::add_address` takes it.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SavedAddress {
     /// A name or an address.
     pub host: String,
@@ -998,6 +999,8 @@ pub async fn tailnet_login_with_auth_key(
 pub struct Tailnet {
     node: Arc<TailnetNode>,
     status_rx: Mutex<watch::Receiver<TailnetStatus>>,
+    /// The person's own peers found to be Pinnace hosts, by their address on the tailnet.
+    hosts: std::sync::Mutex<BTreeMap<String, client::check::TailnetHost>>,
 }
 
 #[uniffi::export]
@@ -1006,7 +1009,7 @@ impl Tailnet {
     pub async fn resume(state_json: String) -> Result<Arc<Self>, PinnaceError> {
         let node = on_runtime(TailnetNode::resume(&state_json)).await?;
         let status_rx = Mutex::new(node.subscribe_status());
-        Ok(Arc::new(Tailnet { node, status_rx }))
+        Ok(Arc::new(Tailnet { node, status_rx, hosts: Default::default() }))
     }
 
     pub fn status(&self) -> TailnetStatus {
@@ -1035,10 +1038,6 @@ impl Tailnet {
 
     pub fn peers(&self) -> Vec<TailnetPeer> {
         self.node.peers()
-    }
-
-    pub fn has_peer_ip(&self, ip: String) -> bool {
-        self.node.has_peer_ip(&ip)
     }
 
     /// Opens the Tailnet as a way into `listener`: what a peer sends to this node's port 5988 reaches it like any
@@ -1083,12 +1082,6 @@ pub fn remote_path_clean(path: String) -> Option<String> {
 #[uniffi::export]
 pub fn remote_path_name(path: String) -> String {
     pinnace_core::path::remote_path_name(&path)
-}
-
-/// Trailing `components` non-root segments joined by `/`, for disambiguating same-named project folders on one host.
-#[uniffi::export]
-pub fn remote_path_short(path: String, components: u32) -> String {
-    pinnace_core::path::remote_path_short(&path, components as usize)
 }
 
 /// Whether `path` is a bare filesystem or share root (`/`, `C:\`, `\\server\share`).

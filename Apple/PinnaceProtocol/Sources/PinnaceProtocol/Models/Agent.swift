@@ -37,12 +37,4 @@ extension AgentSettings {
   }
 }
 
-extension AgentConfigOption {
-  /// Merges model-scoped options with thread/provider-scoped options, preserving declaration order and deduplicating by `id`.
-  public static func merged(model: [AgentConfigOption], provider: [AgentConfigOption]) -> [AgentConfigOption] {
-    var seen = Set<String>()
-    return (model + provider).filter { seen.insert($0.id).inserted }
-  }
-}
-
 extension AgentItem: @retroactive Identifiable {}

@@ -1,16 +1,21 @@
 //! The phone's side of reaching a host: the ways to it, the relay carried over one, the status check that asks the host
 //! what it would do, and the look from afar that finds it through mailboxes. The apps drive these through `HostPaths`,
-//! `RelayClient` and `check_host`. This module holds what they share, and the rules that need no sockets.
+//! `RelayClient`, `check_host`, `HostChecks` and `Tailnet`. This module holds what they share, and the rules that need
+//! no sockets.
 
 pub mod afar;
 pub mod check;
+pub mod conversations;
 pub mod diagnose;
 pub mod mailbox;
 pub mod paths;
 pub mod relay;
+pub mod schedule;
 pub mod session;
 
 use std::net::IpAddr;
+
+use pinnace_core::transport::PORT;
 
 use crate::codec::{AuthenticationFailure, Failure, Integer};
 use crate::{PathKind, PinnaceError, SavedAddress, TailnetProblem};
@@ -143,6 +148,36 @@ pub enum Route {
     Channel { label: String },
 }
 
+/// Reads an address as typed in two fields: a name or IP address, such as `mac.local` or `fe80::1`, and a port, the usual
+/// one when empty. `None` without a host, or with a port that isn't one.
+#[uniffi::export]
+pub fn parse_saved_address(host: String, port: String) -> Option<SavedAddress> {
+    // An IPv6 address may come in brackets, as in a URL.
+    let host = host.trim().trim_matches(['[', ']']);
+    // A single colon is a port typed into the host's field; an IPv6 address has several.
+    if host.is_empty() || host.contains(char::is_whitespace) || host.matches(':').count() == 1 {
+        return None;
+    }
+    let port = match port.trim() {
+        "" => PORT,
+        typed => typed.parse().ok().filter(|&number| number > 0)?,
+    };
+    Some(SavedAddress { host: host.to_owned(), port })
+}
+
+#[uniffi::export]
+impl SavedAddress {
+    /// As it would be typed, with the port only when it isn't the usual one.
+    pub fn label(&self) -> String {
+        let SavedAddress { host, port } = self;
+        match *port {
+            PORT => host.clone(),
+            port if host.contains(':') => format!("[{host}]:{port}"),
+            port => format!("{host}:{port}"),
+        }
+    }
+}
+
 /// One second of what a relay carried, which the app shows and the host's bitrate follows.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct StreamSample {
@@ -232,6 +267,31 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for ClientError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn typed(host: &str, port: &str) -> Option<(String, u16)> {
+        parse_saved_address(host.into(), port.into()).map(|address| (address.host, address.port))
+    }
+
+    #[test]
+    fn a_typed_address_loses_its_brackets_and_takes_the_usual_port() {
+        assert_eq!(typed(" mac.local\n", " "), Some(("mac.local".into(), 5988)));
+        assert_eq!(typed("[fe80::1]", " 6000 "), Some(("fe80::1".into(), 6000)));
+    }
+
+    #[test]
+    fn what_is_no_address_is_turned_down() {
+        for (host, port) in [("", ""), ("[]", ""), ("my mac", ""), ("mac.local:22", ""), ("mac", "0"), ("mac", "65536"), ("mac", "x")] {
+            assert_eq!(typed(host, port), None, "{host:?} {port:?}");
+        }
+    }
+
+    #[test]
+    fn a_label_shows_only_an_unusual_port() {
+        let label = |host: &str, port| SavedAddress { host: host.into(), port }.label();
+        assert_eq!(label("fe80::1", 5988), "fe80::1");
+        assert_eq!(label("mac.local", 6000), "mac.local:6000");
+        assert_eq!(label("fe80::1", 6000), "[fe80::1]:6000");
+    }
 
     fn snapshot(used: Vec<InterfaceKind>, expensive: bool) -> NetworkSnapshot {
         NetworkSnapshot {

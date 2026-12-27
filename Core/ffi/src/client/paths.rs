@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use pinnace_core::transport::PORT;
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::afar::{self, OnStage};
@@ -49,6 +50,34 @@ pub struct TailscaleSource {
     pub node: Arc<Tailnet>,
     /// The host's address on the tailnet, where one is saved.
     pub ip: Option<String>,
+}
+
+#[uniffi::export]
+impl Tailnet {
+    /// Whether `address` is a peer's on this tailnet, which the system's own sockets can't reach.
+    pub fn owns_address(&self, address: SavedAddress) -> bool {
+        address.port == PORT && self.node.has_peer_ip(&address.host)
+    }
+
+    /// This node as a way to a host, by its tailnet address where `addresses` has one, else by its key. `None` when there
+    /// is neither a key nor an address to find it by.
+    pub fn way_to(self: Arc<Self>, host_key: Option<String>, addresses: Vec<SavedAddress>) -> Option<TailscaleSource> {
+        let owned = addresses.iter().find(|address| self.owns_address((*address).clone()));
+        let ip = tailnet_ip(host_key.as_deref(), &addresses, owned, self.node.status().connected);
+        (host_key.is_some() || ip.is_some()).then_some(TailscaleSource { node: self, ip })
+    }
+}
+
+/// Where on the tailnet to look for a host: at the address this node knows as a peer's. Not connected yet, the node knows
+/// no peers, so without a key to tell the host by, its first address is taken for one.
+fn tailnet_ip(
+    host_key: Option<&str>,
+    addresses: &[SavedAddress],
+    owned: Option<&SavedAddress>,
+    connected: bool,
+) -> Option<String> {
+    let guess = || addresses.first().filter(|_| host_key.is_none() && !connected);
+    owned.or_else(guess).map(|address| address.host.clone())
 }
 
 /// How far the look from afar has come, and through which channels: the mailboxes it uses, or the one that answered
@@ -457,5 +486,23 @@ async fn look_afar(inner: Arc<Inner>, sources: PathSources, run: u64) {
     if state.afar_run == run {
         state.afar = None;
         state.stage = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_is_looked_for_at_the_address_the_tailnet_knows() {
+        let addresses = ["studio.local", "100.64.0.10"].map(|host| SavedAddress { host: host.into(), port: PORT });
+        let ip = |host_key, owned, connected| tailnet_ip(host_key, &addresses, owned, connected);
+        assert_eq!(ip(None, Some(&addresses[1]), true).as_deref(), Some("100.64.0.10"));
+        assert_eq!(ip(Some("key"), Some(&addresses[1]), false).as_deref(), Some("100.64.0.10"));
+        // The key finds it, or nothing does.
+        assert_eq!(ip(Some("key"), None, false), None);
+        assert_eq!(ip(None, None, true), None);
+        // Before the node is connected, the first address is taken for one of the tailnet's.
+        assert_eq!(ip(None, None, false).as_deref(), Some("studio.local"));
     }
 }

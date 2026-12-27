@@ -2,8 +2,11 @@
 //! the connection after.
 
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
+
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use super::paths::{HostPaths, PathSources, TailscaleSource};
 use super::relay::{RelayClient, RelayListener};
@@ -13,6 +16,14 @@ use crate::codec::{
     HostPlatform, HostUser, TunnelMessage,
 };
 use crate::{Identity, SavedAddress, Tailnet, TailnetPeer, on_runtime};
+
+/// Peers asked at a time, each over a connection of its own.
+const MAX_PROBES: usize = 6;
+/// Time for one of the person's own peers to answer. Over a VPN that loses packets, a lost WireGuard handshake alone is
+/// sent again only after 5 seconds, and QUIC's still follows it.
+const ACCOUNT_PROBE_MS: u32 = 12_000;
+/// Time for a peer to say its pairing window is open: the sheet asks again while it shows.
+const PAIRING_PROBE_MS: u32 = 3_000;
 
 /// What a host would do if this device connected now.
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -53,6 +64,7 @@ pub struct TailnetHost {
 pub struct TailnetPairing {
     pub host_key: String,
     pub name: String,
+    pub address: String,
 }
 
 #[uniffi::export(with_foreign)]
@@ -86,28 +98,65 @@ pub async fn check_host(
     .await
 }
 
-/// Probes a same-user Tailnet peer over the Pinnace port, to verify it runs Pinnace Host and read its key, name, and kind.
 #[uniffi::export]
-pub async fn probe_tailnet_account_host(
-    node: Arc<Tailnet>,
-    peer: TailnetPeer,
-    identity: Arc<Identity>,
-    timeout_ms: u32,
-) -> Option<TailnetHost> {
-    let relay = tailnet_relay(node, &peer.ip, identity)?;
-    on_runtime(within_deadline(&relay, timeout_ms, account_host(&relay, &peer))).await
+impl Tailnet {
+    /// The Pinnace hosts among the person's own peers, by their address on the tailnet. A peer found to be one isn't asked
+    /// again while the tailnet lists it; one that didn't answer is, by the next call.
+    pub async fn account_hosts(self: Arc<Self>, identity: Arc<Identity>) -> Vec<TailnetHost> {
+        let unasked = {
+            let peers: Vec<_> = self.node.peers().into_iter().filter(|peer| peer.same_user).collect();
+            let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+            hosts.retain(|ip, _| peers.iter().any(|peer| peer.ip == *ip));
+            peers.into_iter().filter(|peer| !hosts.contains_key(&peer.ip)).collect()
+        };
+        let node = &self;
+        let found = on_runtime(probe_all(unasked, |peer| {
+            let (node, identity) = (node.clone(), identity.clone());
+            async move {
+                let relay = tailnet_relay(node, &peer.ip, identity)?;
+                within_deadline(&relay, ACCOUNT_PROBE_MS, account_host(&relay, &peer)).await
+            }
+        }))
+        .await;
+        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        hosts.extend(found.into_iter().map(|host| (host.address.clone(), host)));
+        hosts.values().cloned().collect()
+    }
+
+    /// The peers whose pairing window is open now, for the add-host sheet.
+    pub async fn open_pairings(self: Arc<Self>, identity: Arc<Identity>) -> Vec<TailnetPairing> {
+        let node = &self;
+        on_runtime(probe_all(self.node.peers(), |peer| {
+            let (node, identity) = (node.clone(), identity.clone());
+            async move {
+                let relay = tailnet_relay(node, &peer.ip, identity)?;
+                within_deadline(&relay, PAIRING_PROBE_MS, pairing_host(&relay, &peer)).await
+            }
+        }))
+        .await
+    }
 }
 
-/// Probes a Tailnet peer while the add-host sheet is open, to see whether its pairing window is open.
-#[uniffi::export]
-pub async fn probe_tailnet_pairing(
-    node: Arc<Tailnet>,
-    peer: TailnetPeer,
-    identity: Arc<Identity>,
-    timeout_ms: u32,
-) -> Option<TailnetPairing> {
-    let relay = tailnet_relay(node, &peer.ip, identity)?;
-    on_runtime(within_deadline(&relay, timeout_ms, pairing_host(&relay, &peer))).await
+/// Runs `probe` on every peer, a few at a time, and gathers what it found in the order the peers answered.
+async fn probe_all<T, F>(peers: Vec<TailnetPeer>, probe: impl Fn(TailnetPeer) -> F) -> Vec<T>
+where
+    T: Send + 'static,
+    F: Future<Output = Option<T>> + Send + 'static,
+{
+    let gate = Arc::new(Semaphore::new(MAX_PROBES));
+    let mut probes = JoinSet::new();
+    for peer in peers {
+        let (gate, probe) = (gate.clone(), probe(peer));
+        probes.spawn(async move {
+            let _permit = gate.acquire().await.ok()?;
+            probe.await
+        });
+    }
+    let mut found = Vec::new();
+    while let Some(answer) = probes.join_next().await {
+        found.extend(answer.ok().flatten());
+    }
+    found
 }
 
 async fn status_of(
@@ -181,7 +230,7 @@ async fn pairing_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<Tailnet
         }
         _ => return None,
     };
-    Some(TailnetPairing { host_key, name })
+    Some(TailnetPairing { host_key, name, address: peer.ip.clone() })
 }
 
 /// Asks to pair, and says whether the host's pairing window is open.
@@ -245,4 +294,38 @@ impl RelayListener for Silent {
     fn tunnel(&self, _message: TunnelMessage) {}
     fn file(&self, _message: FileMessage) {}
     fn ended(&self, _error: ClientError) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn peers_are_asked_a_few_at_a_time_and_those_that_answer_kept() {
+        let peers = (0..20).map(|number| TailnetPeer {
+            ip: format!("100.64.0.{number}"),
+            name: String::new(),
+            os: String::new(),
+            same_user: true,
+            online: true,
+            is_pinnace: false,
+        });
+        let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let mut found = probe_all(peers.collect(), |peer| {
+            let (running, most) = (running.clone(), most.clone());
+            async move {
+                most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                running.fetch_sub(1, Ordering::SeqCst);
+                (!peer.ip.ends_with('5')).then_some(peer.ip)
+            }
+        })
+        .await;
+        found.sort();
+        found.dedup();
+        assert_eq!(found.len(), 18);
+        assert_eq!(most.load(Ordering::SeqCst), MAX_PROBES);
+    }
 }
