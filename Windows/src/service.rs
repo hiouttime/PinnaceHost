@@ -56,6 +56,10 @@ pub const IN_BACKGROUND: &str = "--background";
 pub const QUIT: u32 = 0x5155_4954;
 /// Set by the program opened from the Start menu while the host is quit, to start it with its panel open.
 pub const START: PCWSTR = w!("Global\\PinnaceHostStart");
+/// Set by `pinnace-host://enable`, to turn startup on, hide the Start menu shortcut, and run the host in the tray.
+pub const ENABLE: PCWSTR = w!("Global\\PinnaceHostEnable");
+/// Set by `pinnace-host://disable`, to turn startup off, restore the Start menu shortcut, and leave the host quit.
+pub const DISABLE: PCWSTR = w!("Global\\PinnaceHostDisable");
 /// The marker of a host the person set not to open at startup.
 const NOT_AT_STARTUP: &str = "no-open-at-startup";
 
@@ -166,6 +170,8 @@ fn supervise(now: bool) {
             HANDLE::default()
         }
     };
+    let enable = crate::system::shared_event(ENABLE).unwrap_or_default();
+    let disable = crate::system::shared_event(DISABLE).unwrap_or_default();
     let mut wait = FIRST_WAIT;
     let mut with_panel = false;
     let mut quit = !now && !opens_at_startup();
@@ -176,9 +182,16 @@ fn supervise(now: bool) {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
+        if let Some(enabled) = apply_switch(&program, enable, disable) {
+            quit = !enabled;
+            if enabled {
+                with_panel = false;
+            }
+        }
         // Checked once the host has ended, which it may before Windows says its sign-in ended.
         if std::mem::take(&mut quit) || SIGNED_OUT.swap(false, Ordering::SeqCst) && !opens_at_startup() {
-            with_panel = sleep_while_quit(start, session);
+            let Some(panel) = sleep_while_quit(&program, start, enable, disable, session) else { break };
+            with_panel = panel;
             // Signing out while it is quit doesn't quit it again once opened.
             SIGNED_OUT.store(false, Ordering::SeqCst);
             continue;
@@ -188,7 +201,7 @@ fn supervise(now: bool) {
         match launch(&program, session, std::mem::take(&mut with_panel)) {
             Ok(process) => {
                 log::info!("Started the host in session {session}");
-                match watch(*process, session) {
+                match watch(&program, *process, enable, disable, session) {
                     None => continue,
                     Some(QUIT) => {
                         quit = true;
@@ -210,35 +223,71 @@ fn supervise(now: bool) {
     }
 }
 
-/// Waits while the host is quit: until the program is opened from the Start menu, which is the one that wants the panel
-/// open (true), or, as it opens at startup, someone signs in or the console passes to another session.
-fn sleep_while_quit(start: HANDLE, session: u32) -> bool {
-    let at_sign_in = opens_at_startup();
-    let when = if at_sign_in { "at the next sign-in, or " } else { "" };
+/// Applies a pending `pinnace-host://enable` or `disable` switch from another app, if either was signaled.
+fn apply_switch(program: &std::path::Path, enable: HANDLE, disable: HANDLE) -> Option<bool> {
+    // SAFETY: valid shared event handles (or default invalid handles, which WaitForSingleObject ignores).
+    unsafe {
+        if !enable.is_invalid() && WaitForSingleObject(enable, 0) == WAIT_OBJECT_0 {
+            set_opens_at_startup(true);
+            crate::install::set_hidden(program, true);
+            return Some(true);
+        }
+        if !disable.is_invalid() && WaitForSingleObject(disable, 0) == WAIT_OBJECT_0 {
+            set_opens_at_startup(false);
+            crate::install::set_hidden(program, false);
+            return Some(false);
+        }
+    }
+    None
+}
+
+/// Waits while the host is quit: until opened (`Some(true)` to show the panel), enabled in the background from another
+/// app (`Some(false)`), or, while set to open at startup, someone signs in (`Some(false)`). `None` when stopping.
+fn sleep_while_quit(
+    program: &std::path::Path,
+    start: HANDLE,
+    enable: HANDLE,
+    disable: HANDLE,
+    session: u32,
+) -> Option<bool> {
+    let when = if opens_at_startup() { "at the next sign-in, or " } else { "" };
     log::info!("The host in session {session} is quit; it starts again {when}from the Start menu");
     SIGNED_IN.store(false, Ordering::SeqCst);
     // SAFETY: the event this service made, or none, which every call here fails on.
     unsafe {
         let _ = ResetEvent(start);
         while !STOPPING.load(Ordering::SeqCst) {
+            if let Some(enabled) = apply_switch(program, enable, disable)
+                && enabled
+            {
+                return Some(false);
+            }
             if WaitForSingleObject(start, 500) == WAIT_OBJECT_0 {
-                return true;
+                return Some(true);
             }
             if start.is_invalid() {
                 std::thread::sleep(Duration::from_millis(500));
             }
-            if at_sign_in && (SIGNED_IN.swap(false, Ordering::SeqCst) || WTSGetActiveConsoleSessionId() != session) {
-                return false;
+            if opens_at_startup() && (SIGNED_IN.swap(false, Ordering::SeqCst) || WTSGetActiveConsoleSessionId() != session)
+            {
+                return Some(false);
             }
         }
     }
-    false
+    None
 }
 
 /// Waits for `process`: its exit code when it ended by itself, none when it was ended here, as the service stops or the
 /// console passes to another session.
-fn watch(process: HANDLE, session: u32) -> Option<u32> {
+fn watch(
+    program: &std::path::Path,
+    process: HANDLE,
+    enable: HANDLE,
+    disable: HANDLE,
+    session: u32,
+) -> Option<u32> {
     loop {
+        let _ = apply_switch(program, enable, disable);
         // SAFETY: a live process handle.
         if unsafe { WaitForSingleObject(process, 500) } == WAIT_OBJECT_0 {
             let mut code = 0u32;

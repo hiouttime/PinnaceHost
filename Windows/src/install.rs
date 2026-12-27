@@ -20,25 +20,42 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, IShellLinkW, ShellLink};
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
 
 pub const INSTALL: &str = "--install";
+pub const BUNDLED: &str = "--bundled";
 pub const UNINSTALL: &str = "--uninstall";
 /// Its entry in Settings › Apps.
 const APPS_ENTRY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PinnaceHost";
+/// `pinnace-host://open`, `enable` and `disable`, from another app's switch for remote control.
+const PROTOCOL: &str = r"SOFTWARE\Classes\pinnace-host";
+/// Machine-wide `REG_DWORD` under `APPS_ENTRY` (`1` while another app manages remote control), shared between elevated
+/// administrator installs and `SYSTEM` updates so neither user-profile `%APPDATA%` divergence nor self-updates restore
+/// a duplicate Start menu shortcut.
+const HIDDEN: &str = "HiddenFromStart";
 const PROGRAM: &str = "PinnaceHost.exe";
 
 /// Puts this program in `folder`, or where the host is installed already, if it isn't there, installs the virtual
-/// display driver if it isn't, and has the service run it. Needs an administrator.
-pub fn install(folder: Option<PathBuf>) -> anyhow::Result<()> {
+/// display driver if it isn't, and has the service run it. `bundled` marks an install carried inside a combined desktop
+/// installer, hiding the separate Start menu shortcut from the outset. Needs an administrator.
+pub fn install(folder: Option<PathBuf>, bundled: bool) -> anyhow::Result<()> {
     let here = std::env::current_exe()?;
     let folder = folder.map_or_else(self::folder, |chosen| within(&chosen));
     let program = folder.join(PROGRAM);
+    let hidden = bundled || self::hidden();
+    // When a combined installer adopts an already-installed standalone host that auto-updated to a newer release, keep
+    // the newer binary on disk and only fold its Start menu entry and URL protocol into the combined setup.
+    if bundled && program.exists() && newer_installed() {
+        add_protocol(&program)?;
+        set_hidden(&program, true);
+        log::info!("Adopted newer installed host at {}", program.display());
+        return Ok(());
+    }
     crate::service::stop()?;
     let in_place =
         std::fs::canonicalize(&program).is_ok_and(|program| std::fs::canonicalize(&here).is_ok_and(|here| here == program));
@@ -54,8 +71,9 @@ pub fn install(folder: Option<PathBuf>) -> anyhow::Result<()> {
         }
         std::fs::copy(&here, &program)?;
     }
-    add_to_apps(&program)?;
-    add_to_start(&program)?;
+    add_to_apps(&program, hidden)?;
+    add_protocol(&program)?;
+    sync_shortcut(&program, hidden)?;
     // Before the service starts the host, which then finds it. Failing, the host still runs, on the PC's monitor, and the
     // guide offers the driver alone again.
     if let Err(error) = crate::driver::install() {
@@ -80,7 +98,8 @@ pub fn uninstall() -> anyhow::Result<()> {
     }
     let _ = std::fs::remove_file(shortcut()?);
     let installed = installed_folder();
-    // SAFETY: a plain call. Already gone is fine.
+    // SAFETY: plain calls. Already gone is fine.
+    let _ = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(PROTOCOL)) };
     let _ = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(APPS_ENTRY)) };
     if let Some(folder) = installed {
         // A running program can't delete itself, nor the folder it is in: a command does once this one has quit,
@@ -123,7 +142,11 @@ pub fn within(chosen: &Path) -> PathBuf {
 
 /// The folder Settings › Apps' entry records, while the host is installed.
 fn installed_folder() -> Option<PathBuf> {
-    let (key, value) = (HSTRING::from(APPS_ENTRY), HSTRING::from("InstallLocation"));
+    read_app_string("InstallLocation").map(PathBuf::from)
+}
+
+fn read_app_string(name: &str) -> Option<String> {
+    let (key, value) = (HSTRING::from(APPS_ENTRY), HSTRING::from(name));
     let mut size = 0u32;
     // SAFETY: the first call only measures the text; the second writes at most `size` bytes into a buffer that large.
     unsafe {
@@ -141,8 +164,12 @@ fn installed_folder() -> Option<PathBuf> {
         .ok()
         .ok()?;
         let length = text.iter().position(|&unit| unit == 0).unwrap_or(text.len());
-        Some(PathBuf::from(std::ffi::OsString::from_wide(&text[..length])))
+        Some(std::ffi::OsString::from_wide(&text[..length]).to_string_lossy().into_owned())
     }
+}
+
+fn newer_installed() -> bool {
+    read_app_string("DisplayVersion").is_some_and(|v| crate::updater::newer(&v, env!("CARGO_PKG_VERSION")))
 }
 
 /// Gives the folder Program Files' protection, since the service runs the program in it as `SYSTEM`: owned by the
@@ -188,25 +215,81 @@ fn shortcut() -> anyhow::Result<PathBuf> {
     Ok(programs.join("Pinnace Host.lnk"))
 }
 
-fn add_to_apps(program: &std::path::Path) -> windows::core::Result<()> {
+fn add_to_apps(program: &Path, hidden: bool) -> windows::core::Result<()> {
     let location = program.parent().unwrap_or(program).display().to_string();
+    let icon = program.display().to_string();
+    let uninstall = format!("\"{}\" {UNINSTALL}", program.display());
     let kilobytes = std::fs::metadata(program).map_or(0, |metadata| (metadata.len() / 1024) as u32);
-    let texts = [
-        ("DisplayName", "Pinnace Host".to_owned()),
-        ("DisplayVersion", env!("CARGO_PKG_VERSION").to_owned()),
-        ("Publisher", "Pinnace".to_owned()),
-        ("DisplayIcon", program.display().to_string()),
-        ("InstallLocation", location),
-        ("UninstallString", format!("\"{}\" {UNINSTALL}", program.display())),
-        ("URLInfoAbout", "https://pinnace.app".to_owned()),
-    ];
-    let numbers = [("NoModify", 1u32), ("NoRepair", 1), ("EstimatedSize", kilobytes)];
+    write_key(
+        APPS_ENTRY,
+        &[
+            ("DisplayName", "Pinnace Host"),
+            ("DisplayVersion", env!("CARGO_PKG_VERSION")),
+            ("Publisher", "Pinnace"),
+            ("DisplayIcon", &icon),
+            ("InstallLocation", &location),
+            ("UninstallString", &uninstall),
+            ("URLInfoAbout", "https://pinnace.app"),
+        ],
+        &[("NoModify", 1), ("NoRepair", 1), ("EstimatedSize", kilobytes), (HIDDEN, u32::from(hidden))],
+    )
+}
+
+/// Whether another app's remote-control switch hides the host's own Start menu shortcut.
+pub fn hidden() -> bool {
+    let (key, value) = (HSTRING::from(APPS_ENTRY), HSTRING::from(HIDDEN));
+    let mut number = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: reads at most 4 bytes into `number`.
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            &value,
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut number).cast()),
+            Some(&mut size),
+        )
+        .is_ok()
+            && number != 0
+    }
+}
+
+/// Hides or restores the Start menu shortcut, keeping the program in place for the service, updates and URL commands.
+pub fn set_hidden(program: &Path, hidden: bool) {
+    let _ = write_key(APPS_ENTRY, &[], &[(HIDDEN, u32::from(hidden))]);
+    if let Err(error) = sync_shortcut(program, hidden) {
+        log::warn!("Couldn't restore the Start menu shortcut: {error}");
+    }
+}
+
+fn sync_shortcut(program: &Path, hidden: bool) -> anyhow::Result<()> {
+    if hidden {
+        if let Ok(link) = shortcut() {
+            let _ = std::fs::remove_file(link);
+        }
+        Ok(())
+    } else {
+        add_to_start(program)
+    }
+}
+
+fn add_protocol(program: &Path) -> windows::core::Result<()> {
+    let icon = format!("\"{}\",0", program.display());
+    let command = format!("\"{}\" \"%1\"", program.display());
+    write_key(PROTOCOL, &[("", "URL:Pinnace Host"), ("URL Protocol", "")], &[])?;
+    write_key(&format!(r"{PROTOCOL}\DefaultIcon"), &[("", &icon)], &[])?;
+    write_key(&format!(r"{PROTOCOL}\shell\open\command"), &[("", &command)], &[])
+}
+
+fn write_key(subkey: &str, strings: &[(&str, &str)], dwords: &[(&str, u32)]) -> windows::core::Result<()> {
     let mut key = HKEY::default();
-    // SAFETY: the key is closed below; every value outlives the call that writes it.
+    // SAFETY: the key is closed below; every value buffer outlives the call that writes it.
     unsafe {
         RegCreateKeyExW(
             HKEY_LOCAL_MACHINE,
-            &HSTRING::from(APPS_ENTRY),
+            &HSTRING::from(subkey),
             None,
             PCWSTR::null(),
             REG_OPTION_NON_VOLATILE,
@@ -216,13 +299,15 @@ fn add_to_apps(program: &std::path::Path) -> windows::core::Result<()> {
             None,
         )
         .ok()?;
-        let written = texts
+        let written = strings
             .iter()
             .map(|(name, text)| {
                 let bytes: Vec<u8> = text.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
-                RegSetValueExW(key, &HSTRING::from(*name), None, REG_SZ, Some(&bytes)).ok()
+                let wide = HSTRING::from(*name);
+                let ptr = if name.is_empty() { PCWSTR::null() } else { PCWSTR(wide.as_ptr()) };
+                RegSetValueExW(key, ptr, None, REG_SZ, Some(&bytes)).ok()
             })
-            .chain(numbers.iter().map(|(name, number)| {
+            .chain(dwords.iter().map(|(name, number)| {
                 RegSetValueExW(key, &HSTRING::from(*name), None, REG_DWORD, Some(&number.to_le_bytes())).ok()
             }))
             .collect::<windows::core::Result<()>>();

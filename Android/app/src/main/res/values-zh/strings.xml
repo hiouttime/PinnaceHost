@@ -9,6 +9,7 @@
     <string name="started">服务端已启动</string>
     <string name="start_failed">服务端没有启动</string>
     <string name="stop">停止</string>
+    <string name="back">返回</string>
 
     <string name="shizuku">Shizuku</string>
     <string name="shizuku_ready">Shizuku 正以 shell 身份运行，服务端直接通过它启动，不用配对。</string>

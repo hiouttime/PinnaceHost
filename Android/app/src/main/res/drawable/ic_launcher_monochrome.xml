@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material You themed icon (Android 13+): single-opacity Camber two-sail silhouette with negative-space knockout. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M45.11,35.16 A1.95,1.95 0 0,1 48.53,34.38 A56.64,56.64 0 0,1 54.89,44.35 A4.45,4.45 0 0,0 50.12,48.40 A152.49,152.49 0 0,1 46.63,70.17 A4.52,4.52 0 0,0 46.60,72.10 A268.83,268.83 0 0,0 37.77,72.28 A2.03,2.03 0 0,1 35.76,69.66 A482.60,482.60 0 0,0 45.11,35.16 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+</vector>

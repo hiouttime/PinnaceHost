@@ -31,6 +31,12 @@
         <intent>
             <action android:name="android.view.InputMethod" />
         </intent>
+        <!-- Detects whether a Pinnace client (`pinnace://`) is installed, so only one launcher icon shows when both are. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="pinnace" />
+        </intent>
         <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
@@ -38,16 +44,55 @@
         android:name=".App"
         android:label="@string/name"
         android:icon="@mipmap/icon"
+        android:roundIcon="@mipmap/icon_round"
         android:allowBackup="false"
         android:theme="@style/Theme.Pinnace">
         <activity
             android:name=".Home"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <!-- Stays enabled even when .Launcher is hidden beside an installed client, so PackageInstaller's Open button
+                 and getLaunchIntentForPackage always reach Home. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.INFO" />
+            </intent-filter>
+            <!-- System Settings › Apps › Pinnace Host and long-pressing the Quick Settings tile open this screen. -->
+            <intent-filter>
+                <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <!-- pinnace-host://open, enable and disable from a local app; not BROWSABLE, so web pages cannot trigger it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="pinnace-host" />
+            </intent-filter>
+        </activity>
+        <!-- Home-screen launcher icon: enabled by default for standalone Host installs, and automatically disabled by
+             LauncherIcon whenever a Pinnace client is installed on the same device. -->
+        <activity-alias
+            android:name=".Launcher"
+            android:targetActivity=".Home"
+            android:enabled="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <!-- Quick Settings tile: the counterpart of the menu bar / system tray entry when no launcher icon is shown. -->
+        <service
+            android:name=".HostTile"
+            android:exported="true"
+            android:icon="@drawable/notification"
+            android:label="@string/name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <service
             android:name=".WirelessDebugging"
             android:exported="false"
@@ -78,6 +123,12 @@
         <receiver
             android:name=".InstallReceiver"
             android:exported="false" />
+        <!-- Lets a newly installed Pinnace client wake LauncherIcon.sync quietly so the second icon hides at once. -->
+        <provider
+            android:name=".LauncherProvider"
+            android:authorities="app.pinnace.host.launcher"
+            android:directBootAware="true"
+            android:exported="true" />
         <!-- Only Shizuku's server, which holds INTERACT_ACROSS_USERS_FULL, may hand over a binder. -->
         <provider
             android:name=".ShizukuProvider"

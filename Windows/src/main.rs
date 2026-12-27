@@ -75,6 +75,9 @@ enum Mode {
     Uninstall,
     InstallDisplayDriver,
     UninstallDisplayDriver,
+    /// `pinnace-host://enable` and `disable`, from another app's switch for remote control (`open` runs as `Host`).
+    Enable,
+    Disable,
 }
 
 struct Options {
@@ -88,6 +91,8 @@ struct Options {
     data_dir: Option<std::path::PathBuf>,
     /// The folder the person chose to install the host in (`--install FOLDER`).
     install_folder: Option<std::path::PathBuf>,
+    /// Installed alongside another app (`--install --bundled`), with no separate Start menu shortcut of its own.
+    bundled: bool,
     test_password: Option<String>,
 }
 
@@ -110,6 +115,7 @@ fn options() -> anyhow::Result<Options> {
         updated: false,
         data_dir: None,
         install_folder: None,
+        bundled: false,
         test_password: None,
     };
     let mut arguments = std::env::args().skip(1).peekable();
@@ -123,8 +129,12 @@ fn options() -> anyhow::Result<Options> {
             service::SERVICE => options.mode = Mode::Service,
             install::INSTALL => {
                 options.mode = Mode::Install;
+                if arguments.next_if_eq(&install::BUNDLED).is_some() {
+                    options.bundled = true;
+                }
                 options.install_folder = arguments.next_if(|next| !next.starts_with("--")).map(Into::into);
             }
+            install::BUNDLED => options.bundled = true,
             install::UNINSTALL => options.mode = Mode::Uninstall,
             "--install-display-driver" => options.mode = Mode::InstallDisplayDriver,
             "--uninstall-display-driver" => options.mode = Mode::UninstallDisplayDriver,
@@ -143,6 +153,15 @@ fn options() -> anyhow::Result<Options> {
             "--version" => {
                 println!("{}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
+            }
+            url if url.starts_with("pinnace-host:") => {
+                let command = url.trim_start_matches("pinnace-host:").trim_matches('/');
+                options.mode = match command {
+                    "" | "open" => Mode::Host,
+                    "enable" => Mode::Enable,
+                    "disable" => Mode::Disable,
+                    other => anyhow::bail!("unknown pinnace-host command {other}"),
+                };
             }
             "-h" | "--help" => {
                 println!(
@@ -180,6 +199,19 @@ fn main() -> anyhow::Result<()> {
     if options.mode == Mode::Agent {
         system::set_agent();
     }
+    match options.mode {
+        Mode::Enable => {
+            if system::set_event(service::ENABLE) {
+                return Ok(());
+            }
+        }
+        Mode::Disable => {
+            let _ = system::set_event(service::DISABLE);
+            let _ = system::set_event(ui::QUIT);
+            return Ok(());
+        }
+        _ => {}
+    }
     // Opened again, as from the Start menu, while the host runs or the person has it quit: that host shows its panel.
     if options.mode == Mode::Host && !options.console && !options.background && !options.updated && show_running_host() {
         return Ok(());
@@ -201,11 +233,11 @@ fn main() -> anyhow::Result<()> {
     }
     logger.init();
     let done = match options.mode {
-        Mode::Install => Some(install::install(options.install_folder.clone())),
+        Mode::Install => Some(install::install(options.install_folder.clone(), options.bundled)),
         Mode::Uninstall => Some(install::uninstall()),
         Mode::InstallDisplayDriver => Some(driver::install()),
         Mode::UninstallDisplayDriver => Some(driver::uninstall()),
-        Mode::Host | Mode::Agent | Mode::Service => None,
+        Mode::Host | Mode::Agent | Mode::Service | Mode::Enable | Mode::Disable => None,
     };
     if let Some(done) = done {
         return exit_with(done.inspect_err(|error| log::error!("{error:#}")));
@@ -247,7 +279,7 @@ fn main() -> anyhow::Result<()> {
         tailnet: Arc::clone(&started.tailnet),
         remote: started.remote.clone(),
         updater: Arc::clone(&started.host.updater),
-        background: options.background,
+        background: options.background || options.mode == Mode::Enable,
         log_file,
     });
     started.trust.close_pairing_window();

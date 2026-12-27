@@ -10,6 +10,7 @@
     <string name="started">The host is running</string>
     <string name="start_failed">The host did not start</string>
     <string name="stop">Stop</string>
+    <string name="back">Back</string>
 
     <string name="shizuku">Shizuku</string>
     <string name="shizuku_ready">Shizuku runs as the shell user, so the host starts through it, with no pairing.</string>

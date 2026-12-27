@@ -50,7 +50,9 @@ case "$input_path" in
     rmdir "$work/src-mnt"
     ;;
   *.app|*.app/)
-    ditto "${input_path%/}" "$stage/$app_name"
+    app_path=${input_path%/}
+    app_name=$(basename "$app_path")
+    ditto "$app_path" "$stage/$app_name"
     ;;
   *)
     echo "Error: expected a .app bundle or .dmg file, got: $input_path" >&2

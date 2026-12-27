@@ -1,6 +1,7 @@
 package app.pinnace.host
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -28,6 +29,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -59,6 +61,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -70,12 +74,61 @@ class Home : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (handle(intent)) return
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)) {
-                HomeScreen()
+                HomeScreen(onBack = if (!isTaskRoot) ({ finish() }) else null)
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handle(intent)
+    }
+
+    /** Handles `pinnace-host://enable` and `pinnace-host://disable`; returns true when the activity should close at once. */
+    private fun handle(intent: Intent?): Boolean =
+        when (intent?.data?.takeIf { it.scheme == "pinnace-host" }?.host) {
+            "disable" -> {
+                KeepAlive.stop(this)
+                finish()
+                true
+            }
+            "enable" -> {
+                if (host.status.value !is HostStatus.Running) startIfReady(this, lifecycleScope)
+                false
+            }
+            else -> false
+        }
+}
+
+/**
+ * Starts the host immediately when Shizuku is already granted or wireless debugging is already paired with permissions;
+ * returns false when first-time setup in [Home] is needed instead.
+ */
+fun startIfReady(
+    context: Context,
+    scope: CoroutineScope,
+    onDone: (Boolean) -> Unit = {},
+): Boolean {
+    val app = context.applicationContext
+    val shizuku = Shizuku.server.value
+    if (shizuku.usable && shizuku.granted) {
+        scope.launch {
+            val up = Shizuku.start(app.host)
+            if (up) KeepAlive.update(app)
+            onDone(up)
+        }
+        return true
+    }
+    if (WirelessDebugging.paired(app) && hasPermissions(app)) {
+        WirelessDebugging.turnOn(app)
+        WirelessDebugging.start(app)
+        return true
+    }
+    return false
 }
 
 /**
@@ -87,9 +140,12 @@ private val PERMISSIONS = listOfNotNull(
     Manifest.permission.ACCESS_LOCAL_NETWORK.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN },
 )
 
+fun hasPermissions(context: Context): Boolean =
+    PERMISSIONS.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeScreen() {
+private fun HomeScreen(onBack: (() -> Unit)?) {
     val context = LocalContext.current
     val host = context.host
     val status by host.status.collectAsStateWithLifecycle()
@@ -117,7 +173,7 @@ private fun HomeScreen() {
         scope.launch { snackbars.showSnackbar(context.getString(R.string.permissions_needed)) }
     }
     fun withPermissions(then: () -> Unit) {
-        if (PERMISSIONS.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) return then()
+        if (hasPermissions(context)) return then()
         granted = then
         permissions.launch(PERMISSIONS.toTypedArray())
     }
@@ -158,6 +214,13 @@ private fun HomeScreen() {
         topBar = {
             LargeTopAppBar(
                 title = { Text(stringResource(R.string.name)) },
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(painterResource(R.drawable.arrow_back), stringResource(R.string.back))
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = background, scrolledContainerColor = background),
                 scrollBehavior = scrollBehavior,
             )

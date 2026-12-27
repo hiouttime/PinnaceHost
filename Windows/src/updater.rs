@@ -299,11 +299,7 @@ fn newest() -> anyhow::Result<Option<String>> {
     else {
         return Ok(None);
     };
-    // Every run of digits in turn, so `0.1.9-beta.10` comes after `0.1.9-beta.9`.
-    let numbers = |version: &str| {
-        version.split(|c: char| !c.is_ascii_digit()).filter_map(|part| part.parse().ok()).collect::<Vec<u64>>()
-    };
-    if numbers(version) <= numbers(current) {
+    if !newer(version, current) {
         return Ok(None);
     }
     let version = version.to_owned();
@@ -315,6 +311,19 @@ fn newest() -> anyhow::Result<Option<String>> {
         }
         status => anyhow::bail!("{version}'s build answered {status}"),
     }
+}
+
+/// Compares two SemVer strings (`X.Y.Z` or `X.Y.Z-pre.N`): stable outranks pre-release of the same `X.Y.Z`, and numeric
+/// segments compare by value (`beta.10` > `beta.9`).
+pub fn newer(version: &str, than: &str) -> bool {
+    let key = |v: &str| {
+        let (main, pre) = v.split_once('-').unwrap_or((v, ""));
+        let mut parts: Vec<u64> = main.split('.').map(|part| part.parse().unwrap_or(0)).collect();
+        parts.push(u64::from(pre.is_empty()));
+        parts.extend(pre.split(|c: char| !c.is_ascii_digit()).filter_map(|s| s.parse::<u64>().ok()));
+        parts
+    };
+    key(version) > key(than)
 }
 
 /// Where `version`'s build for this PC is, on github.com.

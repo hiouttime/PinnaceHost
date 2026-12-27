@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material Design 3 Product Icon foreground for Pinnace Host (inverted porcelain-light colorway):
+     deep obsidian mainsail + feathered cast shadow + translucent sky-azure fore-sail over subtle prism refraction. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Multi-pass feathered slate elevation penumbra on porcelain ground -->
+    <group android:translateY="0.32">
+        <path android:fillColor="#0A0F172A" android:pathData="M45.11,35.16 A1.95,1.95 0 0,1 48.53,34.38 A56.64,56.64 0 0,1 60.85,70.31 A2.03,2.03 0 0,1 58.74,72.32 A268.83,268.83 0 0,0 37.77,72.28 A2.03,2.03 0 0,1 35.76,69.66 A482.60,482.60 0 0,0 45.11,35.16 Z" />
+        <path android:fillColor="#0A0F172A" android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+    </group>
+    <group android:translateY="0.64">
+        <path android:fillColor="#090F172A" android:pathData="M45.11,35.16 A1.95,1.95 0 0,1 48.53,34.38 A56.64,56.64 0 0,1 60.85,70.31 A2.03,2.03 0 0,1 58.74,72.32 A268.83,268.83 0 0,0 37.77,72.28 A2.03,2.03 0 0,1 35.76,69.66 A482.60,482.60 0 0,0 45.11,35.16 Z" />
+        <path android:fillColor="#090F172A" android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+    </group>
+    <group android:translateY="0.98">
+        <path android:fillColor="#080F172A" android:pathData="M45.11,35.16 A1.95,1.95 0 0,1 48.53,34.38 A56.64,56.64 0 0,1 60.85,70.31 A2.03,2.03 0 0,1 58.74,72.32 A268.83,268.83 0 0,0 37.77,72.28 A2.03,2.03 0 0,1 35.76,69.66 A482.60,482.60 0 0,0 45.11,35.16 Z" />
+        <path android:fillColor="#080F172A" android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+    </group>
+    <group android:translateY="1.34">
+        <path android:fillColor="#060F172A" android:pathData="M45.11,35.16 A1.95,1.95 0 0,1 48.53,34.38 A56.64,56.64 0 0,1 60.85,70.31 A2.03,2.03 0 0,1 58.74,72.32 A268.83,268.83 0 0,0 37.77,72.28 A2.03,2.03 0 0,1 35.76,69.66 A482.60,482.60 0 0,0 45.11,35.16 Z" />
+        <path android:fillColor="#060F172A" android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+    </group>
+    <group android:translateY="1.72">
+        <path android:fillColor="#050F172A" android:pathData="M45.11,35.16 A1.95,1.95 0 0,1 48.53,34.38 A56.64,56.64 0 0,1 60.85,70.31 A2.03,2.03 0 0,1 58.74,72.32 A268.83,268.83 0 0,0 37.77,72.28 A2.03,2.03 0 0,1 35.76,69.66 A482.60,482.60 0 0,0 45.11,35.16 Z" />
+        <path android:fillColor="#050F172A" android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+    </group>
+
+    <!-- Back obsidian mainsail -->
+    <path android:pathData="M45.11,35.16 A1.95,1.95 0 0,1 48.53,34.38 A56.64,56.64 0 0,1 60.85,70.31 A2.03,2.03 0 0,1 58.74,72.32 A268.83,268.83 0 0,0 37.77,72.28 A2.03,2.03 0 0,1 35.76,69.66 A482.60,482.60 0 0,0 45.11,35.16 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="39.5"
+                android:startY="34.2"
+                android:endX="57.2"
+                android:endY="72.4"
+                android:startColor="#FF232A37"
+                android:endColor="#FF10131A" />
+        </aapt:attr>
+    </path>
+
+    <!-- Mainsail inner key-light edge & feathered cast shadow from fore-sail -->
+    <group>
+        <clip-path android:pathData="M45.11,35.16 A1.95,1.95 0 0,1 48.53,34.38 A56.64,56.64 0 0,1 60.85,70.31 A2.03,2.03 0 0,1 58.74,72.32 A268.83,268.83 0 0,0 37.77,72.28 A2.03,2.03 0 0,1 35.76,69.66 A482.60,482.60 0 0,0 45.11,35.16 Z" />
+        <path
+            android:fillColor="#00000000"
+            android:strokeWidth="0.7"
+            android:strokeColor="#24FFFFFF"
+            android:pathData="M45.11,35.16 A1.95,1.95 0 0,1 48.53,34.38 A56.64,56.64 0 0,1 60.85,70.31 A2.03,2.03 0 0,1 58.74,72.32 A268.83,268.83 0 0,0 37.77,72.28 A2.03,2.03 0 0,1 35.76,69.66 A482.60,482.60 0 0,0 45.11,35.16 Z" />
+        <group android:translateX="-0.28" android:translateY="0.24">
+            <path android:fillColor="#16000000" android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+        </group>
+        <group android:translateX="-0.58" android:translateY="0.48">
+            <path android:fillColor="#14000000" android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+        </group>
+        <group android:translateX="-0.90" android:translateY="0.74">
+            <path android:fillColor="#10000000" android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+        </group>
+        <group android:translateX="-1.24" android:translateY="1.02">
+            <path android:fillColor="#0C000000" android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+        </group>
+        <group android:translateX="-1.60" android:translateY="1.32">
+            <path android:fillColor="#08000000" android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+        </group>
+    </group>
+
+    <!-- Under-layer subtle prism refraction (beneath translucent azure fore-sail, matching Option C design) -->
+    <group>
+        <clip-path android:pathData="M53.58,50.66 A1.56,1.56 0 0,1 55.96,49.47 A34.46,34.46 0 0,1 71.19,69.98 A1.72,1.72 0 0,1 69.45,72.14 A194.00,194.00 0 0,0 51.84,72.14 A1.56,1.56 0 0,1 50.26,70.20 A119.22,119.22 0 0,0 53.58,50.66 Z" />
+        <path android:pathData="M45.48,35.30 A1.95,1.95 0 0,1 48.91,34.53 A56.27,56.27 0 0,1 61.22,70.30 A2.03,2.03 0 0,1 59.10,72.30 A266.90,266.90 0 0,0 38.22,72.15 A2.03,2.03 0 0,1 36.22,69.52 A475.24,475.24 0 0,0 45.48,35.30 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="53.5"
+                    android:startY="49.5"
+                    android:endX="56.5"
+                    android:endY="72.2"
+                    android:startColor="#8C36DCFF"
+                    android:endColor="#8CFF922E" />
+            </aapt:attr>
+        </path>
+    </group>
+
+    <!-- Front translucent sky-azure fore-sail -->
+    <path android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="51.2"
+                android:startY="47.4"
+                android:endX="70.8"
+                android:endY="73.0"
+                android:startColor="#E058CFFF"
+                android:endColor="#EB1A64D6" />
+        </aapt:attr>
+    </path>
+
+    <!-- Material inner tinted edge -->
+    <group>
+        <clip-path android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+        <path
+            android:fillColor="#00000000"
+            android:strokeWidth="0.76"
+            android:strokeColor="#61FFFFFF"
+            android:pathData="M52.76,48.63 A1.79,1.79 0 0,1 55.54,47.29 A40.15,40.15 0 0,1 72.19,70.52 A2.03,2.03 0 0,1 70.15,73.07 A234.40,234.40 0 0,0 51.11,73.07 A1.87,1.87 0 0,1 49.21,70.77 A155.14,155.14 0 0,0 52.76,48.63 Z" />
+    </group>
+</vector>

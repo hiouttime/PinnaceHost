@@ -25,7 +25,7 @@ use slint::{
 };
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_DONOTROUND, DwmSetWindowAttribute,
@@ -49,7 +49,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_STYLECHANGING, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
     WS_SYSMENU, WS_THICKFRAME, ChangeWindowMessageFilterEx, MSGFLT_ALLOW,
 };
-use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
 use windows::core::{HRESULT, HSTRING, PCWSTR, w};
 
 use crate::advertise;
@@ -74,8 +74,10 @@ const REOPEN_GUARD: Duration = Duration::from_millis(400);
 const TICK: Duration = Duration::from_millis(100);
 /// How long the addresses and the virtual display's state, slower to look at, are shown before being looked at again.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
-/// Set by the program opened again while the host runs, for it to show itself (`show_when_opened_again`).
+/// Set by the program opened again while the host runs, for it to show itself (`watch_events`).
 pub const SHOW: PCWSTR = w!("Local\\PinnaceHostPanel");
+/// Set by `pinnace-host://disable`, for a running host to quit cleanly (`watch_events`).
+pub const QUIT: PCWSTR = w!("Local\\PinnaceHostQuit");
 /// The guide's size in points, as `guide.slint` makes it, for opening it in the middle of the screen.
 const GUIDE: (f32, f32) = (800.0, 592.0);
 /// The page on making punching from afar work, a placeholder until it is written, as the Mac's.
@@ -282,31 +284,41 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
         }
     }
     drop(app);
-    std::thread::spawn(show_when_opened_again);
+    std::thread::spawn(watch_events);
     ui.show()?;
     slint::run_event_loop_until_quit()?;
     APP.with_borrow_mut(Option::take);
     Ok(())
 }
 
-/// Opened again while it runs, as from the Start menu (`main::show_running_host`), the host shows the guide, while it
-/// shows or until the host is installed, or else its panel.
-fn show_when_opened_again() {
-    let opened = match crate::system::shared_event(SHOW) {
-        Ok(opened) => opened,
-        Err(error) => return log::warn!("Opening the host again won't show it: {error}"),
+/// Watches the session's shared events: showing the guide or panel when the host is opened again (`SHOW`), and
+/// quitting cleanly when `pinnace-host://disable` turns remote control off (`QUIT`).
+fn watch_events() {
+    let (Ok(opened), Ok(quit)) = (crate::system::shared_event(SHOW), crate::system::shared_event(QUIT)) else {
+        return log::warn!("Couldn't listen for local host commands");
     };
+    let events = [opened, quit];
     loop {
-        // SAFETY: the event made above, never closed.
-        unsafe { WaitForSingleObject(opened, INFINITE) };
-        let _ = slint::invoke_from_event_loop(|| {
-            with_app(|app| {
-                if app.guide.borrow().is_some() || !crate::system::is_agent() {
-                    return open_guide(app);
-                }
-                open_from_menu(app);
-            })
-        });
+        // SAFETY: both events were created above and stay open for the life of the process.
+        match unsafe { WaitForMultipleObjects(&events, false, INFINITE) }.0 {
+            x if x == WAIT_OBJECT_0.0 => {
+                let _ = slint::invoke_from_event_loop(|| {
+                    with_app(|app| {
+                        if app.guide.borrow().is_some() || !crate::system::is_agent() {
+                            return open_guide(app);
+                        }
+                        open_from_menu(app);
+                    })
+                });
+            }
+            x if x == WAIT_OBJECT_0.0 + 1 => {
+                let _ = slint::invoke_from_event_loop(|| {
+                    let _ = slint::quit_event_loop();
+                });
+                return;
+            }
+            _ => return,
+        }
     }
 }
 

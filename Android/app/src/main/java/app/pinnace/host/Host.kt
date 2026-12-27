@@ -35,6 +35,7 @@ class Host(context: Context) {
     /** The app's native library, which the system extracts where both the app and the shell may run it. */
     val executable = context.applicationInfo.nativeLibraryDir + "/libpinnace.so"
 
+    private val appContext = context.applicationContext
     private val resolver = context.contentResolver
     private val resources = context.resources
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -75,7 +76,13 @@ class Host(context: Context) {
             R.string.redirect_not_signed_in_title,
             R.string.redirect_not_signed_in_detail,
         ).joinToString(" ") { quoted(resources.getString(it)) }
-        return "umask 077; mkdir -p $DATA; while pkill -u shell -x libpinnace.so; do sleep 0.1; done; " +
+        val hideDetails = if (LauncherIcon.detailsDisabled(appContext)) {
+            ""
+        } else {
+            "(pm disable --user current ${appContext.packageName}/${LauncherIcon.DETAILS} >/dev/null 2>&1 || true) & "
+        }
+        return "umask 077; $hideDetails" +
+            "mkdir -p $DATA; while pkill -u shell -x libpinnace.so; do sleep 0.1; done; " +
             "PINNACE_CONTROL=$token setsid $executable --name ${quoted(name)} --via ${via.name.lowercase()} --redirect-page $page </dev/null >$DATA/host.log 2>&1 & " +
             "for i in \$(seq 40); do pgrep -u shell -x libpinnace.so >/dev/null && break; sleep 0.05; done"
     }
