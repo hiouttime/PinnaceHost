@@ -93,20 +93,36 @@ impl RedirectPage {
 pub struct OAuth {
     client_id: String,
     scopes: Vec<String>,
+    token_endpoint: Url,
 }
 
 #[derive(Deserialize)]
 struct TokenReply {
-    access_token: Option<String>,
+    access_token: String,
     refresh_token: Option<String>,
-    expires_in: Option<u64>,
-    error: Option<String>,
-    error_description: Option<String>,
+    expires_in: u64,
+}
+
+/// The token endpoint turning a request down (RFC 6749 section 5.2).
+#[derive(Deserialize)]
+struct Refusal {
+    error: String,
+    #[serde(default)]
+    error_description: String,
 }
 
 impl OAuth {
     pub fn new(client_id: String) -> Self {
-        OAuth { client_id, scopes: DEFAULT_SCOPES.iter().map(|scope| (*scope).to_owned()).collect() }
+        OAuth {
+            client_id,
+            scopes: DEFAULT_SCOPES.iter().map(|scope| (*scope).to_owned()).collect(),
+            token_endpoint: Url::parse(TOKEN).expect("the token endpoint is a URL"),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_token_endpoint(url: &str) -> Self {
+        OAuth { token_endpoint: Url::parse(url).unwrap(), ..OAuth::new("client".into()) }
     }
 
     /// Signs in with the redirect to 127.0.0.1: `open` shows the person Cloudflare's consent page in their browser,
@@ -171,16 +187,27 @@ impl OAuth {
     }
 
     async fn request_tokens(&self, fields: &[(&str, &str)]) -> Result<Tokens, Error> {
-        let url = Url::parse(TOKEN).map_err(|error| Error::Malformed(error.to_string()))?;
-        let (status, reply) = send("POST", &url, None, Body::Form(form(fields))).await?;
-        let parsed: Option<TokenReply> = serde_json::from_slice(&reply).ok();
-        let Some(parsed) = parsed else { return Err(Error::Denied(excerpt(&reply))) };
-        let Some(access_token) = parsed.access_token.filter(|_| status == 200) else {
-            return Err(Error::Denied(parsed.error_description.or(parsed.error).unwrap_or_else(|| excerpt(&reply))));
-        };
+        let (status, reply) = send("POST", &self.token_endpoint, None, Body::Form(form(fields))).await?;
+        if status != 200 {
+            return Err(refusal(&reply));
+        }
+        // The parser's words, not the reply's: the reply may hold tokens, and errors go to the log.
+        let granted: TokenReply = serde_json::from_slice(&reply).map_err(|error| Error::Malformed(error.to_string()))?;
         let given = fields.iter().find(|(name, _)| *name == "refresh_token").map(|(_, value)| (*value).to_owned());
-        let refresh_token = parsed.refresh_token.or(given).ok_or(Error::NoRefreshToken)?;
-        Ok(Tokens { access_token, refresh_token, expiry: now() + parsed.expires_in.unwrap_or(0) })
+        let refresh_token = granted.refresh_token.or(given).ok_or(Error::NoRefreshToken)?;
+        Ok(Tokens { access_token: granted.access_token, refresh_token, expiry: now() + granted.expires_in })
+    }
+}
+
+/// What a reply other than 200 from the token endpoint means. Only a grant that no longer holds ends the sign-in:
+/// Cloudflare's server, Ory Hydra, says `invalid_grant` for one that is unknown, expired or revoked, and in some
+/// versions `token_inactive` for a refresh token already used. An error page or a busy server says nothing about it.
+fn refusal(reply: &[u8]) -> Error {
+    let Ok(refusal) = serde_json::from_slice::<Refusal>(reply) else { return Error::Malformed(excerpt(reply)) };
+    let reason = format!("{}: {}", refusal.error, refusal.error_description);
+    match refusal.error.as_str() {
+        "invalid_grant" | "token_inactive" => Error::SignInExpired(reason),
+        _ => Error::Denied(reason),
     }
 }
 
@@ -357,6 +384,19 @@ mod tests {
         assert!(matches!(other, Err(Error::Malformed(_))));
         let refused = pending.finish_at(&format!("pinnace://oauth?error=access_denied&state={}", query["state"])).await;
         assert!(matches!(refused, Err(Error::Denied(reason)) if reason == "access_denied"));
+    }
+
+    #[test]
+    fn only_a_grant_that_no_longer_holds_ends_the_sign_in() {
+        let json = |code: &str| format!(r#"{{"error":"{code}","error_description":"Why."}}"#);
+        for code in ["invalid_grant", "token_inactive"] {
+            let error = refusal(json(code).as_bytes());
+            assert!(matches!(error, Error::SignInExpired(reason) if reason == format!("{code}: Why.")));
+        }
+        for code in ["invalid_client", "temporarily_unavailable"] {
+            assert!(matches!(refusal(json(code).as_bytes()), Error::Denied(_)));
+        }
+        assert!(matches!(refusal(b"<html>502 Bad Gateway</html>"), Error::Malformed(_)));
     }
 
     #[test]

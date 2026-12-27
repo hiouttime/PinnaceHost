@@ -1,9 +1,16 @@
 //! The HTTPS requests the Cloudflare layer makes, over the core's own HTTP/1.1 client.
 
+use std::time::Duration;
+
+use tokio::time::timeout;
 use url::Url;
 
 use super::Error;
 use crate::tailnet::tls_http::http1_send;
+
+/// How long a request may take, reply included: a connection that died without a word would otherwise hold its caller,
+/// and everyone waiting for the same refresh, forever.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A request's body and its content type.
 pub(super) enum Body {
@@ -24,7 +31,10 @@ pub(super) async fn send(method: &str, url: &Url, bearer: Option<&str>, body: Bo
         Body::Json(bytes) => Some(("application/json", bytes.as_slice())),
         Body::Form(form) => Some(("application/x-www-form-urlencoded", form.as_bytes())),
     };
-    http1_send(method, url, &headers, body).await.map_err(|error| Error::Network(error.to_string()))
+    timeout(TIMEOUT, http1_send(method, url, &headers, body))
+        .await
+        .map_err(|_| Error::Network("no reply in time".into()))?
+        .map_err(|error| Error::Network(error.to_string()))
 }
 
 /// The start of a reply's body as text, for an error.
