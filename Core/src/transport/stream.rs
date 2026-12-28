@@ -36,7 +36,7 @@ impl Queues {
         let queue = match frame.channel {
             Channel::Audio => &self.audio,
             Channel::Video => {
-                self.link.video_backlog.fetch_add(frame.payload.len(), Ordering::Relaxed);
+                self.link.video_in_flight.fetch_add(frame.payload.len(), Ordering::Relaxed);
                 &self.bulk
             }
             _ => &self.urgent,
@@ -95,7 +95,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Handshake<S> {
 }
 
 /// The kernel accepts at most `UNSENT_LIMIT` unsent bytes before it makes the writer wait. Without it a deep send buffer
-/// takes the video in and hides a slow link from `Sender::video_backlog`, so the picture queues behind it. Best effort:
+/// takes the video in and hides a slow link from `Sender::video_in_flight`, so the picture queues behind it. Best effort:
 /// a socket that refuses the option keeps the kernel's default buffer.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn limit_unsent(tcp: &TcpStream) {
@@ -206,7 +206,7 @@ async fn write_frames<W: AsyncWrite + Unpin>(mut writer: W, mut queues: QueueRec
             return Error::Io(error);
         }
         if matches!(frame.channel, Channel::Video | Channel::VideoPart) {
-            link.video_backlog.fetch_sub(frame.payload.len(), Ordering::Relaxed);
+            link.video_in_flight.fetch_sub(frame.payload.len(), Ordering::Relaxed);
         }
         let idle = video.is_empty()
             && !queues.pong.has_changed().unwrap_or(false)

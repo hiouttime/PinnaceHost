@@ -275,7 +275,7 @@ async fn stream_carrier_sends_video_in_parts_with_replies_between_them() {
     let sender = accepted.sender();
 
     sender.send(video.clone()).await.unwrap();
-    assert_eq!(sender.video_backlog(), video.payload.len());
+    assert_eq!(sender.video_in_flight(), video.payload.len());
     // Lets the writer start on the picture.
     tokio::task::yield_now().await;
     accepted.send(control(b"reply")).await.unwrap();
@@ -286,12 +286,12 @@ async fn stream_carrier_sends_video_in_parts_with_replies_between_them() {
 
     // Every part is out once the client has the picture, give or take the writer's last step.
     for _ in 0..100 {
-        if sender.video_backlog() == 0 {
+        if sender.video_in_flight() == 0 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(sender.video_backlog(), 0);
+    assert_eq!(sender.video_in_flight(), 0);
 }
 
 #[tokio::test]
@@ -426,7 +426,7 @@ async fn quic_carrier_hands_video_on_in_sequence_order() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!((sender.video_backlog(), sender.video_in_flight()), (0, 0));
+    assert_eq!(sender.video_in_flight(), 0);
 }
 
 #[tokio::test]

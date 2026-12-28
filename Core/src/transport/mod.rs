@@ -296,20 +296,11 @@ impl Sender {
         }
     }
 
-    /// The bytes of video handed to `send` that haven't gone out yet. An encoder skips pictures while this is large,
-    /// rather than queue them: what the client sees stays current.
-    pub fn video_backlog(&self) -> usize {
-        self.inner.link.video_backlog.load(Ordering::Relaxed)
-    }
-
-    /// The bytes of video handed to `send` that the peer hasn't acknowledged, so also those in a queue on the path,
-    /// which QUIC takes megabytes for before `video_backlog` shows any. Over a round trip it is never 0 while video
-    /// flows. The stream carrier hears of no acknowledgement and gives `video_backlog`.
+    /// The bytes of video handed to `send` that the peer hasn't acknowledged, those in a queue on the path among them.
+    /// An encoder skips pictures while this is large, rather than queue them: what the client sees stays current. The
+    /// stream carrier hears of no acknowledgement and counts what it hasn't written.
     pub fn video_in_flight(&self) -> usize {
-        match &self.inner.route {
-            Route::Stream(_) => self.video_backlog(),
-            Route::Quic(_) => self.inner.link.video_unacknowledged.load(Ordering::Relaxed),
-        }
+        self.inner.link.video_in_flight.load(Ordering::Relaxed)
     }
 
     /// `Connection::path_kind`, lock-free for callers while another task waits in `recv`.
@@ -370,9 +361,8 @@ struct Link {
     in_session: AtomicBool,
     /// Wakes the keepalive when the session begins, since how long it waits changes.
     phase_changed: Notify,
-    video_backlog: AtomicUsize,
-    /// `Sender::video_in_flight` on QUIC.
-    video_unacknowledged: AtomicUsize,
+    /// `Sender::video_in_flight`.
+    video_in_flight: AtomicUsize,
 }
 
 impl Link {
@@ -385,8 +375,7 @@ impl Link {
             admitted: AtomicBool::new(false),
             in_session: AtomicBool::new(false),
             phase_changed: Notify::new(),
-            video_backlog: AtomicUsize::new(0),
-            video_unacknowledged: AtomicUsize::new(0),
+            video_in_flight: AtomicUsize::new(0),
         })
     }
 

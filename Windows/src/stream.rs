@@ -2,7 +2,7 @@
 //! its own. Like the Mac's `ScreenStreamer`, it sends nothing while the screen stands still, re-sends the last picture
 //! as a keyframe when asked, and holds pictures back while the network is behind rather than queueing them.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,7 +29,6 @@ pub struct Config {
     pub max_bitrate: i64,
     pub max_fps: i64,
     pub video: mpsc::Sender<Frame>,
-    pub pending_video: Arc<AtomicUsize>,
     /// The next video packet's `sequence`: one count for the whole session (section 7), as a phone on QUIC drops a
     /// picture numbered before one it has had, and a streamer that counted from 0 again would freeze its picture.
     pub sequence: Arc<AtomicU32>,
@@ -277,8 +276,7 @@ fn run(config: Config, shared: &Shared) {
             continue;
         }
         // The network is behind: hold this picture back, and send the newest once it catches up.
-        let backlog = config.pending_video.load(Ordering::Relaxed) + config.connection.video_backlog() as usize;
-        if backlog >= (256usize << 10).max(encoder.bitrate() as usize / 32) {
+        if config.connection.video_in_flight() > config.connection.video_room(i64::from(encoder.bitrate())) {
             std::thread::sleep(Duration::from_millis(4));
             continue;
         }
@@ -315,7 +313,6 @@ fn run(config: Config, shared: &Shared) {
         let mut payload = header.encode();
         payload.extend_from_slice(&encoded.units);
         let length = payload.len();
-        config.pending_video.fetch_add(length, Ordering::Relaxed);
         if config.video.blocking_send(Frame { channel: Channel::Video, payload, took_us: 0, lost: 0 }).is_err() {
             // The session is gone.
             return;

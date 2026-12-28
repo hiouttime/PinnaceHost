@@ -3,7 +3,7 @@
 //! walks it through admission and pairing (section 6), and runs its session: the screen out, input in.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
@@ -78,8 +78,6 @@ struct Session {
     left: bool,
     control: mpsc::UnboundedSender<Frame>,
     video: mpsc::Sender<Frame>,
-    /// Video bytes queued here that the core hasn't taken yet.
-    pending_video: Arc<AtomicUsize>,
     /// The next video packet's `sequence`, which counts on across the streamers a session starts one after another.
     video_sequence: Arc<AtomicU32>,
     events: mpsc::UnboundedSender<Event>,
@@ -115,7 +113,6 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
     // Two pictures at most wait here: the streamer holds off while the network is behind.
     let (video, video_rx) = mpsc::channel(2);
     let (events, mut events_rx) = mpsc::unbounded_channel();
-    let pending_video = Arc::new(AtomicUsize::new(0));
 
     // Frames from the core, one at a time, in order. It ends the connection when the phone goes silent or breaks the
     // protocol, and `recv` then fails.
@@ -141,7 +138,6 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
         Arc::clone(&connection),
         control_rx,
         video_rx,
-        Arc::clone(&pending_video),
         events.clone(),
     ));
 
@@ -169,7 +165,6 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
         left: false,
         control,
         video,
-        pending_video,
         video_sequence: Arc::new(AtomicU32::new(0)),
         events,
         stage: None,
@@ -224,24 +219,19 @@ async fn send_frames(
     connection: Arc<Connection>,
     mut control: mpsc::UnboundedReceiver<Frame>,
     mut video: mpsc::Receiver<Frame>,
-    pending_video: Arc<AtomicUsize>,
     events: mpsc::UnboundedSender<Event>,
 ) {
     loop {
-        let (frame, is_video) = tokio::select! {
+        let frame = tokio::select! {
             biased;
-            Some(frame) = control.recv() => (frame, false),
-            Some(frame) = video.recv() => (frame, true),
+            Some(frame) = control.recv() => frame,
+            Some(frame) = video.recv() => frame,
             else => return,
         };
-        let length = frame.payload.len();
         if let Err(error) = connection.send(frame).await {
             log::info!("Send failed: {error}");
             let _ = events.send(Event::SendFailed);
             return;
-        }
-        if is_video {
-            pending_video.fetch_sub(length, Ordering::Relaxed);
         }
     }
 }
@@ -654,7 +644,6 @@ impl Session {
             max_bitrate: self.max_bitrate,
             max_fps: self.max_fps,
             video: self.video.clone(),
-            pending_video: Arc::clone(&self.pending_video),
             sequence: Arc::clone(&self.video_sequence),
             connection: Arc::clone(&self.connection),
             on_quality: Box::new(move |quality| {

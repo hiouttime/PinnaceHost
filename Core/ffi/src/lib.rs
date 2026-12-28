@@ -229,6 +229,11 @@ pub struct Connection {
     closed: watch::Sender<bool>,
 }
 
+/// How long pictures may queue on their way to the peer before the encoder waits.
+const VIDEO_QUEUE_MS: u64 = 100;
+/// The least that may be on the way whatever the bitrate: a picture or two of a moving screen.
+const VIDEO_ROOM_FLOOR: u64 = 48 << 10;
+
 impl Connection {
     fn new(connection: transport::Connection) -> Arc<Self> {
         Arc::new(Connection {
@@ -316,9 +321,17 @@ impl Connection {
         self.sender.enter_session();
     }
 
-    /// The bytes of video handed to `send` that haven't gone out yet. An encoder skips pictures while this is large.
-    pub fn video_backlog(&self) -> u64 {
-        self.sender.video_backlog() as u64
+    /// The bytes of video handed to `send` that the peer hasn't acknowledged, a queue on the path among them. The
+    /// stream carrier hears of no acknowledgement and counts what it hasn't written.
+    pub fn video_in_flight(&self) -> u64 {
+        self.sender.video_in_flight() as u64
+    }
+
+    /// How large `video_in_flight` may grow before an encoder at `bitrate` waits, so that what the peer sees stays
+    /// current: what the link carries in a round trip with nothing queued, and in `VIDEO_QUEUE_MS`.
+    pub fn video_room(&self, bitrate: i64) -> u64 {
+        let round_trip = u64::from(self.rtt_ms().saturating_sub(self.path_queue_ms().unwrap_or(0)));
+        VIDEO_ROOM_FLOOR.max((round_trip + VIDEO_QUEUE_MS) * bitrate.unsigned_abs() / 8000)
     }
 
     /// Ends the connection. A `recv` waiting returns `Closed`.
@@ -336,12 +349,6 @@ impl Connection {
     /// QUIC's current round-trip estimate in milliseconds; 0 on the stream carrier, which has none.
     pub fn rtt_ms(&self) -> u32 {
         self.sender.rtt().map_or(0, |rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX))
-    }
-
-    /// The bytes of video handed to `send` that the peer hasn't acknowledged, a queue on the path among them. The
-    /// stream carrier hears of no acknowledgement and gives `video_backlog`.
-    pub fn video_in_flight(&self) -> u64 {
-        self.sender.video_in_flight() as u64
     }
 }
 

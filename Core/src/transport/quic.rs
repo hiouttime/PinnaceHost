@@ -124,7 +124,7 @@ fn transport(peer: Peer) -> Arc<TransportConfig> {
 }
 
 /// Bytes the connection may hold accepted but not yet acknowledged. At 40 Mbps over a 300 ms path the bandwidth-delay
-/// product is 1.5 MB; 2 MiB covers it, and a full window is what makes `Sender::video_backlog` report a slow link.
+/// product is 1.5 MB; 2 MiB covers it.
 const SEND_WINDOW: u64 = 2 * 1024 * 1024;
 
 /// Datagrams the connection may hold unsent. Audio is AAC-ELD at 128 kbps, about 160 bytes every 10 ms, so this is a
@@ -326,20 +326,17 @@ impl Route {
     /// order anyway: sent side by side, a short picture would only wait there for the long one before it. A keyframe
     /// resets the streams of every picture before it still being sent.
     ///
-    /// The packet counts toward the video backlog until QUIC has taken all of it, or its stream is reset. Counted until
-    /// the client acknowledged it, one large picture held up the next few for a round trip each; the wait for the
-    /// acknowledgement is the network's queue, which the client's reports show. `Sender::video_in_flight` counts it
-    /// until then.
+    /// The packet counts as `Sender::video_in_flight` until the client has acknowledged all of it, or its stream is
+    /// reset.
     async fn send_video(&self, frame: Frame) -> Result<(), Error> {
         if frame.payload.first() == Some(&1) {
             self.keyframes.send_modify(|count| *count += 1);
         }
+        let link = self.link.clone();
+        link.video_in_flight.fetch_add(frame.payload.len(), Ordering::Relaxed);
         let mut stream = self.connection.open_uni().await?;
         let _ = stream.set_priority(VIDEO_PRIORITY);
         let mut replaced = self.keyframes.subscribe();
-        let link = self.link.clone();
-        link.video_backlog.fetch_add(frame.payload.len(), Ordering::Relaxed);
-        link.video_unacknowledged.fetch_add(frame.payload.len(), Ordering::Relaxed);
         tokio::spawn(async move {
             let (header, payload) = frame.wire();
             let mut chunks = [Bytes::copy_from_slice(&header), payload];
@@ -352,13 +349,12 @@ impl Route {
                 written = write => written.is_some(),
                 _ = replaced.changed() => false,
             };
-            link.video_backlog.fetch_sub(frame.payload.len(), Ordering::Relaxed);
             let reset = !written
                 || tokio::select! {
                     _ = delivered => false,
                     changed = replaced.changed() => changed.is_ok(),
                 };
-            link.video_unacknowledged.fetch_sub(frame.payload.len(), Ordering::Relaxed);
+            link.video_in_flight.fetch_sub(frame.payload.len(), Ordering::Relaxed);
             if reset {
                 let _ = stream.reset(VarInt::from_u32(0));
             }

@@ -41,11 +41,8 @@ use crate::vibration::Player;
 const VIDEO_QUEUE: usize = 2;
 /// 100 ms of sound.
 const AUDIO_QUEUE: usize = 10;
-/// How long pictures may queue on their way to the phone before the encoder waits.
-const QUEUE_MS: usize = 100;
-/// The least that may be on the way whatever the bitrate: a picture or two of a moving screen.
-const ROOM_FLOOR: usize = 48 << 10;
-/// What may be on the way beyond that before pictures are dropped: a keyframe, and what the encoder had begun.
+/// What may be on the way beyond `Connection::video_room` before pictures are dropped: a keyframe, and what the encoder
+/// had begun.
 const KEYFRAME_ROOM: usize = 256 << 10;
 /// How often a phone whose pictures were held back is looked at.
 const LOOK_AFTER: Duration = Duration::from_millis(10);
@@ -267,7 +264,7 @@ async fn send_pictures(
             // A still screen or a waiting encoder brings no picture to look by.
             _ = looks.tick(), if queue.is_some() || !matches!(flow, Flow::Synced) => {
                 let on_the_way = connection.video_in_flight() as usize;
-                let cleared = on_the_way <= room(&connection, &bitrate) / 2;
+                let cleared = on_the_way <= connection.video_room(bitrate.bitrate()) as usize / 2;
                 if let Some(waiting) = &mut queue {
                     if waiting.moving.is_none() && on_the_way < waiting.left {
                         *waiting = Queue { left: on_the_way, moving: Some(Instant::now()) };
@@ -305,7 +302,7 @@ async fn send_pictures(
             continue;
         }
         let on_the_way = connection.video_in_flight() as usize;
-        let room = room(&connection, &bitrate);
+        let room = connection.video_room(bitrate.bitrate()) as usize;
         if queue.is_none() && on_the_way + picture.packed.len() >= room {
             queue = Some(Queue { left: on_the_way, moving: None });
             host.stage.crowded(id);
@@ -344,13 +341,6 @@ async fn send_pictures(
             sent = (Instant::now(), 0, 0);
         }
     }
-}
-
-/// How many bytes of pictures may be on their way to the phone: what the link carries in a round trip with nothing
-/// queued, and in `QUEUE_MS`.
-fn room(connection: &Connection, bitrate: &RateControl) -> usize {
-    let round_trip = connection.rtt_ms().saturating_sub(connection.path_queue_ms().unwrap_or(0));
-    ROOM_FLOOR.max((round_trip as usize + QUEUE_MS) * bitrate.bitrate() as usize / 8000)
 }
 
 /// Sends the device's sound as it comes. A packet that finds the queue full is dropped, sound that late being no use.

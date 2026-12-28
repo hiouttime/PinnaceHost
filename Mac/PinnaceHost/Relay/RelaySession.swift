@@ -119,7 +119,6 @@ nonisolated final class RelaySession: @unchecked Sendable {
   /// most urgent first.
   private var outbox: [(frame: Frame, kind: Kind, sent: (@Sendable () -> Void)?)] = []
   private var outboxBusy = false
-  private var pendingVideoBytes = 0
 
   /// When the connection came in, which its admission is timed from.
   private let began = ContinuousClock.now
@@ -292,7 +291,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       input.yield(.event(event))
     case .report:
       guard sessionReady, let report = decodeReceiverReport(payload: frame.payload) else { return unreadable(frame) }
-      streamer?.report(report, pathQueueMs: connection.pathQueueMs())
+      streamer?.report(report)
     case .video:
       // The phone's camera, which the core has put back together from its parts.
       guard cameraAsked, let packet = VideoPacket(frame.payload) else { return unreadable(frame) }
@@ -659,19 +658,18 @@ nonisolated final class RelaySession: @unchecked Sendable {
       displayID: start.displayID,
       area: start.area,
       clientScale: options.display.scale,
-      stream: options.stream,
+      options: options.stream,
       desktop: start.desktop,
       fullChromaAllowed: options.fullChroma,
       hdrAllowed: options.hdr && start.highDynamicRange,
       queue: queue,
+      connection: connection,
       // Pictures go out whole: the core splits each into parts, so sound and replies go between them.
       send: { [weak self] channel, data in
         self?.enqueue(Frame(channel: channel, payload: data), kind: channel == .video ? .video : .audio)
       },
       onQuality: { [weak self] in self?.sendControl(.quality($0)) },
-      onFailure: { [weak self] failure in self?.sendControl(.sessionFailed(failure: failure), closesAfter: true) },
-      // The core takes a picture on at once and writes it in the background, so most of the backlog is its own.
-      backlog: { [weak self] in self.map { $0.pendingVideoBytes + Int($0.connection.videoBacklog()) } ?? 0 }
+      onFailure: { [weak self] failure in self?.sendControl(.sessionFailed(failure: failure), closesAfter: true) }
     )
     self.streamer = streamer
     for porthole in portholes {
@@ -748,7 +746,6 @@ nonisolated final class RelaySession: @unchecked Sendable {
 
   private func enqueue(_ frame: Frame, kind: Kind, sent: (@Sendable () -> Void)? = nil) {
     guard !stopped else { return }
-    if kind == .video { pendingVideoBytes += frame.payload.count }
     outbox.append((frame, kind, sent))
     pump()
   }
@@ -766,7 +763,6 @@ nonisolated final class RelaySession: @unchecked Sendable {
         try await connection.send(frame: item.frame)
         queue.async { [self] in
           outboxBusy = false
-          if item.kind == .video { pendingVideoBytes -= item.frame.payload.count }
           item.sent?()
           pump()
         }
