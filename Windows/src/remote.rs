@@ -5,46 +5,21 @@ use std::sync::Arc;
 
 use pinnace_core::cloudflare::RedirectPage;
 use pinnace_core::tailnet::Problem;
-use pinnace_ffi::Listener;
-use pinnace_host_common::{CloudflareAccess, Connections, Surroundings, TailnetAccess};
+use pinnace_core::transport::Answerer;
+use pinnace_host_common::{CloudflareAccess, Surroundings, TailnetAccess};
 use pinnace_protocol::cloudflare::{CloudflareError, CloudflareRemote, RemoteFailure};
 
+use crate::host::Pc;
 use crate::i18n::{T, language, t, tf};
 use crate::system;
 
-struct Pc {
-    computer_name: String,
-}
-
-impl Surroundings for Pc {
-    fn name(&self) -> String {
-        self.computer_name.clone()
-    }
-
-    fn kind(&self) -> &'static str {
-        "PC"
-    }
-
-    fn addresses(&self) -> Vec<String> {
-        crate::advertise::published_addresses()
-    }
-
-    fn open_page(&self, url: &str) {
-        if let Err(error) = system::open_for_user(url) {
-            log::warn!("Couldn't open the sign-in page: {error}");
-        }
-    }
-}
-
 /// Starts the shared Tailscale and Cloudflare remote access controllers for this PC.
 pub fn start(
-    listener: Option<&Arc<Listener>>,
-    device_key: String,
-    computer_name: String,
-    connections: Arc<Connections>,
+    pc: &Arc<Pc>,
+    answerer: Option<Answerer>,
 ) -> (Arc<TailnetAccess>, Option<Arc<CloudflareAccess>>) {
-    let answerer = listener.map(|bound| bound.answerer());
-    let surroundings: Arc<dyn Surroundings> = Arc::new(Pc { computer_name });
+    let surroundings: Arc<dyn Surroundings> = Arc::clone(pc) as _;
+    let (device_key, connections) = (pc.common.key.clone(), Arc::clone(&pc.common.connections));
     let vault = Arc::new(system::Sealed);
     let tailnet = TailnetAccess::start(answerer.clone(), Arc::clone(&surroundings), vault.clone());
     let client_id = option_env!("PINNACE_CLOUDFLARE_CLIENT_ID")

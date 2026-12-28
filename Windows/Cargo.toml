@@ -17,10 +17,9 @@ probe = []
 
 [dependencies]
 # The protocol, transport and codec, the same code the Mac host and the phone run.
-pinnace-ffi = { path = "../Core/ffi" }
 pinnace-protocol = { path = "../Core/protocol" }
 pinnace-core = { path = "../Core" }
-# Trust, pairing and admission, the device key and the limits on connections, the same as the Android host's.
+# Everything about a connection and its session that every host does alike.
 pinnace-host-common = { path = "../Core/host" }
 anyhow = "1"
 # Implementing the core's host traits that have async methods (remote.rs, system.rs).
@@ -115,6 +114,10 @@ features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[dev-dependencies]
+# The phone's end of the end-to-end test (e2e.rs).
+pinnace-ffi = { path = "../Core/ffi" }
 
 [build-dependencies]
 serde_json = "1"

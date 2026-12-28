@@ -12,10 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 # The protocol, transport and codec, the same code the Mac and Windows hosts and the phone run.
-pinnace-ffi = { path = "../../Core/ffi" }
 pinnace-protocol = { path = "../../Core/protocol" }
 pinnace-core = { path = "../../Core" }
-# Trust, pairing and admission, the same as the Windows host's.
+# Everything about a connection and its session that every host does alike.
 pinnace-host-common = { path = "../../Core/host" }
 anyhow = "1"
 # Implementing the core's login-password trait, which is async.

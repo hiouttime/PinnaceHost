@@ -9,7 +9,7 @@ use std::time::Duration;
 use nix::net::if_::InterfaceFlags;
 use pinnace_core::cloudflare::RedirectPage;
 use pinnace_core::tailnet::Problem;
-use pinnace_ffi::Listener;
+use pinnace_core::transport::Answerer;
 use pinnace_protocol::cloudflare::{CloudflareError, CloudflareUsage, RemoteFailure, RemotePhase};
 use pinnace_protocol::nat::{NatKind, probe_nat};
 use pinnace_host_common::{CloudflareAccess, Connections, Surroundings, TailnetAccess, TailnetPhase, Vault};
@@ -114,15 +114,15 @@ impl Reach {
         name: String,
         key: String,
         page: RedirectPage,
-        listener: &Arc<Listener>,
+        answerer: Answerer,
         connections: Arc<Connections>,
         vault: Arc<dyn Vault>,
     ) -> Arc<Self> {
         let device = Arc::new(Device { name, vault: Arc::clone(&vault) });
-        let tailnet = TailnetAccess::start(Some(listener.answerer()), device.clone(), Arc::clone(&vault));
+        let tailnet = TailnetAccess::start(Some(answerer.clone()), device.clone(), Arc::clone(&vault));
         let client_id = option_env!("PINNACE_CLOUDFLARE_CLIENT_ID").map(str::to_owned);
         let cloudflare =
-            CloudflareAccess::start(client_id, key, page, Some(listener.answerer()), connections, device.clone(), vault);
+            CloudflareAccess::start(client_id, key, page, Some(answerer), connections, device.clone(), vault);
         let reach = Arc::new(Reach { device, tailnet, cloudflare, nat: Mutex::new(Some(NatKind::Unknown)) });
         reach.probe();
         reach

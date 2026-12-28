@@ -23,6 +23,7 @@ mod encode;
 mod gpu;
 mod hardware;
 mod hello;
+mod host;
 mod hub;
 mod i18n;
 mod input;
@@ -32,7 +33,6 @@ mod launcher;
 mod menus;
 mod microphone;
 mod preview;
-mod server;
 mod service;
 mod session;
 mod stream;
@@ -46,12 +46,13 @@ mod vdisplay;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use pinnace_ffi::Listener;
+use pinnace_core::identity::Identity;
+use pinnace_core::transport::{self, Listener};
 use pinnace_host_common::{CloudflareAccess, TailnetAccess, Trust, load_identity};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
-use crate::server::Host;
+use crate::host::Pc;
 
 const DEFAULT_PORT: u16 = 5988;
 
@@ -186,7 +187,7 @@ fn options() -> anyhow::Result<Options> {
 
 /// What the host started with, for the panel or the console.
 struct Started {
-    host: Arc<Host>,
+    host: Arc<Pc>,
     trust: Arc<Trust>,
     /// The port listened on, or why nothing is.
     listening: Result<u16, String>,
@@ -370,24 +371,17 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
     };
     let trust = Trust::load(Arc::new(system::Sealed), Arc::new(password));
     let computer_name = system::computer_name();
-    let host = Host::new(key.clone(), Arc::clone(&trust), computer_name.clone(), system::user_name());
+    let host = Pc::new(key.clone(), Arc::clone(&trust), computer_name.clone(), system::user_name());
     clipboard::watch({
         let hub = Arc::clone(&host.hub);
         move |text| hub.copied(text)
     });
-    let mut bound = None;
-    let listening = match bind(pinnace_ffi::Identity::from_core(identity), options.port, system::is_agent() || options.updated).await {
+    let mut answerer = None;
+    let listening = match bind(&identity, options.port, system::is_agent() || options.updated).await {
         Ok(listener) => {
-            let port = listener.port();
-            bound = Some(Arc::clone(&listener));
-            tokio::spawn({
-                let host = Arc::clone(&host);
-                async move {
-                    if let Err(error) = host.serve(listener).await {
-                        log::error!("Stopped listening: {error}");
-                    }
-                }
-            });
+            let port = listener.local_addr().port();
+            answerer = Some(listener.answerer());
+            tokio::spawn(pinnace_host_common::serve(Arc::clone(&host), listener));
             tokio::spawn(advertise::run(Arc::clone(&trust), key.clone(), computer_name.clone(), port));
             log::info!("Pinnace Host for Windows · {computer_name} · port {port}");
             Ok(port)
@@ -401,21 +395,16 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
     if options.pair {
         trust.open_pairing_window();
     }
-    let (tailnet, remote) =
-        remote::start(bound.as_ref(), key.clone(), computer_name.clone(), Arc::clone(&host.connections));
+    let (tailnet, remote) = remote::start(&host, answerer);
     Ok(Started { host, trust, listening, computer_name, key, tailnet, remote })
 }
 
 /// Listens on `port`. A `patient` host waits for it: the system service's, as a host the user ran may still hold it
 /// while the service starts, and an updated one, as the host it replaces may still be quitting.
-async fn bind(
-    identity: Arc<pinnace_ffi::Identity>,
-    port: u16,
-    patient: bool,
-) -> Result<Arc<Listener>, pinnace_ffi::PinnaceError> {
+async fn bind(identity: &Identity, port: u16, patient: bool) -> Result<Listener, transport::Error> {
     let mut tries = 0;
     loop {
-        match Listener::bind(Arc::clone(&identity), port).await {
+        match pinnace_host_common::listen(identity, port).await {
             Err(error) if patient && tries < 30 => {
                 tries += 1;
                 log::info!("Port {port} isn't free yet ({error}); trying again");
@@ -466,7 +455,7 @@ async fn console(started: Started, port: u16) -> anyhow::Result<()> {
                 }
             }
             (Some("s"), _) => {
-                let connected = host.connections.connected();
+                let connected = host.common.connections.connected();
                 if connected.is_empty() {
                     println!("Nothing is connected.");
                 }
@@ -498,40 +487,28 @@ async fn console(started: Started, port: u16) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Shows the code to type while the pairing window is open, each time it changes, and closes the window when its time
-/// is up.
+/// Shows the code to type while the pairing window is open, each time it changes.
 async fn show_pairing(trust: Arc<Trust>) {
-    let mut shown: Option<(String, Option<String>, bool)> = None;
-    let mut ticks = tokio::time::interval(Duration::from_secs(1));
-    loop {
-        ticks.tick().await;
-        trust.tick();
-        let view = trust.window();
-        let now = SystemTime::now();
-        let current = view
-            .as_ref()
-            .map(|view| (view.code.clone(), view.typing_client.as_ref().map(|client| client.name.clone()), view.code_passed));
-        if current == shown {
+    let mut window = trust.subscribe_window();
+    while window.changed().await.is_ok() {
+        let Some(view) = window.borrow_and_update().clone() else {
+            println!("Pairing window closed.");
+            continue;
+        };
+        if view.code_passed {
+            println!("Code accepted. Waiting for the device to give this PC's password…");
             continue;
         }
-        match &view {
-            Some(view) if view.code_passed => println!("Code accepted. Waiting for the device to give this PC's password…"),
-            Some(view) => {
-                let left = view.end.duration_since(now).unwrap_or_default().as_secs();
-                let typing =
-                    view.typing_client.as_ref().map_or(String::new(), |client| format!(" — {} is typing it", client.name));
-                println!(
-                    "Pairing code: {} {}  (changes in {} s, window closes in {}:{:02}){typing}",
-                    &view.code[..3],
-                    &view.code[3..],
-                    view.code_until.duration_since(now).unwrap_or_default().as_secs(),
-                    left / 60,
-                    left % 60
-                );
-            }
-            None if shown.is_some() => println!("Pairing window closed."),
-            None => {}
-        }
-        shown = current;
+        let seconds_until = |time: SystemTime| time.duration_since(SystemTime::now()).unwrap_or_default().as_secs();
+        let left = seconds_until(view.end);
+        let typing = view.typing_client.map_or(String::new(), |client| format!(" — {} is typing it", client.name));
+        println!(
+            "Pairing code: {} {}  (changes in {} s, window closes in {}:{:02}){typing}",
+            &view.code[..3],
+            &view.code[3..],
+            seconds_until(view.code_until),
+            left / 60,
+            left % 60
+        );
     }
 }

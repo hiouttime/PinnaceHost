@@ -281,7 +281,7 @@ struct WatchEntry {
 }
 
 struct HubState {
-    watches: HashMap<String, HashMap<String, WatchEntry>>,
+    watches: HashMap<u64, HashMap<String, WatchEntry>>,
     live: HashMap<String, AgentThread>,
     broadcast_task: Option<JoinHandle<()>>,
     sender: Option<Arc<dyn AgentEventSink>>,
@@ -353,12 +353,12 @@ impl AgentHub {
         self.plugins.get(provider).cloned().ok_or_else(|| AgentError::PluginNotFound(provider.to_owned()))
     }
 
-    pub fn watching_sessions(&self) -> HashSet<String> {
+    pub fn watching_sessions(&self) -> HashSet<u64> {
         locked(&self.state)
             .watches
             .iter()
             .filter(|(_, entries)| !entries.is_empty())
-            .map(|(session_id, _)| session_id.clone())
+            .map(|(session_id, _)| *session_id)
             .collect()
     }
 
@@ -404,7 +404,7 @@ impl AgentHub {
 
     pub async fn handle(
         self: &Arc<Self>,
-        session_id: &str,
+        session_id: u64,
         command: AgentCommand,
         reply: Arc<dyn AgentReplySink>,
     ) -> Vec<String> {
@@ -460,7 +460,7 @@ impl AgentHub {
         });
     }
 
-    pub fn watch(self: &Arc<Self>, session_id: String, provider: String, id: String, reply: Arc<dyn AgentReplySink>) {
+    pub fn watch(self: &Arc<Self>, session_id: u64, provider: String, id: String, reply: Arc<dyn AgentReplySink>) {
         let plugin = match self.plugin(&provider) {
             Ok(plugin) => plugin,
             Err(err) => return reply.control(failed(&provider, Some(&id), err.to_failure())),
@@ -494,9 +494,9 @@ impl AgentHub {
         }
     }
 
-    pub async fn unwatch(&self, session_id: &str, provider: &str, id: &str) {
+    pub async fn unwatch(&self, session_id: u64, provider: &str, id: &str) {
         let key = thread_key(provider, id);
-        let removed = locked(&self.state).watches.get_mut(session_id).and_then(|map| map.remove(&key));
+        let removed = locked(&self.state).watches.get_mut(&session_id).and_then(|map| map.remove(&key));
         if let Some(entry) = removed {
             entry.task.abort();
         }
@@ -505,7 +505,7 @@ impl AgentHub {
 
     pub async fn thread_action(
         self: &Arc<Self>,
-        session_id: &str,
+        session_id: u64,
         provider: &str,
         id: &str,
         action: ThreadAction,
@@ -513,7 +513,7 @@ impl AgentHub {
     ) {
         match action {
             ThreadAction::Watch {} => {
-                self.watch(session_id.to_owned(), provider.to_owned(), id.to_owned(), reply);
+                self.watch(session_id, provider.to_owned(), id.to_owned(), reply);
                 return;
             }
             ThreadAction::Unwatch {} => {
@@ -554,10 +554,10 @@ impl AgentHub {
         }
     }
 
-    pub async fn end_session(&self, session_id: &str) {
+    pub async fn end_session(&self, session_id: u64) {
         let removed: Vec<(String, WatchEntry)> = locked(&self.state)
             .watches
-            .remove(session_id)
+            .remove(&session_id)
             .map(|map| map.into_iter().collect())
             .unwrap_or_default();
         for (key, entry) in removed {

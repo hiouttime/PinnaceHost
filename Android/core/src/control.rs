@@ -98,12 +98,12 @@ async fn talk(stream: TcpStream, host: Arc<Host>, token: String) -> Option<()> {
 
 fn run(host: &Host, command: Command) {
     match command {
-        Command::OpenPairing => host.trust.open_pairing_window(),
-        Command::ClosePairing => host.trust.close_pairing_window(),
+        Command::OpenPairing => host.common.trust.open_pairing_window(),
+        Command::ClosePairing => host.common.trust.close_pairing_window(),
         Command::Remove { key } => {
-            host.trust.remove(&key);
+            host.common.trust.remove(&key);
         }
-        Command::Rename { key, name } => host.trust.rename(&key, &name),
+        Command::Rename { key, name } => host.common.trust.rename(&key, &name),
         Command::Reach(command) => host.reach.run(command),
         Command::AllowWirelessDebugging => {
             tokio::spawn(allow_wireless_debugging());
@@ -124,7 +124,7 @@ async fn allow_wireless_debugging() {
 
 fn state(host: &Host) -> String {
     let millis = |at: SystemTime| at.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-    let pairing = host.trust.window().map(|window| Pairing {
+    let pairing = host.common.trust.window().map(|window| Pairing {
         code: window.code,
         code_from: millis(window.code_until - pairing_code_interval()),
         code_until: millis(window.code_until),
@@ -132,15 +132,15 @@ fn state(host: &Host) -> String {
         typing: window.typing_client.map(|client| client.name),
         code_passed: window.code_passed,
     });
-    let mut connected: Vec<_> = host.connections.connected().into_iter().filter_map(|connected| connected.key).collect();
+    let mut connected: Vec<_> = host.common.connections.connected().into_iter().filter_map(|connected| connected.key).collect();
     connected.sort();
     connected.dedup();
     let state = State {
         name: &host.computer_name,
         via: &host.via,
-        key: &host.key,
+        key: &host.common.key,
         pairing,
-        approved: host.trust.approved(),
+        approved: host.common.trust.approved(),
         connected,
         reach: host.reach.state(),
     };

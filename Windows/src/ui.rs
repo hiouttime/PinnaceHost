@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use pinnace_protocol::codec::DeviceKind;
 use pinnace_protocol::cloudflare::RemotePhase;
 use pinnace_protocol::nat::NatKind;
 use pinnace_protocol::trust::{PairingWindow, pairing_code_interval};
@@ -676,7 +677,6 @@ fn pairing_view(window: Option<PairingWindow>) -> (Pairing, Vec<SharedString>) {
 
 /// The devices paired by hand, each with its kind and its outline in Segoe Fluent Icons.
 fn device_rows(trust: &Trust) -> Vec<Device> {
-    use pinnace_protocol::codec::DeviceKind;
     trust
         .approved()
         .iter()
@@ -685,9 +685,9 @@ fn device_rows(trust: &Trust) -> Vec<Device> {
             name: device.shown_name().into(),
             kind: kind_name(device.kind).into(),
             glyph: match device.kind {
-                kind if kind == DeviceKind::Ipad as u8 => "\u{E70A}",
-                kind if kind == DeviceKind::Mac as u8 => "\u{E7F8}",
-                kind if kind == DeviceKind::Pc as u8 => "\u{E977}",
+                DeviceKind::Ipad => "\u{E70A}",
+                DeviceKind::Mac => "\u{E7F8}",
+                DeviceKind::Pc => "\u{E977}",
                 _ => "\u{E8EA}",
             }
             .into(),
@@ -695,18 +695,16 @@ fn device_rows(trust: &Trust) -> Vec<Device> {
         .collect()
 }
 
-/// What a paired device is, by its `DeviceKind`'s number, as the panel and the console list it.
-pub fn kind_name(kind: u8) -> &'static str {
-    use pinnace_protocol::codec::DeviceKind;
+/// What a paired device is, as the panel and the console list it.
+pub fn kind_name(kind: DeviceKind) -> &'static str {
     match kind {
-        k if k == DeviceKind::Iphone as u8 => "iPhone",
-        k if k == DeviceKind::Ipad as u8 => "iPad",
-        k if k == DeviceKind::Duo as u8 => "Duo",
-        k if k == DeviceKind::Android as u8 => "Android",
-        k if k == DeviceKind::Harmony as u8 => "HarmonyOS",
-        k if k == DeviceKind::Mac as u8 => "Mac",
-        k if k == DeviceKind::Pc as u8 => "PC",
-        _ => "device",
+        DeviceKind::Iphone => "iPhone",
+        DeviceKind::Ipad => "iPad",
+        DeviceKind::Duo => "Duo",
+        DeviceKind::Android => "Android",
+        DeviceKind::Harmony => "HarmonyOS",
+        DeviceKind::Mac => "Mac",
+        DeviceKind::Pc => "PC",
     }
 }
 

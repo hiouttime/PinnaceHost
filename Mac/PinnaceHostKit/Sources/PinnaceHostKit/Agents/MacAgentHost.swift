@@ -3,39 +3,37 @@ import Foundation
 import IOKit.pwr_mgt
 import PinnaceCore
 
-/// Creates the cross-platform Rust `AgentHub` wired to macOS desktop GUI handoff (`CodexDesktop`), app bundle lookup,
-/// and idle-sleep assertions (`IOPMAssertion`).
-public func makeMacAgentHub() -> AgentHub {
-  AgentHub(platform: MacAgentPlatform())
-}
-
-private final class MacAgentPlatform: AgentPlatform, Sendable {
+/// What the core's coding agents need of this Mac: handing threads to and from the desktop app (`CodexDesktop`), finding
+/// apps, and keeping the Mac awake while they work (`IOPMAssertion`).
+public final class MacAgentPlatform: AgentPlatform, Sendable {
   private let sleepLock = NSLock()
   private nonisolated(unsafe) var sleepAssertion: IOPMAssertionID = 0
 
-  func appPath(appId: String) -> String? {
+  public init() {}
+
+  public func appPath(appId: String) -> String? {
     NSWorkspace.shared.urlForApplication(withBundleIdentifier: appId)?.path
   }
 
-  func appRunning(appId: String) -> Bool {
+  public func appRunning(appId: String) -> Bool {
     !NSRunningApplication.runningApplications(withBundleIdentifier: appId).isEmpty
   }
 
-  func releaseDesktopThread(provider: String, id: String, title: String) async throws {
+  public func releaseDesktopThread(provider: String, id: String, title: String) async throws {
     guard provider == "codex" else { throw AgentError.ReadOnly }
     try await CodexDesktop.release(id, title: title)
   }
 
-  func restoreDesktopThread(provider: String, id: String, title: String) async throws {
+  public func restoreDesktopThread(provider: String, id: String, title: String) async throws {
     guard provider == "codex" else { return }
     try await CodexDesktop.takeBack(id, title: title)
   }
 
-  func openUrl(url: String) async throws {
+  public func openUrl(url: String) async throws {
     try await CodexDesktop.open(url)
   }
 
-  func setKeepAwake(awake: Bool) {
+  public func setKeepAwake(awake: Bool) {
     sleepLock.lock()
     defer { sleepLock.unlock() }
     if awake, sleepAssertion == 0 {

@@ -13,11 +13,10 @@ mod video;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use pinnace_core::cloudflare::RedirectPage;
-use pinnace_ffi::Listener;
-use pinnace_host_common::{Connections, Trust, load_identity};
+use pinnace_host_common::agents::DefaultAgentPlatform;
+use pinnace_host_common::{Common, Trust, load_identity};
 
 use crate::host::Host;
 use crate::platform::Platform;
@@ -52,28 +51,29 @@ async fn serve(options: Options) -> anyhow::Result<()> {
     let identity = load_identity(&*vault)?;
     let platform = Platform::launch()?;
     let trust = Trust::load(vault.clone(), platform.clone());
+    tokio::spawn(log_codes(Arc::clone(&trust)));
     if options.pair {
         trust.open_pairing_window();
     }
-    tokio::spawn(watch_pairing(Arc::clone(&trust)));
     let key = identity.key().to_owned();
-    let listener = Listener::bind(pinnace_ffi::Identity::from_core(identity), options.port).await?;
-    log::info!("Listening on port {}", listener.port());
-    let connections = Arc::new(Connections::new());
+    let listener = pinnace_host_common::listen(&identity, options.port).await?;
+    log::info!("Listening on port {}", listener.local_addr().port());
+    let common = Common::new(key.clone(), trust, Arc::new(DefaultAgentPlatform));
     let reach = Reach::start(
         options.name.clone(),
-        key.clone(),
+        key,
         options.redirect_page,
-        &listener,
-        Arc::clone(&connections),
+        listener.answerer(),
+        Arc::clone(&common.connections),
         vault,
     );
-    let host = Host::new(key, options.name, options.via, trust, platform, connections, reach);
+    let host = Host::new(common, options.name, options.via, platform, reach);
     // The app starts the host with a token of its own, to see and steer it; one started from a computer has none.
     if let Ok(token) = std::env::var("PINNACE_CONTROL") {
         tokio::spawn(control::serve(Arc::clone(&host), token));
     }
-    host.serve(listener).await
+    pinnace_host_common::serve(host, listener).await;
+    Ok(())
 }
 
 fn options(args: Vec<String>) -> anyhow::Result<Options> {
@@ -119,15 +119,12 @@ fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> anyhow::Result<
     args.next().ok_or_else(|| anyhow::anyhow!("{flag} needs a value"))
 }
 
-/// Closes the pairing window at its end, which is only seen by looking, and logs each code it shows, for a computer
-/// pairing a phone over adb.
-async fn watch_pairing(trust: Arc<Trust>) {
-    let mut interval = tokio::time::interval(Duration::from_secs(1));
+/// Logs each code the pairing window shows, for a computer pairing a phone over adb.
+async fn log_codes(trust: Arc<Trust>) {
+    let mut window = trust.subscribe_window();
     let mut shown = None;
-    loop {
-        interval.tick().await;
-        trust.tick();
-        let code = trust.window().map(|window| window.code);
+    while window.changed().await.is_ok() {
+        let code = window.borrow_and_update().as_ref().map(|window| window.code.clone());
         if code != shown {
             if let Some(code) = &code {
                 log::info!("Pairing code {code}");

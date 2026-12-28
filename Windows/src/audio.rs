@@ -5,10 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use pinnace_core::wire::Channel;
-use pinnace_ffi::Frame;
-use pinnace_host_common::{CHANNELS, Packets, RATE};
-use tokio::sync::mpsc;
+use pinnace_host_common::{CHANNELS, Media, Packets, RATE};
 use windows::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
@@ -40,15 +37,15 @@ impl Drop for Audio {
 }
 
 impl Audio {
-    /// Sends each packet on `send`, from now on while `on`.
-    pub fn start(on: bool, send: mpsc::UnboundedSender<Frame>) -> Audio {
+    /// Sends each packet, from now on while `on`.
+    pub fn start(on: bool, media: Media) -> Audio {
         let shared = Arc::new(Shared { on: AtomicBool::new(on), stopped: AtomicBool::new(false) });
         let thread_shared = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("pinnace-audio".into())
             .spawn(move || {
                 let _com = Com::new();
-                run(&thread_shared, &send);
+                run(&thread_shared, &media);
             })
             .expect("a thread for audio");
         Audio { shared }
@@ -60,10 +57,8 @@ impl Audio {
     }
 }
 
-fn run(shared: &Shared, send: &mpsc::UnboundedSender<Frame>) {
-    let mut send_packet = |payload: Vec<u8>| {
-        let _ = send.send(Frame { channel: Channel::Audio, payload, took_us: 0, lost: 0 });
-    };
+fn run(shared: &Shared, media: &Media) {
+    let mut send_packet = |packet| media.send_audio(packet);
     let mut loopback: Option<Loopback> = None;
     let mut packets = Packets::default();
     let mut failing_since: Option<Instant> = None;

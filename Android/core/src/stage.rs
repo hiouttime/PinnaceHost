@@ -1,34 +1,22 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use pinnace_protocol::codec::{
-    Controller, DisplayMode, DisplaySize, Integer, ReceiverReport, StreamOptions, StreamQuality, VideoCodec,
+    ControlResponse, Controller, DisplayMode, DisplaySize, Failure, Integer, ReceiverReport, SessionOptions, StreamOptions, StreamQuality, VideoCodec,
 };
 use pinnace_protocol::rate::{RateControl, frame_rate, picture_percent};
-use pinnace_host_common::{Cover, cover};
+use pinnace_host_common::{Cover, Link, Viewer, Viewers, cover};
 use tokio::sync::watch;
 
 use crate::local::{self, Local};
 use crate::platform::Platform;
+use crate::session::Event;
 
 /// How long the device stays as a phone whose connection dropped left it, for it to come back to.
 const HOLD_TIME: Duration = Duration::from_secs(60);
 
 /// How long the bitrate stays low before the pictures get smaller or fewer.
 const LOW_TIME: Duration = Duration::from_secs(5);
-
-/// What a session hears from the stage.
-pub enum Told {
-    /// Who operates the device now, as that session sees it.
-    Controller(Controller),
-    /// What the video is sent as now.
-    Quality(StreamQuality),
-    /// Someone at the device ended every session.
-    Ended,
-}
-
-pub type Tell = Box<dyn Fn(Told) + Send>;
 
 /// Bits a second, and the most frames: what a phone asks for, or what the stream runs within.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,8 +103,7 @@ pub struct Stage {
 
 #[derive(Default)]
 struct Inner {
-    viewers: HashMap<u64, Viewer>,
-    controller: Option<u64>,
+    viewers: Viewers<Event, Watching>,
     stream: Option<Stream>,
     /// Whether the running encoder was told to make no pictures.
     paused: bool,
@@ -137,10 +124,8 @@ struct Held {
     until: Instant,
 }
 
-/// A session on the stage.
-pub struct Viewer {
-    pub key: String,
-    pub name: String,
+/// What the stage keeps of each session on it.
+pub struct Watching {
     /// The most its phone asks for.
     asked: Rate,
     /// The bitrate its link carries, by its phone's reports.
@@ -148,17 +133,12 @@ pub struct Viewer {
     /// Whether as many pictures are on their way to its phone as may be.
     crowded: bool,
     /// Whether its phone hears the device's sound.
-    pub hears: bool,
-    pub tell: Tell,
+    hears: bool,
 }
 
-impl Viewer {
-    pub fn new(key: String, name: String, asked: Rate, hears: bool, tell: Tell) -> Self {
-        Viewer { key, name, asked, bitrate: RateControl::new(asked.bitrate.into()), crowded: false, hears, tell }
-    }
-
-    pub fn bitrate(&self) -> Arc<RateControl> {
-        Arc::clone(&self.bitrate)
+impl Watching {
+    fn new(asked: Rate, hears: bool) -> Self {
+        Watching { asked, bitrate: RateControl::new(asked.bitrate.into()), crowded: false, hears }
     }
 
     fn rate(&self) -> Rate {
@@ -170,6 +150,8 @@ impl Viewer {
 pub struct Joined {
     pub codec: VideoCodec,
     pub controller: Controller,
+    /// What its link carries, for its pictures to go by.
+    pub bitrate: Arc<RateControl>,
 }
 
 impl Stage {
@@ -192,28 +174,27 @@ impl Stage {
         stage
     }
 
-    /// Puts session `id` on the stream, in the codec of the one running, or else the first its phone offers that this
+    /// Puts the session of `link` on the stream, in the codec of the one running, or else the first its phone offers that this
     /// device encodes: H.264 always, HEVC where the child found an encoder worth using. `None` when the phone decodes
     /// none of them, or not the one the running stream is in. A phone that operates hears so with `sessionReady`, the
     /// others at once. The first phone shows the device as `mode`.
     pub fn join(
         &self,
-        id: u64,
-        viewer: Viewer,
-        codecs: &[VideoCodec],
+        link: &Link<Event>,
+        options: &SessionOptions,
+        hears: bool,
         operate: bool,
-        mode: DisplayMode,
     ) -> Option<Joined> {
         let mut inner = self.inner();
         let codec = match inner.stream {
-            Some(Stream { codec, .. }) => codecs.contains(&codec).then_some(codec)?,
+            Some(Stream { codec, .. }) => options.video_codecs.contains(&codec).then_some(codec)?,
             None => {
                 let hevc = self.platform.encodes_hevc();
-                codecs.iter().copied().find(|&codec| codec == VideoCodec::H264 || hevc)?
+                options.video_codecs.iter().copied().find(|&codec| codec == VideoCodec::H264 || hevc)?
             }
         };
         // The first phone, unless the one the device was held for, back; one held for another is locked again first.
-        if inner.viewers.is_empty() && inner.held.take_if(|held| held.key == viewer.key).is_none() {
+        if inner.viewers.is_empty() && inner.held.take_if(|held| held.key == link.key).is_none() {
             if inner.held.is_some() {
                 log::info!("The device isn't held anymore: another phone came");
             }
@@ -221,33 +202,31 @@ impl Stage {
             inner.relocks = relocked || self.platform.locked();
         }
         if inner.viewers.is_empty() {
-            inner.mode = Some(mode);
+            inner.mode = Some(options.display.mode);
         }
         let lock = if self.platform.locked() { "locked" } else { "unlocked" };
-        log::info!("Client {id} came to the device, {lock}");
-        let own = viewer.rate();
-        inner.viewers.insert(id, viewer);
+        log::info!("Client {} came to the device, {lock}", link.id);
+        let own = Watching::new(Rate::of(&options.stream), hears);
+        let (asked, bitrate) = (own.rate(), Arc::clone(&own.bitrate));
+        let viewer = Viewer { key: link.key.clone(), name: link.name.clone(), tell: link.tell.clone(), own };
+        let controller = inner.viewers.join(link.id, viewer, operate);
         self.listen(&mut inner);
-        if operate {
-            hand_control(&mut inner, id, Some(id));
-        }
         // Each join starts a new encoder, whose first picture is a keyframe: a keyframe asked of the running one came
         // seconds late on a still screen, and the joining phone waited that long for its first picture.
-        let rate = wanted(&inner).unwrap_or(own);
+        let rate = wanted(&inner).unwrap_or(asked);
         let running = inner.stream.map_or(Shape { fps: rate.fps, percent: 100 }, |stream| stream.shape);
         self.start(&mut inner, codec, rate, running.fitting(rate));
         self.keep(&mut inner);
-        Some(Joined { codec, controller: controller_seen_by(&inner, id) })
+        Some(Joined { codec, controller, bitrate })
     }
 
     /// Takes session `id` off the stream, which stops with the last one. The others hear when the operating one left.
     /// The last one's phone, when its connection `dropped`, has the device held for it.
     pub fn leave(&self, id: u64, dropped: bool) {
         let mut inner = self.inner();
-        let Some(viewer) = inner.viewers.remove(&id) else { return };
+        let Some(viewer) = inner.viewers.leave(id) else { return };
         self.listen(&mut inner);
         if inner.viewers.is_empty() {
-            inner.controller = None;
             inner.stream = None;
             self.platform.stop_stream();
             // A locked device has nobody at it to keep out.
@@ -259,34 +238,26 @@ impl Stage {
             self.put_away(&mut inner);
             return self.keep(&mut inner);
         }
-        if inner.controller == Some(id) {
-            inner.controller = None;
-            for viewer in inner.viewers.values() {
-                (viewer.tell)(Told::Controller(Controller::Nobody {}));
-            }
-            self.pace(&mut inner);
-        }
+        self.pace(&mut inner);
     }
 
     /// Makes session `id` the one operating the device, and tells every session.
     pub fn take_control(&self, id: u64) {
         let mut inner = self.inner();
-        if inner.viewers.contains_key(&id) {
-            hand_control(&mut inner, id, None);
-            self.drive(&mut inner);
-        }
+        inner.viewers.take_control(id);
+        self.drive(&mut inner);
     }
 
     /// Keeps the most session `id`'s phone asks for from now on, and whether it hears the sound.
     pub fn set_stream(&self, id: u64, asked: Rate, hears: bool) {
         let mut inner = self.inner();
-        let Some(viewer) = inner.viewers.get_mut(&id) else { return };
+        let Some(Viewer { own, .. }) = inner.viewers.get_mut(id) else { return };
         // Else a change to the sound alone would raise a bitrate the link had brought down.
-        if asked.bitrate != viewer.asked.bitrate {
-            viewer.bitrate.set_max(asked.bitrate.into());
+        if asked.bitrate != own.asked.bitrate {
+            own.bitrate.set_max(asked.bitrate.into());
         }
-        viewer.asked = asked;
-        viewer.hears = hears;
+        own.asked = asked;
+        own.hears = hears;
         self.listen(&mut inner);
         self.drive(&mut inner);
     }
@@ -294,9 +265,9 @@ impl Stage {
     /// Follows session `id`'s phone's report of how the pictures arrived, with its path's queue (`RateControl::report`).
     pub fn report(&self, id: u64, report: ReceiverReport, path_queue_ms: Option<u32>) {
         let mut inner = self.inner();
-        let Some(viewer) = inner.viewers.get(&id) else { return };
-        let before = viewer.bitrate.bitrate();
-        let step = viewer.bitrate.report(report, path_queue_ms);
+        let Some(Viewer { own, .. }) = inner.viewers.get(id) else { return };
+        let before = own.bitrate.bitrate();
+        let step = own.bitrate.report(report, path_queue_ms);
         if step.bitrate != before {
             log::info!("Bitrate {} kbps: {}", step.bitrate / 1000, step.because);
         }
@@ -307,18 +278,18 @@ impl Stage {
     /// As many pictures are on their way to session `id`'s phone as may be, until they are `cleared`.
     pub fn crowded(&self, id: u64) {
         let mut inner = self.inner();
-        let Some(viewer) = inner.viewers.get_mut(&id) else { return };
-        viewer.crowded = true;
+        let Some(Viewer { own, .. }) = inner.viewers.get_mut(id) else { return };
+        own.crowded = true;
         self.pace(&mut inner);
     }
 
     /// Pictures may go to session `id`'s phone again, after `bytes` arrived there in `took` (`RateControl::drained`).
     pub fn cleared(&self, id: u64, bytes: usize, took: Duration) {
         let mut inner = self.inner();
-        let Some(viewer) = inner.viewers.get_mut(&id) else { return };
-        viewer.crowded = false;
-        let before = viewer.bitrate.bitrate();
-        let step = viewer.bitrate.drained(bytes as i64, took);
+        let Some(Viewer { own, .. }) = inner.viewers.get_mut(id) else { return };
+        own.crowded = false;
+        let before = own.bitrate.bitrate();
+        let step = own.bitrate.drained(bytes as i64, took);
         if step.bitrate != before {
             log::info!("Bitrate {} kbps: {}", step.bitrate / 1000, step.because);
         }
@@ -335,18 +306,15 @@ impl Stage {
     /// Shows the device as the operating phone asks, as when it changes how it shows it.
     pub fn show_as(&self, id: u64, mode: DisplayMode) {
         let mut inner = self.inner();
-        if inner.controller == Some(id) {
+        if inner.viewers.operating_id() == Some(id) {
             inner.mode = Some(mode);
             self.keep(&mut inner);
         }
     }
 
-    /// The device operating this one, for `hello`: `None` when none does, or it is the device of `key` itself, as after
-    /// a dropped connection.
+    /// The device operating this one, for `hello` to the device of `key`.
     pub fn operating_name(&self, key: &str) -> Option<String> {
-        let inner = self.inner();
-        let viewer = inner.viewers.get(&inner.controller?)?;
-        (viewer.key != key).then(|| viewer.name.clone())
+        self.inner().viewers.operating_name(key)
     }
 
     /// Runs the stream at the rate it is `wanted` at: a new bitrate applies at once, a new shape needs a new encoder,
@@ -382,8 +350,8 @@ impl Stage {
     fn tell_quality(&self, inner: &Inner) {
         let (Some(stream), Some(display)) = (inner.stream, self.platform.display()) else { return };
         let size = display.at(stream.shape.percent);
-        for viewer in inner.viewers.values() {
-            (viewer.tell)(Told::Quality(StreamQuality {
+        for viewer in inner.viewers.iter() {
+            viewer.tell.response(ControlResponse::Quality(StreamQuality {
                 bitrate: Integer(stream.rate.bitrate.into()),
                 fps: Integer(stream.shape.fps.into()),
                 full_chroma: false,
@@ -405,7 +373,7 @@ impl Stage {
 
     /// Takes the device's sound while any phone hears it, and only then: the device plays nothing meanwhile.
     fn listen(&self, inner: &mut Inner) {
-        let hearing = inner.viewers.values().any(|viewer| viewer.hears);
+        let hearing = inner.viewers.iter().any(|viewer| viewer.own.hears);
         if hearing != inner.hearing {
             inner.hearing = hearing;
             self.platform.hear(hearing);
@@ -454,10 +422,9 @@ impl Stage {
     /// use a device that a phone unlocked.
     fn end(&self, inner: &mut Inner) {
         log::info!("Someone at the device ended the sessions");
-        for (_, viewer) in inner.viewers.drain() {
-            (viewer.tell)(Told::Ended);
+        for viewer in inner.viewers.clear() {
+            viewer.tell.failed(Failure::EndedAtHost {});
         }
-        inner.controller = None;
         inner.stream = None;
         inner.relocks = false;
         self.listen(inner);
@@ -499,54 +466,32 @@ impl Stage {
 /// The rate for the one stream every phone watches: the operating phone's, or while none operates, the slowest link's
 /// bitrate within the frame rate the stream has. `None` without a phone.
 fn wanted(inner: &Inner) -> Option<Rate> {
-    if let Some(viewer) = inner.controller.and_then(|id| inner.viewers.get(&id)) {
-        return Some(viewer.rate());
+    if let Some(viewer) = inner.viewers.operating() {
+        return Some(viewer.own.rate());
     }
-    let slowest = inner.viewers.values().map(Viewer::rate).min_by_key(|rate| rate.bitrate)?;
+    let slowest = inner.viewers.iter().map(|viewer| viewer.own.rate()).min_by_key(|rate| rate.bitrate)?;
     Some(Rate { fps: inner.stream.map_or(slowest.fps, |stream| stream.rate.fps), ..slowest })
 }
 
 /// Whether the encoder should wait: a picture not made costs nothing, while one made and dropped takes a keyframe to go
 /// on from. Only the operating phone's link holds it up; a watching one's pictures are dropped instead.
 fn crowded(inner: &Inner) -> bool {
-    inner.controller.and_then(|id| inner.viewers.get(&id)).is_some_and(|viewer| viewer.crowded)
+    inner.viewers.operating().is_some_and(|viewer| viewer.own.crowded)
 }
 
 /// A new encoder's first pictures come late without any link being at fault.
 fn restarted(inner: &Inner) {
-    inner.viewers.values().for_each(|viewer| viewer.bitrate.restarted());
-}
-
-/// Makes session `id` the operating one and tells the others; `quiet` is a session that hears so with `sessionReady`,
-/// not now. The stream keeps its rate till the caller drives it.
-fn hand_control(inner: &mut Inner, id: u64, quiet: Option<u64>) {
-    if inner.controller == Some(id) {
-        return;
-    }
-    inner.controller = Some(id);
-    for (viewer, entry) in &inner.viewers {
-        if Some(*viewer) != quiet {
-            (entry.tell)(Told::Controller(controller_seen_by(inner, *viewer)));
-        }
-    }
-}
-
-fn controller_seen_by(inner: &Inner, id: u64) -> Controller {
-    match inner.controller {
-        None => Controller::Nobody {},
-        Some(controller) if controller == id => Controller::You {},
-        Some(controller) => Controller::Other {
-            name: inner.viewers.get(&controller).map_or_else(|| "Another device".into(), |viewer| viewer.name.clone()),
-        },
-    }
+    inner.viewers.iter().for_each(|viewer| viewer.own.bitrate.restarted());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pinnace_host_common::Tell;
 
-    fn viewer(bitrate: u32, fps: u32) -> Viewer {
-        Viewer::new("key".into(), "Phone".into(), Rate { bitrate, fps }, false, Box::new(|_| {}))
+    fn viewer(bitrate: u32, fps: u32) -> Viewer<Event, Watching> {
+        let own = Watching::new(Rate { bitrate, fps }, false);
+        Viewer { key: "key".into(), name: "Phone".into(), tell: Tell::channel().0, own }
     }
 
     fn stream(bitrate: u32, fps: u32, percent: u8) -> Stream {
@@ -568,20 +513,20 @@ mod tests {
     fn the_operating_phone_sets_the_rate() {
         let mut inner = Inner::default();
         assert_eq!(wanted(&inner), None);
-        inner.viewers.insert(1, viewer(3_000_000, 30));
-        inner.viewers.insert(2, viewer(80_000_000, 60));
-        inner.controller = Some(2);
+        inner.viewers.join(1, viewer(3_000_000, 30), false);
+        inner.viewers.join(2, viewer(80_000_000, 60), false);
+        inner.viewers.take_control(2);
         // Not the 80 Mbps it allows: a stream starts at 10 and climbs as the link shows room.
         assert_eq!(wanted(&inner), Some(Rate { bitrate: 10_000_000, fps: 60 }));
-        inner.controller = Some(1);
+        inner.viewers.take_control(1);
         assert_eq!(wanted(&inner), Some(Rate { bitrate: 3_000_000, fps: 30 }));
     }
 
     #[test]
     fn without_an_operating_phone_the_slowest_link_sets_the_bitrate() {
         let mut inner = Inner::default();
-        inner.viewers.insert(1, viewer(3_000_000, 30));
-        inner.viewers.insert(2, viewer(80_000_000, 60));
+        inner.viewers.join(1, viewer(3_000_000, 30), false);
+        inner.viewers.join(2, viewer(80_000_000, 60), false);
         inner.stream = Some(stream(10_000_000, 60, 100));
         assert_eq!(wanted(&inner), Some(Rate { bitrate: 3_000_000, fps: 60 }));
     }
@@ -635,25 +580,26 @@ mod tests {
     #[test]
     fn only_the_operating_phones_link_holds_the_encoder_up() {
         let mut inner = Inner::default();
-        inner.viewers.insert(1, viewer(3_000_000, 30));
-        inner.viewers.insert(2, Viewer { crowded: true, ..viewer(80_000_000, 60) });
-        inner.controller = Some(1);
+        let mut slow = viewer(80_000_000, 60);
+        slow.own.crowded = true;
+        inner.viewers.join(1, viewer(3_000_000, 30), false);
+        inner.viewers.join(2, slow, false);
         assert!(!crowded(&inner));
-        inner.controller = Some(2);
+        inner.viewers.take_control(1);
+        assert!(!crowded(&inner));
+        inner.viewers.take_control(2);
         assert!(crowded(&inner));
-        inner.controller = None;
-        assert!(!crowded(&inner));
     }
 
     #[test]
     fn a_queue_brings_the_rate_down() {
         let mut inner = Inner::default();
-        inner.viewers.insert(1, viewer(80_000_000, 60));
-        inner.controller = Some(1);
+        inner.viewers.join(1, viewer(80_000_000, 60), false);
+        inner.viewers.take_control(1);
         // Past the second in which a new stream's reports don't count.
         std::thread::sleep(Duration::from_millis(1100));
         for delay in [50, 120, 220, 330] {
-            inner.viewers[&1].bitrate.report(late(delay, 8_000_000), None);
+            inner.viewers.get(1).unwrap().own.bitrate.report(late(delay, 8_000_000), None);
         }
         assert!(wanted(&inner).is_some_and(|rate| rate.bitrate < 8_000_000 && rate.fps == 60));
     }

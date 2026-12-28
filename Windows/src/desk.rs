@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use pinnace_host_common::{Link, Reply};
+use pinnace_host_common::agents::AgentReplySink;
 use pinnace_protocol::codec::{
     CgRect, ControlResponse, DisplayMode, Failure, HostUser, Integer, MenuBar, MenuSource, StageWindow,
     TextInputState, WireRect,
@@ -44,6 +46,7 @@ use crate::capture::Stage;
 use crate::hardware::Com;
 use crate::launcher;
 use crate::menus;
+use crate::session::Event;
 
 /// How often the desktop is looked at: the front app, focus, the window on the phone.
 const POLL: Duration = Duration::from_millis(150);
@@ -76,37 +79,25 @@ pub enum Request {
 /// One session's desktop thread, which ends when this is dropped.
 pub struct Desk {
     requests: mpsc::Sender<Request>,
-    shows_window: Arc<AtomicBool>,
 }
 
 impl Desk {
-    /// `send` takes what the desktop tells the phone; `user` is whose password unlocks the PC.
-    pub fn start(
-        stage: Stage,
-        mode: DisplayMode,
-        controlling: bool,
-        user: HostUser,
-        send: Box<dyn Fn(ControlResponse) + Send>,
-    ) -> Desk {
+    /// `link` leads to the phone, which only watches until `Request::Controlling`; `user` is whose
+    /// password unlocks the PC.
+    pub fn start(stage: Stage, mode: DisplayMode, user: HostUser, link: &Link<Event>) -> Desk {
         let (requests, received) = mpsc::channel();
-        let shows_window = Arc::new(AtomicBool::new(false));
-        let shown = Arc::clone(&shows_window);
+        let (reply, shows_window) = (link.reply.clone(), Arc::clone(&link.shows_window));
         std::thread::Builder::new()
             .name("pinnace-desk".into())
             .spawn(move || {
                 // Before the worker, so it goes after the worker's COM objects.
                 let _com = Com::single_threaded();
-                let mut worker = Worker::new(stage, mode, controlling, user, send);
-                worker.shows_window = shown;
+                let mut worker = Worker::new(stage, mode, user, reply);
+                worker.shows_window = shows_window;
                 worker.run(&received);
             })
             .expect("a thread for the desktop");
-        Desk { requests, shows_window }
-    }
-
-    /// Whether the stage shows a window the phone put there, as `controller` tells.
-    pub fn shows_window(&self) -> bool {
-        self.shows_window.load(Ordering::Relaxed)
+        Desk { requests }
     }
 
     pub fn request(&self, request: Request) {
@@ -119,7 +110,7 @@ struct Worker {
     mode: DisplayMode,
     controlling: bool,
     user: HostUser,
-    send: Box<dyn Fn(ControlResponse) + Send>,
+    reply: Reply,
     automation: Option<IUIAutomation>,
     /// The front app's process, whose menu bar the phone was told.
     front_pid: Option<u32>,
@@ -145,13 +136,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(
-        stage: Stage,
-        mode: DisplayMode,
-        controlling: bool,
-        user: HostUser,
-        send: Box<dyn Fn(ControlResponse) + Send>,
-    ) -> Self {
+    fn new(stage: Stage, mode: DisplayMode, user: HostUser, reply: Reply) -> Self {
         // SAFETY: a COM call on this thread's apartment.
         let automation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
             .map_err(|error| log::error!("UI Automation won't start, so no menus or text focus: {error}"))
@@ -159,9 +144,9 @@ impl Worker {
         Worker {
             stage,
             mode,
-            controlling,
+            controlling: false,
             user,
-            send,
+            reply,
             automation,
             front_pid: None,
             input: None,
@@ -221,7 +206,7 @@ impl Worker {
                         },
                     },
                 };
-                (self.send)(response);
+                self.reply.control(response);
             }
             Request::PressMenuItem { pid, path } => {
                 let failure = match self.app_window(pid) {
@@ -233,7 +218,7 @@ impl Worker {
                 };
                 // A press answers only when it fails.
                 if let Some(failure) = failure {
-                    (self.send)(ControlResponse::ActionFailed { failure });
+                    self.reply.control(ControlResponse::ActionFailed { failure });
                 }
             }
             Request::LeaveTextInput => {
@@ -260,7 +245,7 @@ impl Worker {
                     Ok(()) => StageWindow::Shown {},
                     Err(failure) => StageWindow::LaunchFailed { failure },
                 };
-                (self.send)(ControlResponse::StageWindow(event));
+                self.reply.control(ControlResponse::StageWindow(event));
             }
             Request::CloseWindow(Some(id)) => {
                 let window = HWND(id as usize as *mut _);
@@ -269,7 +254,7 @@ impl Worker {
                 } else {
                     ControlResponse::ActionFailed { failure: Failure::StillOpen {} }
                 };
-                (self.send)(response);
+                self.reply.control(response);
             }
             Request::CloseWindow(None) => {
                 // The window shown on the stage, as its close button does; nothing answers. Without one, the window in
@@ -303,7 +288,7 @@ impl Worker {
             if locked != self.locked {
                 self.locked = locked;
                 log::info!("The PC's screen {}", if locked { "locked" } else { "unlocked" });
-                (self.send)(ControlResponse::ScreenLock { user: locked.then(|| self.user.clone()) });
+                self.reply.control(ControlResponse::ScreenLock { user: locked.then(|| self.user.clone()) });
             }
         }
     }
@@ -323,7 +308,7 @@ impl Worker {
         self.front_pid = Some(pid);
         let bar = self.menu_bar(front);
         log::debug!("{:?} came forward, with {} menus", bar.app_name, bar.titles.len());
-        (self.send)(ControlResponse::MenuBar(bar));
+        self.reply.control(ControlResponse::MenuBar(bar));
     }
 
     fn menu_bar(&self, window: HWND) -> MenuBar {
@@ -364,7 +349,7 @@ impl Worker {
         let response = ControlResponse::TextInput { state: wanted, focused };
         log::debug!("Text input: {response:?}");
         self.told = wanted;
-        (self.send)(response);
+        self.reply.control(response);
     }
 
     fn is_same(&self, a: &IUIAutomationElement, b: &IUIAutomationElement) -> bool {
@@ -436,13 +421,13 @@ impl Worker {
         if self.placed.is_some_and(|placed| pid != launcher::window_app(HWND(placed as *mut _)).0) {
             let name = path.as_deref().map(launcher::program_name).unwrap_or_default();
             log::info!("{name} came forward at the phone's touch; showing it there");
-            (self.send)(ControlResponse::StageWindow(StageWindow::Awaiting { app_name: name }));
+            self.reply.control(ControlResponse::StageWindow(StageWindow::Awaiting { app_name: name }));
         }
         let event = match self.show(front) {
             Ok(()) => StageWindow::Shown {},
             Err(failure) => StageWindow::LaunchFailed { failure },
         };
-        (self.send)(ControlResponse::StageWindow(event));
+        self.reply.control(ControlResponse::StageWindow(event));
     }
 
     /// Tells the phone when the window it showed is gone: the window shown before it comes forward when it is still on
@@ -465,10 +450,10 @@ impl Worker {
             };
             if showing && self.is_on_stage(window) && self.show(window).is_ok() {
                 log::info!("The window under it comes forward");
-                return (self.send)(ControlResponse::StageWindow(StageWindow::Shown {}));
+                return self.reply.control(ControlResponse::StageWindow(StageWindow::Shown {}));
             }
         }
-        (self.send)(ControlResponse::StageWindow(StageWindow::Closed {}));
+        self.reply.control(ControlResponse::StageWindow(StageWindow::Closed {}));
     }
 
     /// Tells the phone where the shown window's caption buttons are, for its close control, when that changes. None on
@@ -482,7 +467,7 @@ impl Worker {
             return;
         }
         self.buttons = Some(buttons);
-        (self.send)(ControlResponse::StageWindow(StageWindow::CloseButton { rect: buttons.map(|rect| rect.0) }));
+        self.reply.control(ControlResponse::StageWindow(StageWindow::CloseButton { rect: buttons.map(|rect| rect.0) }));
     }
 
     /// The minimize, maximize and close buttons of `window`, in fractions of the stage.
@@ -548,7 +533,7 @@ impl Worker {
         let front_before = front_window().map(|window| window.0 as isize);
         if let Err(error) = crate::system::open_for_user(path) {
             log::info!("Couldn't open {path}: {error}");
-            return (self.send)(ControlResponse::StageWindow(StageWindow::LaunchFailed {
+            return self.reply.control(ControlResponse::StageWindow(StageWindow::LaunchFailed {
                 failure: Failure::OpenFailed { detail: error },
             }));
         }
@@ -557,7 +542,7 @@ impl Worker {
             std::path::Path::new(path).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
         });
         log::info!("Opened {name}; waiting for its window");
-        (self.send)(ControlResponse::StageWindow(StageWindow::Awaiting { app_name: name }));
+        self.reply.control(ControlResponse::StageWindow(StageWindow::Awaiting { app_name: name }));
         let deadline = Instant::now() + OPEN_TIMEOUT;
         while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
@@ -572,11 +557,11 @@ impl Worker {
                     Ok(()) => StageWindow::Shown {},
                     Err(failure) => StageWindow::LaunchFailed { failure },
                 };
-                return (self.send)(ControlResponse::StageWindow(event));
+                return self.reply.control(ControlResponse::StageWindow(event));
             }
         }
         log::info!("{path} opened no window in time");
-        (self.send)(ControlResponse::StageWindow(StageWindow::NoWindow {}));
+        self.reply.control(ControlResponse::StageWindow(StageWindow::NoWindow {}));
     }
 
     /// Brings `window` forward on the stage, maximized when it can be, as `showWindow` asks.
@@ -846,7 +831,7 @@ mod tests {
             mode: DisplayMode::Windowed,
             controlling: true,
             user,
-            send: Box::new(|_| {}),
+            reply: Reply::channel().0,
             automation: None,
             front_pid: None,
             input: None,

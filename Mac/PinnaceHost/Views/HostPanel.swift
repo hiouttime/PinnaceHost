@@ -31,7 +31,7 @@ struct HostPanel: View {
   @State private var tab = Tab.connections
   @State private var didOpenOnce = false
   @State private var expanded: Channel?
-  @State private var lastPairingWindow: DeviceTrust.PairingWindow?
+  @State private var lastPairingWindow: PairingWindow?
   @State private var nat: NatReport?
   @State private var natProbing = false
 
@@ -471,15 +471,13 @@ struct HostPanel: View {
                 EmptyGroupRow(text: trust.accountFailure ?? .Devices.noDevices)
               } else {
                 ForEach(Array(accountClients.enumerated()), id: \.element.key) { index, entry in
-                  let displayName = trust.displayName(for: entry.key, fallback: entry.name)
+                  let device = trust.approved.first { $0.key == entry.key }
                   if index > 0 { Divider() }
                   DeviceItemRow(
                     kind: entry.kind,
-                    name: displayName,
+                    name: device?.name ?? entry.name,
                     placeholder: entry.name,
-                    onRename: { newName in
-                      trust.rename(entry.key, to: newName, defaultName: entry.name)
-                    }
+                    onRename: device.map { device in { trust.rename(device.key, to: $0) } }
                   )
                 }
               }
@@ -526,19 +524,14 @@ struct HostPanel: View {
                 EmptyGroupRow(text: .Devices.noDevices)
               }
             } else {
-              ForEach(Array(manualClients.enumerated()), id: \.element.id) { index, device in
-                let displayName = trust.displayName(for: device.key, fallback: device.name)
+              ForEach(Array(manualClients.enumerated()), id: \.element.key) { index, device in
                 if index > 0 { Divider() }
                 DeviceItemRow(
                   kind: device.kind,
-                  name: displayName,
-                  placeholder: device.name,
-                  onRename: { newName in
-                    trust.rename(device.key, to: newName, defaultName: device.name)
-                  },
-                  onRemove: {
-                    trust.remove(device.key)
-                  }
+                  name: device.name,
+                  placeholder: device.ownName,
+                  onRename: { trust.rename(device.key, to: $0) },
+                  onRemove: { trust.remove(device.key) }
                 )
               }
             }
@@ -1038,7 +1031,8 @@ private struct DeviceItemRow: View {
   let kind: DeviceKind
   let name: String
   let placeholder: String
-  let onRename: (String) -> Void
+  /// Nil for a device the Mac keeps nothing of yet, which goes by its own name.
+  let onRename: ((String) -> Void)?
   var onRemove: (() -> Void)? = nil
 
   @State private var isEditing = false
@@ -1068,11 +1062,13 @@ private struct DeviceItemRow: View {
         Text(name)
           .font(.system(size: 12.5))
           .lineLimit(1)
-          .onTapGesture(count: 2) { beginEditing() }
+          .onTapGesture(count: 2) { if onRename != nil { beginEditing() } }
 
         Spacer(minLength: 6)
 
-        RowActionButton(symbol: "pencil", tooltip: .Devices.rename, action: beginEditing)
+        if onRename != nil {
+          RowActionButton(symbol: "pencil", tooltip: .Devices.rename, action: beginEditing)
+        }
 
         if let onRemove {
           RowActionButton(symbol: "xmark", tooltip: .Common.remove, destructive: true, action: onRemove)
@@ -1092,7 +1088,7 @@ private struct DeviceItemRow: View {
   private func commit() {
     guard isEditing else { return }
     isEditing = false
-    onRename(draft)
+    onRename?(draft)
   }
 
   private func cancel() {

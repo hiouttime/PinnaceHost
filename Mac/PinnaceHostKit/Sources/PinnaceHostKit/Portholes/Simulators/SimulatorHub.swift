@@ -31,14 +31,14 @@ public final class SimulatorHub: Porthole, @unchecked Sendable {
 
   private struct Recording {
     let process: Process
-    let session: UUID
+    let session: UInt64
     var isEnding = false
   }
 
   private let queue = DispatchQueue(label: "PinnaceHost.simulators", qos: .userInitiated)
   /// Looks into Downloads, which may wait for the person at the Mac, off `queue`.
   private let saving = DispatchQueue(label: "PinnaceHost.simulators.saving", qos: .userInitiated)
-  private var viewers: [UUID: Viewer] = [:]
+  private var viewers: [UInt64: Viewer] = [:]
   /// Of the devices that fold and that a session wants, by UDID.
   private var litScreens: [String: LitScreen] = [:]
   /// The UDIDs of those last left half open from here. The device doesn't tell half open from open: one unfolded in
@@ -65,7 +65,7 @@ public final class SimulatorHub: Porthole, @unchecked Sendable {
   /// `show` is given the screen of the simulator `udid` whenever it boots, and nil when it shuts down or the session no
   /// longer wants it. Both closures are called on this class's own queue.
   public func join(
-    _ id: UUID, showing udid: String?,
+    _ id: UInt64, showing udid: String?,
     show: @escaping @Sendable (DeviceScreen?) -> Void, send: @escaping @Sendable (Data) -> Void
   ) {
     queue.async { [self] in
@@ -74,7 +74,7 @@ public final class SimulatorHub: Porthole, @unchecked Sendable {
     }
   }
 
-  public func show(_ udid: String?, for id: UUID) {
+  public func show(_ udid: String?, for id: UInt64) {
     queue.async { [self] in
       guard let viewer = viewers[id], viewer.wanted != udid else { return }
       viewers[id]?.wanted = udid
@@ -86,7 +86,7 @@ public final class SimulatorHub: Porthole, @unchecked Sendable {
     }
   }
 
-  public func receive(_ message: Data, from id: UUID, operating: Bool) {
+  public func receive(_ message: Data, from id: UInt64, operating: Bool) {
     switch decodeSimulatorsRequest(message: message) {
     case .list: list(for: id)
     case .control(let udid, let control) where operating: self.control(udid, control, from: id)
@@ -95,7 +95,7 @@ public final class SimulatorHub: Porthole, @unchecked Sendable {
   }
 
   /// Sends session `id` the list, now and whenever it changes.
-  private func list(for id: UUID) {
+  private func list(for id: UInt64) {
     queue.async { [self] in
       guard let viewer = viewers[id] else { return }
       let list = list(simulators(), for: viewer)
@@ -105,7 +105,7 @@ public final class SimulatorHub: Porthole, @unchecked Sendable {
   }
 
   /// Forgets session `id`, and ends the recordings it started.
-  public func leave(_ id: UUID) {
+  public func leave(_ id: UInt64) {
     queue.async { [self] in
       guard viewers.removeValue(forKey: id) != nil else { return }
       recordings.filter { $0.value.session == id }.keys.forEach(endRecording)
@@ -114,7 +114,7 @@ public final class SimulatorHub: Porthole, @unchecked Sendable {
   }
 
   /// Does `control` to the simulator `udid` for session `id`, which is told of a failure and of a file that was saved.
-  private func control(_ udid: String, _ control: SimulatorControl, from id: UUID) {
+  private func control(_ udid: String, _ control: SimulatorControl, from id: UInt64) {
     queue.async { [self] in
       // The one shown keeps the connection its buttons are pressed over.
       let shown = viewers[id]?.screen.flatMap { $0.simulator.identifier.uuidString == udid ? $0 : nil }
@@ -260,7 +260,7 @@ public final class SimulatorHub: Porthole, @unchecked Sendable {
       let device = simulators.first { $0.isBooted && $0.identifier.uuidString == viewer.wanted }
       if let device, let screen = screen(of: device, insteadOf: viewer.screen) {
         log.notice(
-          "Showing screen \(screen.picture.number) of \(device.name, privacy: .public) to \(id.uuidString.prefix(8), privacy: .public)")
+          "Showing screen \(screen.picture.number) of \(device.name, privacy: .public) to \(id, privacy: .public)")
         viewer.screen = screen
         viewer.show(screen)
       } else if device == nil, viewer.screen != nil {
@@ -292,7 +292,7 @@ public final class SimulatorHub: Porthole, @unchecked Sendable {
       .map { DeviceScreen(simulator: shown?.simulator ?? device, picture: $0) }
   }
 
-  private func fail(_ detail: String, to id: UUID) {
+  private func fail(_ detail: String, to id: UInt64) {
     log.error("\(detail, privacy: .public)")
     viewers[id]?.send(.failed(failure: .other(detail: detail)))
   }
@@ -305,7 +305,7 @@ public final class SimulatorHub: Porthole, @unchecked Sendable {
   }
 
   /// Gives `make` a place to write a file to, if Downloads will take it.
-  private func save(_ name: String, for id: UUID, _ make: @escaping @Sendable (URL) -> Void) {
+  private func save(_ name: String, for id: UInt64, _ make: @escaping @Sendable (URL) -> Void) {
     saving.async { [self] in
       let isOpen = Downloads.isOpen()
       queue.async { [self] in
@@ -316,7 +316,7 @@ public final class SimulatorHub: Porthole, @unchecked Sendable {
   }
 
   /// Moves what `simctl` wrote into Downloads. A recording's file is whole even when its device shut down under it.
-  private func keep(_ file: URL, as name: String, for id: UUID, error: String?) {
+  private func keep(_ file: URL, as name: String, for id: UInt64, error: String?) {
     guard FileManager.default.fileExists(atPath: file.path), let kept = Downloads.keep(file, as: name) else {
       return fail(error ?? "\(name) couldn't be saved in Downloads", to: id)
     }

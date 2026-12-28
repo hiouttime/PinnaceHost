@@ -15,17 +15,17 @@ public protocol Porthole: Sendable {
   /// the screen to stream in place of the display, and nil when the display is to come back; `send` puts a message to the
   /// client on its way.
   func join(
-    _ id: UUID, showing item: String?,
+    _ id: UInt64, showing item: String?,
     show: @escaping @Sendable (DeviceScreen?) -> Void, send: @escaping @Sendable (Data) -> Void)
 
   /// Shows session `id` another `item`, or nothing of the porthole when it is nil.
-  func show(_ item: String?, for id: UUID)
+  func show(_ item: String?, for id: UInt64)
 
   /// Takes a client's message. A session that only watches, not `operating`, may read but change nothing.
-  func receive(_ message: Data, from id: UUID, operating: Bool)
+  func receive(_ message: Data, from id: UInt64, operating: Bool)
 
   /// Forgets session `id`, and ends what it started.
-  func leave(_ id: UUID)
+  func leave(_ id: UInt64)
 
   /// Ends what would go on after the host quits, and returns once it has.
   func finish() async

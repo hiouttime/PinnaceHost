@@ -3,13 +3,13 @@
 //!
 //! A device that gave the host's login password once connects at once. Any other is turned away before anything is
 //! asked, unless the person at the host opened the pairing window, and even then it has to show it can see the host's
-//! screen, by typing the code the host shows, before it is asked (section 6). Windows and Android have no iCloud
-//! account to trust a phone by, so no device is trusted without pairing.
+//! screen, by typing the code the host shows, before it is asked (section 6). One on the owner's account, as one that
+//! came over the owner's own Tailnet, is asked for the password without either.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pinnace_protocol::codec::{AuthenticationFailure, ClientInfo, UnlockFailure};
+use pinnace_protocol::codec::{AuthenticationFailure, ClientInfo, DeviceKind, UnlockFailure};
 use pinnace_protocol::trust::{CodeAttempt, LoginPassword, PairingGate, PairingWindow};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -26,8 +26,7 @@ pub trait Vault: Send + Sync {
 pub struct Approved {
     pub key: String,
     pub name: String,
-    /// `DeviceKind`'s number.
-    pub kind: u8,
+    pub kind: DeviceKind,
     /// Seconds since 1970.
     pub added_at: u64,
     /// The name the person at the host gave it, shown in place of its own.
@@ -46,9 +45,13 @@ pub struct Trust {
     approved: Mutex<Vec<Approved>>,
     gate: Arc<PairingGate>,
     vault: Arc<dyn Vault>,
-    /// Whether the pairing window is open: sessions end pairings still going when it closes, and the host advertises
-    /// itself on the network only while it is open.
-    open: watch::Sender<bool>,
+    /// The pairing window as it was last looked at: sessions end pairings still going when it closes, and the host
+    /// advertises itself on the network only while it is open.
+    window: watch::Sender<Option<PairingWindow>>,
+    /// The device whose password is being checked: one at a time.
+    checking: Mutex<Option<ClientInfo>>,
+    /// Tells that the approved devices, or whose password is being checked, changed.
+    changes: watch::Sender<()>,
 }
 
 impl Trust {
@@ -59,7 +62,9 @@ impl Trust {
             approved: Mutex::new(approved),
             gate: PairingGate::new(login),
             vault,
-            open: watch::Sender::new(false),
+            window: watch::Sender::new(None),
+            checking: Mutex::default(),
+            changes: watch::Sender::new(()),
         })
     }
 
@@ -69,6 +74,12 @@ impl Trust {
 
     pub fn is_approved(&self, key: &str) -> bool {
         self.approved_list().iter().any(|approved| approved.key == key)
+    }
+
+    /// The name of the device with `key` as the host shows it, empty when it knows none.
+    pub fn shown_name(&self, key: &str) -> String {
+        let approved = self.approved_list();
+        approved.iter().find(|approved| approved.key == key).map_or_else(String::new, |device| device.shown_name().to_owned())
     }
 
     pub fn approved(&self) -> Vec<Approved> {
@@ -96,8 +107,24 @@ impl Trust {
         self.persist(&approved);
     }
 
-    pub fn subscribe_open(&self) -> watch::Receiver<bool> {
-        self.open.subscribe()
+    /// Follows the pairing window, `None` while it is closed, as `serve` keeps it looked at.
+    pub fn subscribe_window(&self) -> watch::Receiver<Option<PairingWindow>> {
+        self.window.subscribe()
+    }
+
+    /// Hears when the approved devices, or whose password is being checked, changed.
+    pub fn subscribe_devices(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    /// The device whose password is being checked now.
+    pub fn checking(&self) -> Option<ClientInfo> {
+        self.checking.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn set_checking(&self, client: Option<ClientInfo>) {
+        *self.checking.lock().unwrap_or_else(PoisonError::into_inner) = client;
+        self.changes.send_replace(());
     }
 
     /// The pairing window while it is open.
@@ -105,21 +132,25 @@ impl Trust {
         self.gate.window()
     }
 
-    /// Tells sessions and the advertisement whether the window is open, when that changed. Called after everything
-    /// that may close it, and every second, which is when one closes at its end.
-    pub fn tick(&self) {
-        let open = self.gate.window().is_some();
-        self.open.send_if_modified(|was| std::mem::replace(was, open) != open);
+    /// Looks at the window again, telling whoever follows it what changed. Called after everything that may change it,
+    /// and every second, which is when a code or the window runs out.
+    pub(crate) fn look(&self) {
+        let window = self.gate.window();
+        self.window.send_if_modified(|was| {
+            let changed = *was != window;
+            *was = window;
+            changed
+        });
     }
 
     pub fn open_pairing_window(&self) {
         self.gate.open();
-        self.tick();
+        self.look();
     }
 
     pub fn close_pairing_window(&self) {
         self.gate.close();
-        self.tick();
+        self.look();
     }
 
     /// Checks `unlock`'s password for a device already let in; see `PairingGate::check_unlock`. Hands the password
@@ -136,13 +167,15 @@ impl Trust {
 
     /// A client asks to type a code; the host names it. Returns why not, or `None`.
     pub(crate) fn request_code(&self, client: &ClientInfo) -> Option<AuthenticationFailure> {
-        self.gate.request_code(client.clone())
+        let failure = self.gate.request_code(client.clone());
+        self.look();
+        failure
     }
 
     /// Starts connection `connection`'s attempt at the code showing now; see `PairingGate::begin_code_attempt`.
     pub(crate) fn begin_code_attempt(&self, connection: u64) -> CodeAttempt {
         let attempt = self.gate.begin_code_attempt(connection.to_string());
-        self.tick();
+        self.look();
         attempt
     }
 
@@ -150,25 +183,37 @@ impl Trust {
     /// then.
     pub(crate) fn code_attempt_failed(&self, connection: u64) -> bool {
         let exhausted = self.gate.code_attempt_failed(connection.to_string());
-        self.tick();
+        self.look();
         exhausted
     }
 
     /// Ends an attempt that passed every round. Returns false if it is no longer the attempt running.
     pub(crate) fn code_attempt_passed(&self, connection: u64) -> bool {
-        self.gate.code_attempt_passed(connection.to_string())
+        let passed = self.gate.code_attempt_passed(connection.to_string());
+        self.look();
+        passed
     }
 
     /// The device whose code passed went away without giving the password: the host shows the codes again.
     pub(crate) fn password_abandoned(&self) {
         self.gate.password_abandoned();
+        self.look();
     }
 
-    /// A device whose code passed in this window gives the login password. Returns why not, or `None` once it is let
-    /// in for good; the window closed then, as the next device needs the person at the host to open it again.
-    pub(crate) async fn admit(&self, key: &str, client: &ClientInfo, password: String) -> Option<AuthenticationFailure> {
-        let failure = self.gate.check_password(password, true).await;
-        self.tick();
+    /// A device gives the login password: when `paired`, one whose code passed in this window, else one on the owner's
+    /// account. Returns why not, or `None` once it is let in for good; the window closed then, as the next device needs
+    /// the person at the host to open it again.
+    pub(crate) async fn admit(
+        &self,
+        key: &str,
+        client: &ClientInfo,
+        password: String,
+        paired: bool,
+    ) -> Option<AuthenticationFailure> {
+        self.set_checking(Some(client.clone()));
+        let failure = self.gate.check_password(password, paired).await;
+        self.set_checking(None);
+        self.look();
         if failure.is_some() {
             return failure;
         }
@@ -177,7 +222,7 @@ impl Trust {
         approved.push(Approved {
             key: key.to_owned(),
             name: client.name.clone(),
-            kind: client.kind as u8,
+            kind: client.kind,
             added_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs()),
             custom_name: None,
         });
@@ -192,5 +237,6 @@ impl Trust {
         if let Err(error) = written {
             log::error!("Couldn't save the approved devices: {error}");
         }
+        self.changes.send_replace(());
     }
 }

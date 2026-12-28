@@ -21,14 +21,14 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
   private let queue = DispatchQueue(label: "PinnaceHost.microphone", qos: .userInteractive)
   private var owner: Owner?
   /// Sessions whose phone can record for the Mac, while they are connected.
-  private var recordingPhones: Set<UUID> = []
+  private var recordingPhones: Set<UInt64> = []
   /// The driver's microphone, once the feed listens to whether apps record from it.
   private var microphone: AudioObjectID?
   /// Plays into the driver while the owner's phone is asked to record.
   private var player: MicrophonePlayer?
 
   private struct Owner {
-    let id: UUID
+    let id: UInt64
     let want: @Sendable (Bool) -> Void
   }
 
@@ -43,10 +43,10 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
 
   /// Gives the microphone to session `id`, if the driver is loaded; `want` asks the session's phone to record, or to
   /// stop. A phone that can record takes the Mac's default input while it stays connected, if the setting allows.
-  func claim(_ id: UUID, phoneRecords: Bool, want: @escaping @Sendable (Bool) -> Void) {
+  func claim(_ id: UInt64, phoneRecords: Bool, want: @escaping @Sendable (Bool) -> Void) {
     queue.async { [self] in
       guard microphone != nil || listen() else {
-        log.notice("No microphone to give session \(id.uuidString, privacy: .public): the driver isn't loaded")
+        log.notice("No microphone to give session \(id, privacy: .public): the driver isn't loaded")
         return
       }
       if phoneRecords {
@@ -56,14 +56,14 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
       if player != nil { owner?.want(false) }
       owner = Owner(id: id, want: want)
       player = nil
-      log.info("Session \(id.uuidString, privacy: .public) has the microphone")
+      log.info("Session \(id, privacy: .public) has the microphone")
       update()
     }
   }
 
   /// Plays a packet from session `id`'s phone, dropped unless that session has the microphone and its phone was asked
   /// to record, as one that was taken over or told to stop may still send a few.
-  func play(_ packet: Data, from id: UUID) {
+  func play(_ packet: Data, from id: UInt64) {
     queue.async { [self] in
       guard owner?.id == id else { return }
       player?.play(packet)
@@ -72,12 +72,12 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
 
   /// Session `id` ended: the microphone is silent again, if that session had it, and the Mac's default input goes back
   /// once no phone that can record is connected.
-  func leave(_ id: UUID) {
+  func leave(_ id: UInt64) {
     queue.async { [self] in
       recordingPhones.remove(id)
       if recordingPhones.isEmpty { restore() }
       guard owner?.id == id else { return }
-      log.info("Session \(id.uuidString, privacy: .public) no longer has the microphone")
+      log.info("Session \(id, privacy: .public) no longer has the microphone")
       owner = nil
       player = nil
     }

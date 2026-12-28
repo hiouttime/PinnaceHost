@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OSLog
+import PinnaceCore
 import PinnaceHostKit
 import PinnaceProtocol
 
@@ -13,8 +14,8 @@ final class FrontAppFeed {
   private let menuReader = MenuBarReader()
   /// The stage's area, while there is a stage; only an input on it is told to the phone.
   private let stageArea: () -> CGRect?
-  /// Sends to every session.
-  private let broadcast: Reply
+  /// Every session, for what all of them show.
+  private let sessions: () -> [SessionLink]
   /// Sends to the session operating the Mac.
   private let tellController: (ControlResponse) -> Void
 
@@ -42,9 +43,9 @@ final class FrontAppFeed {
   /// Set when the session ends: a request still in flight then schedules no Touch Bar read after it.
   private var stopped = false
 
-  init(stageArea: @escaping () -> CGRect?, broadcast: Reply, tellController: @escaping (ControlResponse) -> Void) {
+  init(stageArea: @escaping () -> CGRect?, sessions: @escaping () -> [SessionLink], tellController: @escaping (ControlResponse) -> Void) {
     self.stageArea = stageArea
-    self.broadcast = broadcast
+    self.sessions = sessions
     self.tellController = tellController
   }
 
@@ -56,51 +57,51 @@ final class FrontAppFeed {
   }
 
   /// Sends the frontmost app's current menu bar, Touch Bar, and tab previews to a newly-ready session.
-  func sync(to reply: Reply) async {
+  func sync(to link: SessionLink) async {
     guard let app = target ?? TargetApp.frontmost else { return }
     target = app
     let owner = TargetApp.dockApp(of: app) ?? app
     let menuBar = (try? await menuBar(of: owner))
       ?? MenuBar(pid: owner.processIdentifier, appName: owner.localizedName, titles: [])
-    reply(.menuBar(menuBar))
+    link.control(response: .menuBar(menuBar))
     let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: false)
     lastSentTouchBar = (app.processIdentifier, snapshot.items)
-    reply(.touchBar(pid: app.processIdentifier, items: snapshot.items))
-    snapshot.previews.forEach(reply.blob)
+    link.control(response: .touchBar(pid: app.processIdentifier, items: snapshot.items))
+    snapshot.previews.forEach(link.blob(blob:))
   }
 
   /// Answers `TouchBarRequest.fetch` with the frontmost app's Touch Bar and every tab preview kept for it.
-  func fetchTouchBar(reply: Reply) async {
+  func fetchTouchBar(for link: SessionLink) async {
     guard let app = target ?? TargetApp.frontmost else { return }
     let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: true)
     lastSentTouchBar = (app.processIdentifier, snapshot.items)
-    reply(.touchBar(pid: app.processIdentifier, items: snapshot.items))
-    snapshot.previews.forEach(reply.blob)
+    link.control(response: .touchBar(pid: app.processIdentifier, items: snapshot.items))
+    snapshot.previews.forEach(link.blob(blob:))
   }
 
   /// Presses the Touch Bar item at `path`, replies fast (~35ms) for snappy toggle/popover feedback, then schedules a
   /// settle check (220ms) for animated transitions and tab previews.
-  func pressTouchBarItem(at path: [Int], in processIdentifier: pid_t, reply: Reply) async {
+  func pressTouchBarItem(at path: [Int], in processIdentifier: pid_t, for link: SessionLink) async {
     guard let touchBarReader, let app = NSRunningApplication(processIdentifier: processIdentifier) else { return }
     do throws(TouchBarReadError) {
       try await touchBarReader.press(path, in: processIdentifier)
     } catch {
-      return reply(.actionFailed(failure: Failure(error)))
+      return link.control(response: .actionFailed(failure: Failure(error)))
     }
     try? await Task.sleep(for: .milliseconds(35))
     let snapshot = await touchBar(of: app, withEveryPreview: false, capturePreview: false)
     lastSentTouchBar = (app.processIdentifier, snapshot.items)
-    reply(.touchBar(pid: app.processIdentifier, items: snapshot.items))
+    link.control(response: .touchBar(pid: app.processIdentifier, items: snapshot.items))
     scheduleTouchBarSync(delay: .milliseconds(220), capturePreview: true)
   }
 
   /// Sets the normalized `0...1` value of a Touch Bar slider at `path`, then coalesces a state sync.
-  func setTouchBarValue(_ value: Double, at path: [Int], in processIdentifier: pid_t, reply: Reply) async {
+  func setTouchBarValue(_ value: Double, at path: [Int], in processIdentifier: pid_t, for link: SessionLink) async {
     guard let touchBarReader, NSRunningApplication(processIdentifier: processIdentifier) != nil else { return }
     do throws(TouchBarReadError) {
       try await touchBarReader.setValue(value, at: path, in: processIdentifier)
     } catch {
-      return reply(.actionFailed(failure: Failure(error)))
+      return link.control(response: .actionFailed(failure: Failure(error)))
     }
     scheduleTouchBarSync(delay: .milliseconds(90), capturePreview: false)
   }
@@ -159,12 +160,12 @@ final class FrontAppFeed {
       let menuBar = (try? await menuBar(of: owner))
         ?? MenuBar(pid: owner.processIdentifier, appName: owner.localizedName, titles: [])
       guard !Task.isCancelled else { return }
-      broadcast(.menuBar(menuBar))
+      sessions().forEach { $0.control(response: .menuBar(menuBar)) }
       let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: false)
       guard !Task.isCancelled else { return }
       lastSentTouchBar = (app.processIdentifier, snapshot.items)
-      broadcast(.touchBar(pid: app.processIdentifier, items: snapshot.items))
-      snapshot.previews.forEach(broadcast.blob)
+      sessions().forEach { $0.control(response: .touchBar(pid: app.processIdentifier, items: snapshot.items)) }
+      snapshot.previews.forEach { preview in sessions().forEach { $0.blob(blob: preview) } }
       // Cold-launched or heavy apps finish populating their Touch Bar and window content shortly after activation.
       scheduleTouchBarSync(delay: .milliseconds(380), capturePreview: true)
     }
@@ -183,9 +184,9 @@ final class FrontAppFeed {
       let changed = lastSentTouchBar?.pid != app.processIdentifier || lastSentTouchBar?.items != snapshot.items
       if changed {
         lastSentTouchBar = (app.processIdentifier, snapshot.items)
-        broadcast(.touchBar(pid: app.processIdentifier, items: snapshot.items))
+        sessions().forEach { $0.control(response: .touchBar(pid: app.processIdentifier, items: snapshot.items)) }
       }
-      snapshot.previews.forEach(broadcast.blob)
+      snapshot.previews.forEach { preview in sessions().forEach { $0.blob(blob: preview) } }
     }
   }
 

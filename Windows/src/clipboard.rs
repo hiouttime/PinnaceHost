@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use pinnace_protocol::codec::MAX_PASTEBOARD;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
@@ -20,18 +21,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-/// The most text either way, in UTF-8: more isn't sent, and isn't taken.
-pub const MAX_TEXT: usize = 128 * 1024;
-
 /// The clipboard's sequence number right after the host last put a phone's text there.
 static OURS: AtomicU32 = AtomicU32::new(0);
 
 /// Puts `text` on the PC's clipboard, as copying it there would. False when the clipboard stays busy, as when another
-/// app holds it open, or `text` is too long. Call off the async threads.
+/// app holds it open. Call off the async threads.
 pub fn set_text(text: &str) -> bool {
-    if text.len() > MAX_TEXT {
-        return false;
-    }
     let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     let Some(_open) = Open::new() else { return false };
     // SAFETY: the clipboard is open on this thread; the memory is filled while locked and, once handed to the
@@ -57,7 +52,7 @@ pub fn set_text(text: &str) -> bool {
     true
 }
 
-/// The clipboard's text, when it holds some of at most `MAX_TEXT`.
+/// The clipboard's text, when it holds some of at most `MAX_PASTEBOARD`.
 fn text() -> Option<String> {
     // SAFETY: a plain query.
     unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT.0)) }.ok()?;
@@ -78,7 +73,7 @@ fn text() -> Option<String> {
         let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
         let text = String::from_utf16_lossy(&units[..end]);
         let _ = GlobalUnlock(memory);
-        (!text.is_empty() && text.len() <= MAX_TEXT).then_some(text)
+        (!text.is_empty() && text.len() <= MAX_PASTEBOARD).then_some(text)
     }
 }
 

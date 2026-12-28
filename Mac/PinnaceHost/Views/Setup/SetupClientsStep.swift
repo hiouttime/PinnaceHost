@@ -55,12 +55,12 @@ struct SetupClientsStep: View {
       entry.role == .client && !trust.approved.contains { $0.key == entry.key }
     }
     return SetupSection(title: .Setup.clientsSection, footer: manualGuide) {
-      ForEach(trust.approved) { device in
-        client(trust.displayName(for: device.key, fallback: device.name), kind: device.kind, state: .Setup.allowed)
+      ForEach(trust.approved, id: \.key) { device in
+        client(device.name, kind: device.kind, state: .Setup.allowed)
         Divider()
       }
       ForEach(onAccount, id: \.key) { entry in
-        client(trust.displayName(for: entry.key, fallback: entry.name), kind: entry.kind, state: .Setup.sameICloud)
+        client(entry.name, kind: entry.kind, state: .Setup.sameICloud)
         Divider()
       }
       if trust.approved.isEmpty, onAccount.isEmpty {

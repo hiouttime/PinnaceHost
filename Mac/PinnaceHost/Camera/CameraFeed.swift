@@ -30,7 +30,7 @@ nonisolated final class CameraFeed: @unchecked Sendable {
   private var keyframeArrived = false
 
   private struct Owner {
-    let id: UUID
+    let id: UInt64
     let requestKeyframe: @Sendable () -> Void
     let want: @Sendable (CameraWant?) -> Void
   }
@@ -38,11 +38,11 @@ nonisolated final class CameraFeed: @unchecked Sendable {
   /// Gives the camera to session `id`, if the extension's camera is among the Mac's. `requestKeyframe` runs when a
   /// picture can't be decoded; `want` asks the session's phone for the camera's pictures, or for none.
   func claim(
-    _ id: UUID, requestKeyframe: @escaping @Sendable () -> Void, want: @escaping @Sendable (CameraWant?) -> Void
+    _ id: UInt64, requestKeyframe: @escaping @Sendable () -> Void, want: @escaping @Sendable (CameraWant?) -> Void
   ) {
     queue.async { [self] in
       guard let sink = sink ?? CameraSink(queue: queue, inUseChanged: { [weak self] in self?.update() }) else {
-        log.notice("No camera to give session \(id.uuidString, privacy: .public): the extension's isn't on the Mac")
+        log.notice("No camera to give session \(id, privacy: .public): the extension's isn't on the Mac")
         return
       }
       if asked { owner?.want(nil) }
@@ -61,14 +61,14 @@ nonisolated final class CameraFeed: @unchecked Sendable {
         failure: { [weak self] status, generation in
           self?.queue.async { [weak self] in self?.asyncFailed(from: id, status: status, generation: generation) }
         })
-      log.info("Session \(id.uuidString, privacy: .public) has the camera")
+      log.info("Session \(id, privacy: .public) has the camera")
       update()
     }
   }
 
   /// Decodes a picture from session `id`'s phone, dropped unless that session has the camera, as one that was taken
   /// over may still send a few.
-  func decode(_ packet: VideoPacket, from id: UUID) {
+  func decode(_ packet: VideoPacket, from id: UInt64) {
     queue.async { [self] in
       guard owner?.id == id, asked, let decoder else { return }
       if packet.keyframe { keyframeArrived = true }
@@ -77,10 +77,10 @@ nonisolated final class CameraFeed: @unchecked Sendable {
   }
 
   /// Session `id` ended: the camera shows its placeholder again, if that session had it.
-  func leave(_ id: UUID) {
+  func leave(_ id: UInt64) {
     queue.async { [self] in
       guard owner?.id == id else { return }
-      log.info("Session \(id.uuidString, privacy: .public) no longer has the camera")
+      log.info("Session \(id, privacy: .public) no longer has the camera")
       owner = nil
       asked = false
       lastKeyframeRequest = nil
@@ -103,19 +103,19 @@ nonisolated final class CameraFeed: @unchecked Sendable {
     owner.want(asked ? Self.want : nil)
   }
 
-  private func write(_ image: CVPixelBuffer, from id: UUID) {
+  private func write(_ image: CVPixelBuffer, from id: UInt64) {
     guard owner?.id == id else { return }
     sink?.write(image)
   }
 
-  private func asyncFailed(from id: UUID, status: OSStatus, generation: UInt64) {
+  private func asyncFailed(from id: UInt64, status: OSStatus, generation: UInt64) {
     guard owner?.id == id, let decoder, decoder.handleAsyncFailure(status: status, generation: generation) else {
       return
     }
     askKeyframe(for: id)
   }
 
-  private func askKeyframe(for id: UUID) {
+  private func askKeyframe(for id: UInt64) {
     guard let owner, owner.id == id, asked else { return }
     let now = ContinuousClock.now
     let gap = keyframeArrived ? Self.keyframeMinGap : Self.keyframeGap

@@ -1,12 +1,8 @@
-//! Thin UniFFI facade over `pinnace_host_common::agents`, entering the shared Tokio runtime for calls from foreign
-//! executors.
+//! The desktop hooks the coding agents (`pinnace_host_common::agents`) need from a host written in Swift or Kotlin.
 
 use std::sync::Arc;
 
 use pinnace_host_common::agents as host_agents;
-use pinnace_protocol::codec::{AgentCommand, Blob, ControlResponse};
-
-use crate::{RUNTIME, on_runtime};
 
 /// Errors thrown by host-supplied `AgentPlatform` hooks.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -59,7 +55,7 @@ pub trait AgentPlatform: Send + Sync {
     fn set_keep_awake(&self, awake: bool);
 }
 
-struct ForeignPlatform(Arc<dyn AgentPlatform>);
+pub(crate) struct ForeignPlatform(pub(crate) Arc<dyn AgentPlatform>);
 
 #[async_trait::async_trait]
 impl host_agents::AgentPlatform for ForeignPlatform {
@@ -86,76 +82,5 @@ impl host_agents::AgentPlatform for ForeignPlatform {
     }
     fn set_keep_awake(&self, awake: bool) {
         self.0.set_keep_awake(awake);
-    }
-}
-
-/// Broadcasts unsolicited control responses (such as refreshed `Threads` lists) to all admitted sessions.
-#[uniffi::export(with_foreign)]
-pub trait AgentEventSink: Send + Sync {
-    fn send(&self, response: ControlResponse);
-}
-
-struct ForeignEventSink(Arc<dyn AgentEventSink>);
-
-impl host_agents::AgentEventSink for ForeignEventSink {
-    fn send(&self, response: ControlResponse) {
-        self.0.send(response);
-    }
-}
-
-/// Sends control responses and binary blobs back to one client session.
-#[uniffi::export(with_foreign)]
-pub trait AgentReplySink: Send + Sync {
-    fn control(&self, response: ControlResponse);
-    fn blob(&self, blob: Blob);
-}
-
-struct ForeignReplySink(Arc<dyn AgentReplySink>);
-
-impl host_agents::AgentReplySink for ForeignReplySink {
-    fn control(&self, response: ControlResponse) {
-        self.0.control(response);
-    }
-    fn blob(&self, blob: Blob) {
-        self.0.blob(blob);
-    }
-}
-
-/// UniFFI facade over `pinnace_host_common::agents::AgentHub`.
-#[derive(uniffi::Object)]
-pub struct AgentHub(Arc<host_agents::AgentHub>);
-
-#[uniffi::export]
-impl AgentHub {
-    #[uniffi::constructor]
-    pub fn new(platform: Arc<dyn AgentPlatform>) -> Arc<Self> {
-        let _entered = RUNTIME.enter();
-        Arc::new(AgentHub(host_agents::AgentHub::new(Arc::new(ForeignPlatform(platform)))))
-    }
-
-    pub fn set_sender(&self, sink: Arc<dyn AgentEventSink>) {
-        self.0.set_sender(Arc::new(ForeignEventSink(sink)));
-    }
-
-    pub fn installed_providers(&self) -> Vec<String> {
-        self.0.installed_providers()
-    }
-
-    pub fn watching_sessions(&self) -> Vec<String> {
-        self.0.watching_sessions().into_iter().collect()
-    }
-
-    pub async fn handle(
-        &self,
-        session_id: String,
-        command: AgentCommand,
-        reply: Arc<dyn AgentReplySink>,
-    ) -> Vec<String> {
-        let sink: Arc<dyn host_agents::AgentReplySink> = Arc::new(ForeignReplySink(reply));
-        on_runtime(self.0.handle(&session_id, command, sink)).await
-    }
-
-    pub async fn end_session(&self, session_id: String) {
-        on_runtime(self.0.end_session(&session_id)).await;
     }
 }

@@ -5,7 +5,6 @@ pub mod watch;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
@@ -20,7 +19,6 @@ use pinnace_protocol::codec::{
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use tokio::process::Command;
 use tokio::sync::{Mutex, broadcast, mpsc};
 
 use crate::agents::items::ValueExt;
@@ -54,7 +52,6 @@ struct CodexState {
 pub struct CodexPlugin {
     me: Weak<Self>,
     platform: Arc<dyn AgentPlatform>,
-    socket: Option<PathBuf>,
     rpc: Arc<JsonRpcPeer>,
     state: Mutex<CodexState>,
     next_watcher: AtomicU64,
@@ -63,13 +60,11 @@ pub struct CodexPlugin {
 
 impl CodexPlugin {
     pub fn new(platform: Arc<dyn AgentPlatform>) -> Arc<Self> {
-        let socket = home_dir().map(|home| home.join(".codex/app-server-control/app-server-control.sock"));
         let (rpc, mut incoming_rx) = JsonRpcPeer::new("Codex app-server");
         let (list_tx, _) = broadcast::channel(16);
         let plugin = Arc::new_cyclic(|me| CodexPlugin {
             me: me.clone(),
             platform,
-            socket,
             rpc,
             state: Mutex::new(CodexState {
                 watches: HashMap::new(),
@@ -107,27 +102,33 @@ impl CodexPlugin {
         discover_cli("codex", candidates)
     }
 
+    /// The app-server every Codex client on the machine shares, started if it isn't running.
+    #[cfg(unix)]
+    async fn connect_daemon(&self) -> Option<mpsc::UnboundedSender<String>> {
+        let socket = home_dir()?.join(".codex/app-server-control/app-server-control.sock");
+        if let Ok(tx) = self.rpc.connect_unix_websocket(&socket, "/rpc").await {
+            return Some(tx);
+        }
+        let _ = tokio::process::Command::new(self.cli_path()?)
+            .args(["app-server", "daemon", "start"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await;
+        self.rpc.connect_unix_websocket(&socket, "/rpc").await.ok()
+    }
+
     async fn open_transport(&self) -> Result<mpsc::UnboundedSender<String>, AgentError> {
-        let tx = 'connect: {
-            #[cfg(unix)]
-            if let Some(socket) = self.socket.as_deref() {
-                if let Ok(tx) = self.rpc.connect_unix_websocket(socket, "/rpc").await {
-                    break 'connect tx;
-                }
-                if let Some(cli) = self.cli_path() {
-                    let _ = Command::new(&cli)
-                        .args(["app-server", "daemon", "start"])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status()
-                        .await;
-                    if let Ok(tx) = self.rpc.connect_unix_websocket(socket, "/rpc").await {
-                        break 'connect tx;
-                    }
-                }
+        #[cfg(unix)]
+        let daemon = self.connect_daemon().await;
+        #[cfg(not(unix))]
+        let daemon = None;
+        let tx = match daemon {
+            Some(tx) => tx,
+            None => {
+                let cli = self.cli_path().ok_or_else(|| AgentError::AppNotInstalled("Codex".into()))?;
+                self.rpc.connect_stdio(&cli, &["app-server"]).await?
             }
-            let cli = self.cli_path().ok_or_else(|| AgentError::AppNotInstalled("Codex".into()))?;
-            self.rpc.connect_stdio(&cli, &["app-server"]).await?
         };
         let _ = self
             .rpc

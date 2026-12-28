@@ -15,10 +15,10 @@ use pinnace_protocol::codec::{
     HostPlatform, Integer, SessionOptions, SessionRole, StageWindow, StreamOptions, VideoCodec, decode_blob,
     decode_response, decode_video_header,
 };
-use pinnace_ffi::{Connection, Frame, Identity, Listener, PathGroup};
+use pinnace_ffi::{Connection, Frame, Identity, PathGroup};
 use pinnace_host_common::{Trust, Vault};
 
-use crate::server::Host;
+use crate::host::Pc;
 use crate::system::PasswordCheck;
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -97,14 +97,14 @@ async fn reply(connection: &Connection) -> ControlResponse {
     decode_response(frame.payload).expect("a message the spec has")
 }
 
-async fn start_host() -> (Arc<Host>, Arc<Trust>, String, u16) {
-    let identity = Identity::generate().unwrap();
-    let key = identity.key();
+async fn start_host() -> (Arc<Pc>, Arc<Trust>, String, u16) {
+    let identity = pinnace_core::identity::Identity::generate().unwrap();
+    let key = identity.key().to_owned();
     let trust = Trust::load(Arc::new(Nowhere), Arc::new(PasswordCheck(|password| password == PASSWORD)));
-    let host = Host::new(key.clone(), Arc::clone(&trust), "Test PC".into(), "tester".into());
-    let listener = Listener::bind(identity, 0).await.unwrap();
-    let port = listener.port();
-    tokio::spawn(Arc::clone(&host).serve(listener));
+    let host = Pc::new(key.clone(), Arc::clone(&trust), "Test PC".into(), "tester".into());
+    let listener = pinnace_host_common::listen(&identity, 0).await.unwrap();
+    let port = listener.local_addr().port();
+    tokio::spawn(pinnace_host_common::serve(Arc::clone(&host), listener));
     (host, trust, key, port)
 }
 

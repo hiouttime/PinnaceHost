@@ -18,9 +18,13 @@ final class StageWindows {
   private let onDisplayChanged: () -> Void
   /// A window was put on the stage, and the input focus may be on the stage with it.
   private let onPlaced: () -> Void
+  /// Told when the stage begins or stops showing a window.
+  private let onShowsWindow: (Bool) -> Void
 
   /// The window shown on the stage.
-  private var placement: WindowPlacement?
+  private var placement: WindowPlacement? {
+    didSet { if (oldValue == nil) != (placement == nil) { onShowsWindow(placement != nil) } }
+  }
   /// The windows shown before the current one. They stay on the stage, behind the current one, so showing one again only
   /// brings it forward; all go back when the last session ends.
   private var kept: [WindowPlacement] = []
@@ -58,12 +62,14 @@ final class StageWindows {
 
   init(
     stage: @escaping () -> VirtualDisplay?, tellController: @escaping (ControlResponse) -> Void,
-    onDisplayChanged: @escaping () -> Void, onPlaced: @escaping () -> Void
+    onDisplayChanged: @escaping () -> Void, onPlaced: @escaping () -> Void,
+    onShowsWindow: @escaping (Bool) -> Void
   ) {
     self.stage = stage
     self.tellController = tellController
     self.onDisplayChanged = onDisplayChanged
     self.onPlaced = onPlaced
+    self.onShowsWindow = onShowsWindow
   }
 
   /// Whether the stage shows a window.

@@ -132,13 +132,12 @@ private fun DeviceRow(device: Device, shapes: ListItemShapes, onRename: (String)
     var removing by remember { mutableStateOf(false) }
     val added = DateUtils.formatDateTime(LocalContext.current, device.addedAt, DateUtils.FORMAT_SHOW_DATE)
     ListItem(
-        // Core's DeviceKind: iPhone, iPad, Duo, Android, HarmonyOS, Mac, PC.
         leadingContent = {
             val icon = when (device.kind) {
-                0, 2 -> R.drawable.phone_iphone
-                1 -> R.drawable.tablet_mac
-                3, 4 -> R.drawable.phone_android
-                5 -> R.drawable.laptop_mac
+                "Iphone", "Duo" -> R.drawable.phone_iphone
+                "Ipad" -> R.drawable.tablet_mac
+                "Android", "Harmony" -> R.drawable.phone_android
+                "Mac" -> R.drawable.laptop_mac
                 else -> R.drawable.computer
             }
             Icon(painterResource(icon), null, tint = if (device.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)

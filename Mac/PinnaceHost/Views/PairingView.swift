@@ -6,7 +6,7 @@ import SwiftUI
 /// Inline 6-digit pairing code box shown while the pairing window is open.
 struct PairingView: View {
   let trust: DeviceTrust
-  let window: DeviceTrust.PairingWindow
+  let window: PairingWindow
   var showsHeader = true
 
   var body: some View {
@@ -26,7 +26,7 @@ struct PairingView: View {
         }
       }
       let device = window.typingClient?.name
-      if let checking = trust.awaitingPassword.last {
+      if let checking = trust.checking {
         HStack(spacing: 8) {
           ProgressView().controlSize(.small)
           Text(.Devices.verifying(name: checking.name))
@@ -55,7 +55,7 @@ struct PairingView: View {
 
 /// Six digits in two groups of three over a 30-second countdown bar.
 private struct CodeView: View {
-  let window: DeviceTrust.PairingWindow
+  let window: PairingWindow
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 0.1)) { context in

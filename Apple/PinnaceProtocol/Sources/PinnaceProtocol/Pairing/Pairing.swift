@@ -8,12 +8,11 @@ import Security
 /// screen, so being on the same network, or knowing the Mac's address, is never enough.
 ///
 /// The Mac shows a six-digit code that changes every 30 seconds (the core's `PairingGate`), which the person types on
-/// the phone after it sends `ControlRequest.requestCode(deviceName:)`. The code itself never crosses the network: the
+/// the phone. The code itself never crosses the network: the
 /// two ends prove to each other that they hold the same one with SPAKE2 over the code and both TLS keys
-/// (`answerCodeExchange` is the Mac's end), so a device in between has one guess, one chance in a million, and learns
+/// (the core runs both), so a device in between has one guess, one chance in a million, and learns
 /// nothing to try other codes against. Each code is checked once: after any attempt the Mac shows a new one. Once the
-/// code passed, the Mac asks for the password with `ControlResponse.passwordRequired`, and the phone gives it with
-/// `ControlRequest.authenticate`.
+/// code passed, the Mac asks for the password and the phone gives it.
 public enum Pairing {
   /// A fresh random value, 32 bytes unless said otherwise.
   public static func random(count: Int = 32) -> Data {
@@ -40,5 +39,4 @@ public enum Pairing {
     guard code.count == 6 else { return code }
     return "\(code.prefix(3)) \(code.suffix(3))"
   }
-
 }

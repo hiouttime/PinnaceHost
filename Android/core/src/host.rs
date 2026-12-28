@@ -1,85 +1,126 @@
+//! The device as others see it: what `hello` says of it, its preview and launcher. The connections themselves run in the
+//! shared host (`pinnace_host_common`).
+
 use std::sync::Arc;
 
 use pinnace_core::wire::UpdateStage;
-use pinnace_ffi::{Listener, UpdateRequest};
-use pinnace_host_common::agents::{AgentHub, DefaultAgentPlatform};
-use pinnace_host_common::{Connections, Trust};
-use pinnace_protocol::codec::HostUser;
+use pinnace_host_common::agents::AgentReplySink;
+use pinnace_host_common::{Common, Link, Reply, Start, missing_icons};
+use pinnace_protocol::codec::{
+    Blob, ControlResponse, Failure, HostFeature, HostInfo, HostPlatform, HostUser, LauncherContents, SessionOptions,
+    SessionRole,
+};
+use tokio::sync::mpsc;
 
 use crate::platform::{Owner, Platform};
 use crate::remote::Reach;
-use crate::session;
+use crate::session::{Event, Session};
 use crate::stage::Stage;
 
 pub struct Host {
-    pub key: String,
+    pub common: Common,
     pub computer_name: String,
     /// What started this host, for the app to say.
     pub via: String,
-    pub trust: Arc<Trust>,
     pub platform: Arc<Platform>,
-    pub connections: Arc<Connections>,
     pub reach: Arc<Reach>,
     pub stage: Arc<Stage>,
-    pub agents: Arc<AgentHub>,
 }
 
 impl Host {
     pub fn new(
-        key: String,
+        common: Common,
         computer_name: String,
         via: String,
-        trust: Arc<Trust>,
         platform: Arc<Platform>,
-        connections: Arc<Connections>,
         reach: Arc<Reach>,
     ) -> Arc<Self> {
         let stage = Stage::new(Arc::clone(&platform));
-        let agents = AgentHub::new(Arc::new(DefaultAgentPlatform));
-        agents.set_sender(connections.clone());
-        Arc::new(Host {
-            key,
-            computer_name,
-            via,
-            trust,
-            platform,
-            connections,
-            reach,
-            stage,
-            agents,
-        })
+        Arc::new(Host { common, computer_name, via, platform, reach, stage })
     }
 
-    /// Whose password a client is asked for, as it is told.
-    pub fn user(&self, owner: Owner) -> HostUser {
+    /// Whose password unlocks the device, while it is locked.
+    pub fn locked_user(&self) -> Option<HostUser> {
+        self.platform.locked_by().map(|owner| self.host_user(owner))
+    }
+
+    fn host_user(&self, owner: Owner) -> HostUser {
         HostUser { name: owner.name, picture: None, computer_name: self.computer_name.clone(), pattern: owner.pattern }
-    }
-
-    pub async fn serve(self: Arc<Self>, listener: Arc<Listener>) -> anyhow::Result<()> {
-        let updates = tokio::spawn({
-            let listener = Arc::clone(&listener);
-            async move {
-                while let Ok(request) = listener.next_update().await {
-                    tokio::spawn(refuse_update(request));
-                }
-            }
-        });
-        let accepted = async {
-            loop {
-                let connection = listener.accept().await?;
-                let (id, kill) = self.connections.welcome(connection.peer_ip());
-                tokio::spawn(session::run(Arc::clone(&self), connection, id, kill));
-            }
-        }
-        .await;
-        updates.abort();
-        accepted
     }
 }
 
-/// A phone asks this host to update itself (section 3, update stream). It updates with its app, through the device's
-/// installer, so every request is refused.
-async fn refuse_update(request: Arc<UpdateRequest>) {
-    log::info!("Refused an update request: this host updates with its app");
-    request.send(UpdateStage::Refused).await.ok();
+impl pinnace_host_common::Host for Host {
+    type Session = Session;
+
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    async fn describe(&self, key: &str) -> HostInfo {
+        HostInfo {
+            computer_name: self.computer_name.clone(),
+            platform: HostPlatform::Android,
+            version: env!("CARGO_PKG_VERSION").into(),
+            features: vec![HostFeature::Launcher, HostFeature::TextInput, HostFeature::Unlock, HostFeature::Audio],
+            agent_providers: self.common.agents.installed_providers(),
+            controller: self.stage.operating_name(key),
+            locked: self.locked_user(),
+            update: None,
+            portholes: vec![],
+        }
+    }
+
+    async fn user(&self) -> HostUser {
+        self.host_user(self.platform.owner().await)
+    }
+
+    async fn locked(&self) -> Option<HostUser> {
+        self.locked_user()
+    }
+
+    async fn preview(&self) -> Vec<u8> {
+        self.platform.preview().await
+    }
+
+    async fn launcher(&self, cached_icons: Vec<String>, reply: Reply) {
+        let contents = self.platform.launcher().await.unwrap_or_else(|| LauncherContents {
+            windows: Vec::new(),
+            dock: Vec::new(),
+            apps: Vec::new(),
+            notice: Some(Failure::Other { detail: "the device's apps couldn't be read".into() }),
+        });
+        let missing = missing_icons(&contents, cached_icons);
+        let windows: Vec<u32> = contents.windows.iter().map(|window| window.id).collect();
+        reply.control(ControlResponse::Launcher(contents));
+        for path in missing {
+            if reply.is_gone() {
+                return;
+            }
+            if let Some(png) = self.platform.icon(&path).await {
+                reply.blob(Blob::AppIcon { path, png });
+            }
+        }
+        for id in windows {
+            if reply.is_gone() {
+                return;
+            }
+            if let Some(jpeg) = self.platform.thumbnail(id).await {
+                reply.blob(Blob::WindowThumbnail { id, jpeg });
+            }
+        }
+    }
+
+    async fn begin(
+        self: Arc<Self>,
+        link: Link<Event>,
+        options: SessionOptions,
+        role: SessionRole,
+    ) -> Result<(Session, Start), Failure> {
+        Session::begin(self, link, options, role)
+    }
+
+    /// It updates with its app, through the device's installer, so every request is refused.
+    async fn update(&self, _key: String, stages: mpsc::UnboundedSender<UpdateStage>) {
+        stages.send(UpdateStage::Refused).ok();
+    }
 }

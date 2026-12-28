@@ -9,7 +9,7 @@ import PinnaceProtocol
 private let log = Logger.host("Tailscale")
 
 /// Embedded userspace Tailscale / Headscale node on the Mac: signs in without installing a system extension or
-/// occupying macOS VPN, attaches to `RelayServer`'s listener, and keeps the node's keys and assigned VIP in Keychain.
+/// occupying macOS VPN, attaches to `RelayListener`, and keeps the node's keys and assigned VIP in Keychain.
 @Observable
 final class TailscaleAccess {
   enum Phase: Equatable {

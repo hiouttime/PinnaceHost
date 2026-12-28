@@ -51,6 +51,10 @@ pub const QUIC_HEAD_START: Duration = Duration::from_millis(300);
 /// How long a `Listener` gives a client's TLS handshake and preamble (section 6, limits).
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const QUEUE: usize = 64;
+/// How long pictures may queue on their way to the peer before the encoder waits.
+const VIDEO_QUEUE: Duration = Duration::from_millis(100);
+/// The least that may be on the way whatever the bitrate: a picture or two of a moving screen.
+const VIDEO_ROOM_FLOOR: usize = 48 << 10;
 /// A frame from the peer, with how long it took to arrive, from its first byte to its last (zero but for video), and how
 /// many datagrams the peer sent before it that never arrived (zero but for QUIC's audio).
 type Received = Result<(Frame, Duration, u32), Error>;
@@ -316,13 +320,24 @@ impl Sender {
         }
     }
 
-    /// The round trip above the path's shortest, which a queue on the path raises, seen here before the peer's reports
-    /// show it. `None` on the stream carrier.
-    pub fn path_queue(&self) -> Option<Duration> {
+    /// The round trip above the path's shortest in milliseconds, which a queue on the path raises, seen here before the
+    /// peer's reports show it. `None` on the stream carrier.
+    pub fn path_queue_ms(&self) -> Option<u32> {
+        self.path_queue().map(|queue| u32::try_from(queue.as_millis()).unwrap_or(u32::MAX))
+    }
+
+    fn path_queue(&self) -> Option<Duration> {
         match &self.inner.route {
             Route::Stream(_) => None,
             Route::Quic(route) => Some(route.queue()),
         }
+    }
+
+    /// How large `video_in_flight` may grow before an encoder at `bitrate` waits, so that what the peer sees stays
+    /// current: what the link carries in a round trip with nothing queued, and in `VIDEO_QUEUE`.
+    pub fn video_room(&self, bitrate: u64) -> usize {
+        let round_trip = self.rtt().unwrap_or_default().saturating_sub(self.path_queue().unwrap_or_default());
+        VIDEO_ROOM_FLOOR.max(((round_trip + VIDEO_QUEUE).as_millis() as u64 * bitrate / 8000) as usize)
     }
 
     /// `Connection::admit`, for a task that sends while another waits in `recv`.

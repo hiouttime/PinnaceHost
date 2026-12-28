@@ -37,13 +37,12 @@ pub async fn run(trust: Arc<Trust>, key: String, computer_name: String, port: u1
         }
     };
     let host = local_name(&computer_name);
-    let mut open = trust.subscribe_open();
+    let mut window = trust.subscribe_window();
     let mut registered: Option<String> = None;
     loop {
-        let is_open = *open.borrow_and_update();
+        let is_open = window.borrow_and_update().is_some();
         match (is_open, &registered) {
-            // Registering it again replaces what it said before.
-            (true, _) => {
+            (true, None) => {
                 let addresses = [vec![host.clone()], published_addresses()].concat().join(",");
                 let properties = HashMap::from([("key".to_owned(), key.clone()), ("addresses".to_owned(), addresses)]);
                 let info = ServiceInfo::new(SERVICE, &computer_name, &format!("{host}."), "", port, Some(properties))
@@ -66,7 +65,7 @@ pub async fn run(trust: Arc<Trust>, key: String, computer_name: String, port: u1
             _ => {}
         }
         tokio::select! {
-            changed = open.changed() => if changed.is_err() { break },
+            changed = window.changed() => if changed.is_err() { break },
             () = CHOSEN.notified() => {}
         }
     }

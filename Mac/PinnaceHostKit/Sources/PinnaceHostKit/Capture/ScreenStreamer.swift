@@ -29,12 +29,8 @@ private let log = Logger.host("ScreenStreamer")
 public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
   private let displayID: CGDirectDisplayID
   private let queue: DispatchQueue
-  /// Tells how much video is on its way to the phone, and how much may be.
-  private let connection: Connection
-  private let send: (Channel, Data) -> Void
-  private let onQuality: (StreamQuality) -> Void
-  /// The encoder couldn't be made, so the stream stopped; the session reports it to the phone.
-  private let onFailure: (Failure) -> Void
+  /// Takes the stream to the phone, and tells how much video is on its way and how much may be.
+  private let link: SessionLink
   private var stream: SCStream?
   /// `stop()` was called, maybe before the capture had started.
   private var isStopped = false
@@ -92,8 +88,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var last: (frame: CVPixelBuffer, time: ContinuousClock.Instant, passes: Int)?
   /// Frames in the encoder. At two the next waits in `pending`, so one that never reported back would hold them all.
   private var encoding = 0
-  /// The next video packet's `VideoPacket.sequence`.
-  private var sequence: UInt32 = 0
   /// When the last frame went to the encoder. Capture always runs at 60 frames a second, and a lower rate is kept by
   /// skipping frames here: changing the capture's rate stalls its queue, which is the session's, for up to 100 ms.
   private var lastEncode = ContinuousClock.now - .seconds(1)
@@ -156,10 +150,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     fullChromaAllowed: Bool,
     hdrAllowed: Bool,
     queue: DispatchQueue,
-    connection: Connection,
-    send: @escaping (Channel, Data) -> Void,
-    onQuality: @escaping (StreamQuality) -> Void,
-    onFailure: @escaping (Failure) -> Void
+    link: SessionLink
   ) {
     self.displayID = displayID
     self.area = area
@@ -169,10 +160,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     self.fullChromaAllowed = fullChromaAllowed
     self.hdrAllowed = hdrAllowed
     self.queue = queue
-    self.connection = connection
-    self.send = send
-    self.onQuality = onQuality
-    self.onFailure = onFailure
+    self.link = link
     rate = RateControl(max: Int64(options.maxBitrate))
     quality = StreamQuality(
       bitrate: Int(rate.bitrate()), fps: 30, fullChroma: false, scale: 1, hdr: false,
@@ -207,7 +195,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // Made before the capture, so a tap that fails stops the start, and one that is freed with the start unmutes the Mac.
     let tap = SystemAudioTap(queue: queue) { [weak self] buffer in
       guard let self, options.audio else { return }
-      self.audio?.encode(buffer).forEach { self.send(.audio, $0) }
+      self.audio?.encode(buffer).forEach { self.link.sendAudio(packet: $0) }
     }
     try tap.start()
     let filter = displayFilter(shown)
@@ -240,7 +228,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       if needsReconfigure { reconfigure() }
       systemAudio = tap
       audio = AudioEncoder()
-      onQuality(quality)
+      link.control(response: .quality(quality))
       let timer = DispatchSource.makeTimerSource(queue: queue)
       timer.setEventHandler { [weak self] in self?.tick() }
       self.timer = timer
@@ -318,7 +306,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
         try await stream.startCapture()
       } catch {
         log.error("Capture didn't start again: \(error.localizedDescription, privacy: .public)")
-        self?.queue.async { [weak self] in self?.onFailure(.other(detail: "The Mac couldn't show its display again")) }
+        self?.queue.async { [weak self] in self?.link.fail(failure: .other(detail: "The Mac couldn't show its display again")) }
       }
     }
   }
@@ -332,7 +320,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       self?.queue.async { [weak self] in
         // Another screen is shown by now, or it turned once more.
         guard let self, self.device?.screen === device.screen, self.device?.orientation == device.orientation else { return }
-        send(.blob, body.encode())
+        link.blob(blob: body)
       }
     }
   }
@@ -380,7 +368,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   public func report(_ report: ReceiverReport) {
     second.delay = report.queueDelay
     second.link = report.capacity ?? second.link
-    change(rate.report(report: report, pathQueueMs: connection.pathQueueMs()))
+    change(rate.report(report: report, pathQueueMs: link.pathQueueMs()))
   }
 
   // MARK: SCStreamOutput
@@ -438,7 +426,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private func sourceChanged() {
     quality = ladder(for: quality.bitrate)
     rate.restarted()
-    onQuality(quality)
+    link.control(response: .quality(quality))
   }
 
   private func tick() {
@@ -494,14 +482,14 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private func encodePending() {
     let now = ContinuousClock.now
     guard let frame = pending else { return }
-    let onTheWay = connection.videoInFlight()
+    let onTheWay = link.videoInFlight()
     second.onTheWay = max(second.onTheWay, onTheWay)
     // At the capture's full 60 fps `SCStream` already paces frames at 1/60 s, so gating again at 13.3 ms only turns
     // slight compositor jitter into beat-frequency holds.
     let pace = (quality.fps >= 15 ? 0.8 : 0.98) / Double(quality.fps)
     let hold: Skip? = if quality.fps < 60 && now - lastEncode < .seconds(pace) { .pacing }
       else if encoding >= 2 { .encoder }
-      else if onTheWay >= connection.videoRoom(bitrate: Int64(quality.bitrate)) { .network }
+      else if onTheWay >= link.videoRoom(bitrate: Int64(quality.bitrate)) { .network }
       else { nil }
     if let hold {
       held = hold
@@ -540,7 +528,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
           needsKeyframe = needsKeyframe || keyframe
           return
         }
-        guard status == noErr, var packet else {
+        guard status == noErr, let packet else {
           #if arch(x86_64)
           if status == kVTPropertyNotSupportedErr, !useIntelGPUEncoder {
             log.notice("Default HEVC encoder failed with \(status); switching to Intel GPU encoder")
@@ -554,16 +542,13 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
           needsKeyframe = true
           return
         }
-        // Numbered as it leaves, in the order it is sent: two pictures may be in the encoder at once.
-        packet.sequence = sequence
-        sequence &+= 1
         second.frames += 1
         second.took[.encode, default: []].append(took)
         if packet.keyframe { second.keyframes += 1 }
-        let encoded = packet.encode()
-        sent.bytes += encoded.count
-        rate.sent(bytes: Int64(encoded.count))
-        send(.video, encoded)
+        sent.bytes += packet.nalUnits.count
+        rate.sent(bytes: Int64(packet.nalUnits.count))
+        // Refused while two pictures wait already: the ones after it build on it.
+        if !link.sendVideo(keyframe: packet.keyframe, units: packet.nalUnits) { needsKeyframe = true }
       }
     }
     // `hevc.gva` holds two frames before it emits the first, so each frame is flushed through it to come out now.
@@ -585,7 +570,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     guard let session = makeSession(width: format.width, height: format.height) else {
       log.error("No HEVC encoder for \(format.width)x\(format.height)")
       // Without an encoder every frame would be dropped in silence, so the phone is told and the stream stops.
-      onFailure(.other(detail: "The Mac couldn't start its video encoder"))
+      link.fail(failure: .other(detail: "The Mac couldn't start its video encoder"))
       stop()
       return nil
     }
@@ -674,7 +659,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     if next.fps != old.fps { scheduleTicks() }
     if let encoder { followQuality(encoder.session) }
     if reshaped { reconfigure() }
-    onQuality(next)
+    link.control(response: .quality(next))
   }
 
   /// Gives the encoder the stream's frame rate and bitrate, and keeps any `frameSpread` frame intervals to half of what

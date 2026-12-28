@@ -216,7 +216,7 @@ data class HostState(
                     Device(
                         key = it.getString("key"),
                         name = if (it.isNull("custom_name")) it.getString("name") else it.getString("custom_name"),
-                        kind = it.getInt("kind"),
+                        kind = it.getString("kind"),
                         addedAt = it.getLong("added_at") * 1000,
                         connected = it.getString("key") in connected,
                     )
@@ -242,5 +242,5 @@ data class Pairing(
     val codePassed: Boolean,
 )
 
-/** A device the host trusts. [kind] is Core's DeviceKind; [addedAt] is in milliseconds since 1970. */
-data class Device(val key: String, val name: String, val kind: Int, val addedAt: Long, val connected: Boolean)
+/** A device the host trusts. [kind] names Core's DeviceKind; [addedAt] is in milliseconds since 1970. */
+data class Device(val key: String, val name: String, val kind: String, val addedAt: Long, val connected: Boolean)

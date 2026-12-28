@@ -24,8 +24,7 @@ final class HostModel {
   private(set) var activeSessionCount = 0
   /// Displays ColorSync keeps that aren't connected, once there are enough to make apps hang coming forward; else 0.
   private(set) var disconnectedDisplays = 0
-  private let launcher = AppLauncher()
-  private let agents = makeMacAgentHub()
+  private let apps = AppLauncher()
   /// The Mac's own displays, Dock and keyboard layout while phones use it.
   private let desk = MacDesk()
   private let pointer = StagePointer()
@@ -47,14 +46,16 @@ final class HostModel {
   @ObservationIgnored private var touchedDevice: DeviceScreen?
   /// Makes `stage` while sessions begin without one; they all wait for it.
   private var stageMaking: Task<Void, Never>?
-  /// Sessions waiting for `stage`, which leave the set if their phone goes meanwhile.
-  private var startingSessions: Set<UUID> = []
-  /// The sessions showing `stage`, with their device's key and name, empty when the Mac doesn't know it: the phones word
-  /// that themselves.
-  private var viewers: [UUID: (key: String, name: String)] = [:]
-  /// The one session operating the Mac. The others watch: their input, launches, presses and unlocking are ignored, as
-  /// two phones operating at once would fight over the pointer, the keys held and the window shown.
-  private var controller: UUID?
+  /// Sessions waiting for `stage`, by their connections; quitting gives them up.
+  private var startingSessions: Set<UInt64> = []
+  /// The sessions showing `stage`, by their connections.
+  private var sessions: [UInt64: MacSession] = [:]
+  /// Who operates the Mac, which the core keeps and tells every phone.
+  @ObservationIgnored private let viewers = SessionViewers()
+  /// The session operating the Mac, once what the last one held is let go. The others watch, and the core hears nothing
+  /// from them that acts on the Mac: two phones operating at once would fight over the pointer, the keys held and the
+  /// window shown.
+  private var controller: MacSession?
   private var pendingResize: DisplayRequest?
   private var isResizingStage = false
   /// The display of the last session to end, kept `spareTime` for the phone to come back to, as after a dropped
@@ -66,10 +67,10 @@ final class HostModel {
   /// Whether the screen was locked when the first session began, so it is locked again when the last one ends.
   private var relocks = false
   /// The phone whose dropped session keeps the stage for it to come back to, the Mac unlocked if it was: its key, and the
-  /// timer ending the hold. Only while there are no viewers; see `startHold`.
+  /// timer ending the hold. Only while there are no sessions; see `startHold`.
   private var held: (key: String, timer: Task<Void, Never>)?
   /// Whether a phone has the stage: a session runs, or a dropped one is held.
-  private var hasSessions: Bool { !viewers.isEmpty || held != nil }
+  private var hasSessions: Bool { !sessions.isEmpty || held != nil }
   /// Putting the stage away, which the next session waits for: it locks the Mac before the next one reads `relocks`.
   private var teardown: Task<Void, Never>?
   /// The stage being put away, under the privacy cover until its windows are back, which `teardown` ends.
@@ -77,7 +78,10 @@ final class HostModel {
   /// Reports the frontmost app's changes while a display session runs. Made once, so its Accessibility tree writes stay in
   /// order from one session to the next.
   @ObservationIgnored private var focusWatcher: FocusWatcher!
-  private var relayServer: RelayServer?
+  /// The relay, which the core runs; nil without this Mac's key.
+  @ObservationIgnored private var host: RelayHost?
+  @ObservationIgnored private var listener: RelayListener?
+  @ObservationIgnored private nonisolated let bridges = DeviceBridges()
   @ObservationIgnored private var afarResponder: AfarResponder?
   /// Connecting from afar on the same iCloud account via CloudKit + silent APNs pushes; nil in builds without iCloud.
   @ObservationIgnored private(set) var cloudKitChannel: CloudKitSignalChannel?
@@ -100,17 +104,16 @@ final class HostModel {
 
   /// Whether restarting now would cut someone off: a phone other than the one with `key` (any phone, for nil) has a
   /// session, a held one or a watched thread, or a session is starting or ending, or the pairing window is open.
-  func isBusy(except key: String?) async -> Bool {
+  func isBusy(except key: String?) -> Bool {
     if !startingSessions.isEmpty || teardown != nil || trust?.isPairingOpen == true { return true }
-    if viewers.values.contains(where: { $0.key != key }) || held.map({ $0.key != key }) == true { return true }
-    let watching = agents.watchingSessions()
-    return watching.contains { UUID(uuidString: $0).map { relayServer?.admittedKeys[$0] != key } ?? false }
+    if viewers.hasOther(except: key) || held.map({ $0.key != key }) == true { return true }
+    return host?.isWatched(except: key) ?? false
   }
 
   /// Keeps `ips` from phones, which get the change now rather than at the next listing.
   func hideAddresses(_ ips: Set<String>) {
     LocalMac.hiddenIPs = ips
-    relayServer?.updateAdvert()
+    listener?.updateAdvert()
     remote?.relist()
     if let trust { Task { await trust.syncAccount() } }
   }
@@ -119,18 +122,15 @@ final class HostModel {
     self.updater = updater
     trust = Identity.load(service: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".identity")
       .map(DeviceTrust.init(identity:))
-    updater.isBusy = { [weak self] key in await self?.isBusy(except: key) ?? false }
+    updater.isBusy = { [weak self] key in self?.isBusy(except: key) ?? false }
     focusWatcher = FocusWatcher { [weak self] in self?.handleFocus($0) }
-    pointerShape = PointerShape { [weak self] png in
-      guard let self, let controller else { return }
-      relayServer?.send(.cursor(png: png), to: controller)
-    }
+    pointerShape = PointerShape { [weak self] png in self?.controller?.link.blob(blob: .cursor(png: png)) }
     windows = StageWindows(
       stage: { [weak self] in self?.stage },
       tellController: { [weak self] in self?.tellController($0) },
       onDisplayChanged: { [weak self] in
-        guard let self, let stage else { return }
-        relayServer?.areaChanged(to: stage.shownArea)
+        guard let self else { return }
+        stageChanged()
         frontApp?.followFocus()
       },
       // A window the launcher opens comes onto an extended display after its app came forward.
@@ -138,11 +138,9 @@ final class HostModel {
         guard let self else { return }
         frontApp?.followFocus()
         desk.followKeyboardFocus(on: stage)
-      }
+      },
+      onShowsWindow: { [weak self] shows in self?.sessions.values.forEach { $0.link.setShowsWindow(shows: shows) } }
     )
-    agents.setSender(sink: AgentEventSinkBox { [weak self] response in
-      Task { @MainActor [weak self] in self?.relayServer?.broadcastAdmitted(response) }
-    })
     // Accessibility and Screen Recording are asked for in the setup window, not here.
     Task.detached(priority: .utility) { TouchBarSymbols.prepare() }
     relayFailure = trust == nil ? .keyUnavailable : nil
@@ -150,12 +148,12 @@ final class HostModel {
     // can connect.
     MicrophoneFeed.shared.restoreInput()
     if let trust {
-      startRelay(trust: trust)
+      serve(trust)
       tailscale = TailscaleAccess { [weak self] node in
-        self?.relayServer?.setTailnet(node)
+        self?.listener?.setTailnet(node)
       }
       let responder = AfarResponder { [weak self] agent, ufrag, pwd in
-        try await self?.relayServer?.answer(agent, remoteUfrag: ufrag, remotePwd: pwd)
+        try await self?.listener?.answer(agent, remoteUfrag: ufrag, remotePwd: pwd)
       }
       afarResponder = responder
       if let container = trust.containerIdentifier {
@@ -188,14 +186,15 @@ final class HostModel {
     }
     Task {
       for await _ in DistributedNotificationCenter.default().notifications(named: ScreenLock.didLock) {
-        relayServer?.broadcast(.screenLock(user: await LocalMac.user()))
+        let user = await LocalMac.user()
+        broadcast(.screenLock(user: user))
         // A lock that isn't ours, by the user or the screen saver, ends a hold; the Mac is locked already.
         endHold(because: "screen locked")
       }
     }
     Task {
       for await _ in DistributedNotificationCenter.default().notifications(named: ScreenLock.didUnlock) {
-        relayServer?.broadcast(.screenLock(user: nil))
+        broadcast(.screenLock(user: nil))
       }
     }
     Task {
@@ -209,7 +208,8 @@ final class HostModel {
     HostAppDelegate.beforeQuit = { [weak self] in
       guard let self, !startingSessions.isEmpty || hasSessions || teardown != nil else { return nil }
       return Task {
-        for id in self.startingSessions.union(self.viewers.keys) { await self.endSession(id: id, deliberate: true) }
+        self.startingSessions = []
+        for id in self.sessions.keys { self.endSession(id, left: true) }
         self.endHold(because: "quit")
         await self.teardown?.value
         for porthole in portholes { await porthole.finish() }
@@ -217,10 +217,16 @@ final class HostModel {
     }
   }
 
-  /// Shows session `id` the stage, making it first, or reusing the display a session left a moment ago, and blacks the
-  /// Mac's displays out. With `.control` the session operates the Mac from now on, and the one that did watches.
-  func beginSession(id: UUID, options: SessionOptions, role: SessionRole, key: String) async throws -> RelayServer.SessionStart {
-    guard CGPreflightScreenCaptureAccess() else { throw HostFailure.screenRecording }
+  /// Begins a session on `link` showing the stage, making it first, or reusing the display a session left a moment ago,
+  /// and blacks the Mac's displays out. With `.control` the session operates the Mac from now on, and the one that did
+  /// watches.
+  func begin(link: SessionLink, options requested: SessionOptions, role: SessionRole) async throws(SessionError) -> BegunSession {
+    // What the decoders here play: HEVC video and AAC-ELD sound, the only codecs this Mac encodes.
+    guard requested.videoCodecs.contains(.hevc), requested.audioCodecs.contains(.aacEld) else {
+      throw .Failed(failure: .unsupportedCodecs)
+    }
+    guard CGPreflightScreenCaptureAccess() else { throw .Failed(failure: .screenRecording) }
+    let (id, key, options) = (link.id(), link.key(), requested.sentByThisMac)
     startingSessions.insert(id)
     defer { startingSessions.remove(id) }
     // Another phone's hold ends first, locking the Mac: a phone that didn't hold it has to unlock it.
@@ -246,17 +252,10 @@ final class HostModel {
       stageMaking = making
       await making.value
     }
-    guard let stage else { throw HostFailure.virtualDisplay }
-    // The session ended while the stage was made, and `endSession` found nothing to end: left in, the stage would keep
-    // the privacy screen up for good, if no other session shows it.
+    guard let stage else { throw .Failed(failure: .virtualDisplay) }
+    // Quitting gave the session up while the stage was made.
     guard startingSessions.contains(id) else {
-      // A stage a hold keeps stays up for the phone that held it.
-      if !hasSessions, startingSessions.isEmpty {
-        self.stage = nil
-        keepSpare(stage)
-        applyPrivacyScreen()
-      }
-      throw CancellationError()
+      throw .Failed(failure: .virtualDisplay)
     }
     if !hasSessions {
       pointerHome = CGEvent(source: nil)?.location
@@ -265,54 +264,56 @@ final class HostModel {
     }
     // The phone held for is back: the Mac stays as it is, and its hold ends here, without a lock.
     releaseHold()
-    viewers[id] = (key, trust?.displayName(for: key, fallback: "") ?? "")
-    activeSessionCount = viewers.count
-    // Told to the others now, and to this one with `sessionReady`.
-    if role == .control { takeControl(for: id) }
+    let session = MacSession(link: link, model: self, options: options, stage: stage)
+    sessions[id] = session
+    activeSessionCount = sessions.count
+    link.setShowsWindow(shows: windows.showsWindow)
     applyPrivacyScreen()
-    return RelayServer.SessionStart(
-      displayID: stage.id, display: stage.viewport, area: stage.shownArea,
-      highDynamicRange: stage.highDynamicRange, desktop: stage.desktop, controller: controller(seenBy: id),
-      showsWindow: windows.showsWindow, closeButton: windows.closeButton, cursor: pointerShape.png
+    return BegunSession(
+      session: session, display: stage.viewport, videoCodec: .hevc, audioCodec: .aacEld,
+      controller: viewers.join(link: link, operate: role == .control)
     )
   }
 
-  /// Makes session `id` the one operating the Mac, and tells every session.
-  private func takeControl(for id: UUID) {
-    guard viewers[id] != nil, controller != id else { return }
+  /// The phone heard its session's start, and gets what the frontmost app shows.
+  func sessionStarted(_ link: SessionLink) async {
+    await frontApp?.sync(to: link)
+  }
+
+  /// Makes `session` the one operating the Mac, or takes the Mac from it. The core tells the phones.
+  private func operate(_ session: MacSession, _ operating: Bool) {
+    guard operating || controller === session else { return }
     // Whatever the last one held would stay held, under the new one's fingers.
     pointer.releaseButtons()
     keys.releaseModifiers()
     touchedDevice?.end()
-    controller = id
-    announceController()
+    controller = operating ? session : nil
+    guard operating else { return pendingResize = nil }
     tellController(.stageWindow(.closeButton(rect: windows.closeButton)))
-    // A session just starting hears of it with `sessionReady`, from `SessionStart.cursor`.
     pointerShape.handOver()
     // The new one's keyboard follows the input focus is in, which it has not been told of.
     frontApp?.handOverTextInput()
     authPrompt?.handOver()
   }
 
-  private func announceController() {
-    viewers.keys.forEach { id in
-      relayServer?.send(.controller(controller: controller(seenBy: id), showsWindow: windows.showsWindow), to: id)
-    }
-  }
-
-  private func controller(seenBy id: UUID) -> Controller {
-    guard let controller else { return .nobody }
-    return controller == id ? .you : .other(name: viewers[controller]?.name ?? "")
-  }
-
   /// Sends what only the operating session acts on: its window closing, a window coming in its place, the input focus.
   private func tellController(_ response: ControlResponse) {
-    guard let controller else { return }
-    relayServer?.send(response, to: controller)
+    controller?.link.control(response: response)
   }
 
-  func resize(session id: UUID, to display: DisplayRequest) async {
-    guard id == controller, stage != nil else { return }
+  /// Sends what every session shows.
+  private func broadcast(_ response: ControlResponse) {
+    sessions.values.forEach { $0.link.control(response: response) }
+  }
+
+  /// Tells every stream that the part of the stage it shows changed, so it crops `SCStream` anew.
+  private func stageChanged() {
+    guard let stage else { return }
+    sessions.values.forEach { $0.stageChanged(to: stage.shownArea, desktop: stage.desktop) }
+  }
+
+  private func resize(to display: DisplayRequest) async {
+    guard stage != nil else { return }
     pendingResize = display
     guard !isResizingStage else { return }
     isResizingStage = true
@@ -324,35 +325,23 @@ final class HostModel {
       guard pendingResize == nil else { continue }
       applyPrivacyScreen()
       await windows.stageResized()
-      relayServer?.displayResized(to: stage.viewport, area: stage.shownArea, desktop: stage.desktop)
+      stageChanged()
+      broadcast(.display(stage.viewport))
       frontApp?.followFocus()
     }
   }
 
   /// Ends session `id`. When the last one ends, its stage is put away: the windows back, and the Mac locked if a phone had
-  /// unlocked it. A phone that dropped rather than left (not `deliberate`) holds that Mac for `holdTime` instead.
-  func endSession(id: UUID, deliberate: Bool) async {
-    await agents.endSession(sessionId: id.uuidString)
-    guard let viewer = viewers.removeValue(forKey: id) else {
-      startingSessions.remove(id)
-      return
-    }
-    activeSessionCount = viewers.count
-    if controller == id {
-      controller = nil
-      pendingResize = nil
-      // A phone gone mid-drag or with a modifier down would leave it held, and the Mac's own clicks and typing with it.
-      pointer.releaseButtons()
-      keys.releaseModifiers()
-      touchedDevice?.end()
-      announceController()
-    }
-    guard viewers.isEmpty, stage != nil else { return }
-    if !deliberate, !ScreenLock.isLocked {
-      startHold(key: viewer.key)
-      return
-    }
-    putStageAway(because: deliberate ? "left" : "dropped")
+  /// unlocked it. A phone that dropped rather than left (not `left`) holds that Mac for `holdTime` instead.
+  func endSession(_ id: UInt64, left: Bool) {
+    guard let session = sessions.removeValue(forKey: id) else { return }
+    activeSessionCount = sessions.count
+    // A phone gone mid-drag or with a modifier down would leave it held, and the Mac's own clicks and typing with it.
+    operate(session, false)
+    viewers.leave(id: id)
+    guard sessions.isEmpty, stage != nil else { return }
+    if !left, !ScreenLock.isLocked { return startHold(key: session.link.key()) }
+    putStageAway(because: left ? "left" : "dropped")
   }
 
   /// Takes the stage off the Mac's displays now and the windows back to the Mac's own. The privacy cover stays up until
@@ -435,11 +424,7 @@ final class HostModel {
   private func startFrontWatch() {
     frontApp = FrontAppFeed(
       stageArea: { [weak self] in self?.stage?.area },
-      // Every caller of these replies runs on the main actor, so the sends stay in the order they were made.
-      broadcast: Reply(
-        control: { [weak self] response in MainActor.assumeIsolated { self?.relayServer?.broadcast(response) } },
-        blob: { [weak self] blob in MainActor.assumeIsolated { self?.relayServer?.broadcast(blob) } }
-      ),
+      sessions: { [weak self] in self?.sessions.values.map(\.link) ?? [] },
       tellController: { [weak self] in self?.tellController($0) }
     )
     authPrompt = AuthPromptFeed(tellController: { [weak self] in self?.tellController($0) })
@@ -494,7 +479,7 @@ final class HostModel {
       try? await Task.sleep(for: Self.spareTime)
       guard !Task.isCancelled else { return }
       spareDisplay = nil
-      guard viewers.isEmpty else { return }
+      guard sessions.isEmpty else { return }
       desk.letSleep()
     }
   }
@@ -512,148 +497,113 @@ final class HostModel {
     )
   }
 
-  /// Answers the phone's requests once its session is ready. Every case is named in both switches, so a request added to
-  /// the protocol doesn't build until it has been decided who may make it and what answers it.
-  func handleControl(_ request: ControlRequest, from id: UUID, reply: Reply) async {
+  /// Does what a phone asks once its session began. The core has heard only the operating one's acts on the Mac, and
+  /// answered what isn't a session's.
+  func handle(_ request: ControlRequest, from link: SessionLink) async {
     switch request {
-    // A Dock menu shows on the Mac as it is read, so only the operating session opens one.
-    case .leaveTextInput, .stage(.openApp), .stage(.showWindow), .stage(.closeWindow),
-      .menu(.press), .menu(.fetch(source: .dock)), .touchBar(.press), .touchBar(.setValue),
-      .unlock, .setPasteboard:
-      guard id == controller else { return }
-    case .agent(.threads), .agent(.models),
-      .agent(.thread(_, _, .watch)), .agent(.thread(_, _, .unwatch)), .agent(.thread(_, _, .fetchImage)):
-      break
-    case .agent(.start), .agent(.thread):
-      // Headless admitted connections act directly; in a display session only the operating session acts.
-      if viewers[id] != nil { guard id == controller else { return } }
     case .takeControl:
-      return takeControl(for: id)
-    // Reads, which any session may make. A porthole tells its own reads from the rest.
-    case .stage(.launcher), .menu(.fetch(source: .bar)), .touchBar(.fetch), .porthole:
-      break
-    case .admission, .fetchPreview, .beginSession, .resizeDisplay, .requestKeyframe, .setStream, .text,
-      .captureFailed, .leave, .bridgeDevice:
-      // The relay session's own; it never hands them on.
-      return
-    case .stage(.appInfo):
-      // An Android device's page about an app, which a Mac has none of.
-      return
-    }
-    switch request {
-    case .stage(.launcher(let cachedIcons)):
-      let start = ContinuousClock.now
-      let contents = await launcher.contents()
-      reply(.launcher(contents))
-      log.notice("Launcher listed \(contents.windows.count) windows, \(contents.apps.count) apps in \(ContinuousClock.now - start, privacy: .public)")
-      // The icons, in the launcher's order from the top: the windows' apps, the Dock, the grid. The window previews,
-      // slower to capture and larger, come after, and each window shows its app's icon until its own arrives.
-      var seen = Set(cachedIcons)
-      let paths = contents.windows.compactMap(\.appPath) + contents.dock.map(\.path) + contents.apps.map(\.path)
-      let missing = paths.filter { seen.insert($0).inserted }
-      await launcher.icons(missing) { reply.blob(.appIcon(path: $0, png: $1)) }
-      log.notice("Launcher sent \(missing.count) icons by \(ContinuousClock.now - start, privacy: .public)")
-      await launcher.thumbnails(contents.windows.map(\.id)) { reply.blob(.windowThumbnail(id: $0, jpeg: $1)) }
-      log.notice("Launcher sent window previews by \(ContinuousClock.now - start, privacy: .public)")
+      viewers.takeControl(id: link.id())
+    case .resizeDisplay(let display):
+      await resize(to: display)
     case .leaveTextInput:
       await frontApp?.leaveTextInput()
     case .stage(.openApp(let path)):
-      await windows.open(appAt: path, reply: reply.control)
+      await windows.open(appAt: path, reply: link.control(response:))
     case .stage(.showWindow(let windowID)):
-      await windows.show(window: windowID, reply: reply.control)
+      await windows.show(window: windowID, reply: link.control(response:))
     case .stage(.closeWindow(let windowID)):
       do throws(LaunchError) {
         guard let windowID else {
           return try await windows.closeActiveWindow()
         }
-        guard try await launcher.close(window: windowID) else {
-          return reply(.actionFailed(failure: .stillOpen))
+        guard try await apps.close(window: windowID) else {
+          return link.control(response: .actionFailed(failure: .stillOpen))
         }
-        reply(.launcher(await launcher.contents()))
+        link.control(response: .launcher(await apps.contents()))
       } catch {
-        reply(.actionFailed(failure: Failure(error)))
+        link.control(response: .actionFailed(failure: Failure(error)))
       }
     case .unlock(let password, let target):
       // Checked first, so a wrong password is never typed into the lock screen or the Mac's prompt, and only as often as a
       // new phone's is.
-      guard let key = viewers[id]?.key, let isRight = await trust?.unlockPassword(password, isRightFrom: key) else {
-        return reply(.unlockFailed(reason: .tooManyAttempts))
+      if let failure = await trust?.core.checkUnlock(key: link.key(), password: password) {
+        return link.control(response: .unlockFailed(reason: failure))
       }
-      guard isRight else { return reply(.unlockFailed(reason: .wrongPassword)) }
       switch target {
       case .screen:
         // Typed, the screen's own unlock goes out to every phone as `screenLock`, however long the Mac takes. Only one
         // that wasn't locked any more is answered here, which no notification would tell.
         guard await ScreenLock.unlock(typing: password) else { return }
-        reply(.screenLock(user: nil))
+        link.control(response: .screenLock(user: nil))
       case .prompt:
         // Typed in, the prompt going away is the answer: `AuthPromptFeed` tells the phone when it does.
-        guard await AuthPromptDialog.enterPassword(password) else { return reply(.unlockFailed(reason: .promptGone)) }
+        guard await AuthPromptDialog.enterPassword(password) else { return link.control(response: .unlockFailed(reason: .promptGone)) }
       }
     case .menu(.fetch(source: .dock(let path))):
       let source = MenuSource.dock(path: path)
       do throws(MenuBarError) {
-        reply(.menu(source: source, items: try await DockMenuReader().items(ofAppAt: path), failure: nil))
+        link.control(response: .menu(source: source, items: try await DockMenuReader().items(ofAppAt: path), failure: nil))
       } catch {
-        reply(.menu(source: source, items: [], failure: Failure(error)))
+        link.control(response: .menu(source: source, items: [], failure: Failure(error)))
       }
     case .menu(.press(source: .dock(let path), let item)):
-      await windows.pressDockMenuItem(item, ofAppAt: path, reply: reply.control)
+      await windows.pressDockMenuItem(item, ofAppAt: path, reply: link.control(response:))
     case .menu(let menuRequest):
       guard let response = await frontApp?.menuResponse(to: menuRequest) else { return }
-      reply(response)
+      link.control(response: response)
     case .setPasteboard(let text):
       pasteboard?.write(text)
     case .touchBar(.fetch):
-      await frontApp?.fetchTouchBar(reply: reply)
+      await frontApp?.fetchTouchBar(for: link)
     case .touchBar(.press(let processIdentifier, let path)):
-      await frontApp?.pressTouchBarItem(at: path, in: processIdentifier, reply: reply)
+      await frontApp?.pressTouchBarItem(at: path, in: processIdentifier, for: link)
     case .touchBar(.setValue(let processIdentifier, let path, let value)):
-      await frontApp?.setTouchBarValue(value, at: path, in: processIdentifier, reply: reply)
-    case .agent(let command):
-      let iconPaths = await agents.handle(
-        sessionId: id.uuidString,
-        command: command,
-        reply: AgentReplyBox(reply.control, reply.blob)
-      )
-      if !iconPaths.isEmpty {
-        await launcher.icons(iconPaths) { reply.blob(.appIcon(path: $0, png: $1)) }
-      }
+      await frontApp?.setTouchBarValue(value, at: path, in: processIdentifier, for: link)
     case .porthole(let porthole, let message):
-      portholes.first { $0.info.id == porthole }?.receive(message, from: id, operating: id == controller)
-    case .takeControl, .admission, .fetchPreview, .beginSession, .resizeDisplay, .requestKeyframe, .setStream,
-      .text, .captureFailed, .leave, .bridgeDevice, .stage(.appInfo):
-      // Answered above, or the relay session's own.
+      let operating = controller?.id == link.id()
+      portholes.first { $0.info.id == porthole }?.receive(message, from: link.id(), operating: operating)
+    case .admission, .fetchPreview, .beginSession, .captureFailed, .leave, .bridgeDevice, .agent, .stage(.launcher):
+      // The core's own.
+      break
+    case .requestKeyframe, .setStream, .text:
+      // The session's own.
+      break
+    case .stage(.appInfo):
+      // An Android device's page about an app, which a Mac has none of.
       break
     }
   }
 
-  /// Applies the phone's input to the Mac, from the phone operating it only.
-  func handleInput(_ input: RelayInput, from id: UUID) {
-    guard id == controller else { return }
-    switch input {
-    case .event(.pointer(let x, let y, let buttons)):
+  /// Applies what a phone does to the Mac, if it is still the one operating it.
+  func take(_ act: MacSession.Act, from id: UInt64) {
+    guard let session = sessions[id] else { return }
+    if case .operate(let operating) = act { return operate(session, operating) }
+    guard session === controller else { return }
+    switch act {
+    case .operate:
+      break
+    case .input(.pointer(let x, let y, let buttons)):
       guard let area = stage?.area else { return }
       // A click doesn't always move focus in a way Accessibility tells, so each click looks again.
       if let tap = pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons) {
         frontApp?.followFocus(tapped: tap)
       }
-    case .event(.scroll(let x, let y, let dx, let dy, let phase)):
+    case .input(.scroll(let x, let y, let dx, let dy, let phase)):
       guard let stage else { return }
       pointer.scroll(x: x, y: y, dx: dx, dy: dy, phase: phase, on: stage)
-    case .event(.magnify(let x, let y, let amount, let phase)):
+    case .input(.magnify(let x, let y, let amount, let phase)):
       guard let area = stage?.area else { return }
       pointer.magnify(x: x, y: y, amount: amount, phase: phase, in: area)
+    case .input(.key(let keysym, let down)):
+      keys.key(keysym, down: down)
+    case .input(.touch):
+      // Comes as `.touch`, with the screen it is on.
+      break
     case .touch(let screen, let finger, let phase, let x, let y):
       touchedDevice = screen
       screen.touch(finger: finger, phase: phase, x: x, y: y)
     case .touchesEnded(let screen):
       screen.end()
-    case .event(.touch):
-      // Comes as `.touch`, with the screen it is on.
-      break
-    case .event(.key(let keysym, let down)):
-      keys.key(keysym, down: down)
     case .text(let text):
       keys.type(text)
     }
@@ -661,81 +611,83 @@ final class HostModel {
     pointerShape.check()
   }
 
-  private func startRelay(trust: DeviceTrust) {
-    // A relay that can't start says why through onStateChange.
-    let server = RelayServer(
-      trust: trust,
-      capabilities: { [weak self] key in
-        // A device coming back, as after a dropped connection, takes over from itself without being asked.
-        let operating = self?.controller.flatMap { self?.viewers[$0] }
-        let installed = self?.agents.installedProviders() ?? []
-        return HostInfo(
-          computerName: LocalMac.name, platform: .macos,
-          version: HostUpdater.currentVersion,
-          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera, .files]
-            + (MicrophoneFeed.isInstalled ? [.microphone] : []),
-          agentProviders: installed,
-          controller: operating?.key == key ? nil : operating?.name,
-          locked: ScreenLock.isLocked ? await LocalMac.user() : nil,
-          update: self?.updater.availableVersion,
-          portholes: portholes.filter(\.isAvailable).map(\.info)
-        )
-      },
-      onBeginSession: { [weak self] id, options, role, key in
-        guard let self else { throw CancellationError() }
-        return try await self.beginSession(id: id, options: options, role: role, key: key)
-      },
-      onSessionReady: { [weak self] _, reply in await self?.frontApp?.sync(to: reply) },
-      onResize: { [weak self] id, display in await self?.resize(session: id, to: display) },
-      onEndSession: { [weak self] id, deliberate in await self?.endSession(id: id, deliberate: deliberate) },
-      onInput: { [weak self] id, input in self?.handleInput(input, from: id) },
-      onControl: { [weak self] id, request, reply in await self?.handleControl(request, from: id, reply: reply) },
-      onUpdate: { [weak self] key, report in await self?.updater.installFromClient(requester: key, report: report) },
-      onStateChange: { [weak self] port, failure in
-        self?.relayPort = port
-        self?.relayFailure = failure
+  private func serve(_ trust: DeviceTrust) {
+    let host = RelayHost(identity: trust.identity, trust: trust.core, agents: MacAgentPlatform(), platform: self)
+    let listener = RelayListener(key: trust.identity.key())
+    (self.host, self.listener) = (host, listener)
+    trust.onPairingWindowChanged = { listener.advertise(pairing: $0) }
+    Task {
+      do {
+        try await listener.serve(host, identity: trust.identity) { relayPort = $0 }
+        relayPort = nil
+      } catch {
+        relayFailure = .listener(detail: error.localizedDescription)
       }
+    }
+  }
+}
+
+/// What the core asks of this Mac for the phones it connects.
+extension HostModel: HostPlatform {
+  func describe(key: String) async -> HostInfo {
+    HostInfo(
+      computerName: LocalMac.name, platform: .macos,
+      version: HostUpdater.currentVersion,
+      features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera, .files]
+        + (MicrophoneFeed.isInstalled ? [.microphone] : []),
+      agentProviders: [],
+      controller: viewers.operatingName(key: key),
+      locked: await locked(),
+      update: updater.availableVersion,
+      portholes: portholes.filter(\.isAvailable).map(\.info)
     )
-    relayServer = server
-    server.start()
-  }
-}
-
-private final class AgentEventSinkBox: AgentEventSink, Sendable {
-  private let handler: @Sendable (ControlResponse) -> Void
-  init(_ handler: @escaping @Sendable (ControlResponse) -> Void) { self.handler = handler }
-  func send(response: ControlResponse) { handler(response) }
-}
-
-private final class AgentReplyBox: AgentReplySink, Sendable {
-  private let sendControl: @Sendable (ControlResponse) -> Void
-  private let sendBlob: @Sendable (Blob) -> Void
-  init(_ control: @escaping @Sendable (ControlResponse) -> Void, _ blob: @escaping @Sendable (Blob) -> Void) {
-    sendControl = control
-    sendBlob = blob
-  }
-  func control(response: ControlResponse) { sendControl(response) }
-  func blob(blob: Blob) { sendBlob(blob) }
-}
-
-/// Why a session couldn't begin, sent to the phone as a `Failure` case.
-nonisolated enum HostFailure: Error, CustomStringConvertible {
-  case screenRecording
-  case virtualDisplay
-
-  var failure: Failure {
-    switch self {
-    case .screenRecording: .screenRecording
-    case .virtualDisplay: .virtualDisplay
-    }
   }
 
-  var message: LocalizedStringResource { failure.message }
+  func isOnAccount(key: String) async -> Bool {
+    await trust?.isOnAccount(key) ?? false
+  }
 
-  var description: String {
-    switch self {
-    case .screenRecording: "Pinnace Host lacks the Screen & System Audio Recording permission"
-    case .virtualDisplay: "Couldn't make the session's virtual display"
-    }
+  func user() async -> HostUser {
+    await LocalMac.user()
+  }
+
+  func locked() async -> HostUser? {
+    ScreenLock.isLocked ? await LocalMac.user() : nil
+  }
+
+  func preview() async -> Data {
+    await ScreenPreview.capture()
+  }
+
+  func launcher(cachedIcons: [String], reply: HostReply) async {
+    let start = ContinuousClock.now
+    let contents = await apps.contents()
+    reply.control(response: .launcher(contents))
+    log.notice("Launcher listed \(contents.windows.count) windows, \(contents.apps.count) apps in \(ContinuousClock.now - start, privacy: .public)")
+    // The window previews, slower to capture and larger, come after the icons, and each window shows its app's icon
+    // until its own arrives.
+    await icons(paths: missingIcons(contents: contents, cached: cachedIcons), reply: reply)
+    await apps.thumbnails(contents.windows.map(\.id)) { reply.blob(blob: .windowThumbnail(id: $0, jpeg: $1)) }
+    log.notice("Launcher sent its pictures by \(ContinuousClock.now - start, privacy: .public)")
+  }
+
+  func icons(paths: [String], reply: HostReply) async {
+    await apps.icons(paths) { reply.blob(blob: .appIcon(path: $0, png: $1)) }
+  }
+
+  func update(key: String, report: UpdateReport) async {
+    await updater.installFromClient(requester: key) { report.send(stage: $0) }
+  }
+
+  nonisolated func bridge(bridge: HostBridge, advert: PairingAdvert) {
+    bridges.offer(bridge, advert: advert)
+  }
+
+  nonisolated func tunnel(id: UInt64, message: TunnelMessage) {
+    bridges.receive(message, from: id)
+  }
+
+  nonisolated func unbridge(id: UInt64) {
+    bridges.leave(id)
   }
 }

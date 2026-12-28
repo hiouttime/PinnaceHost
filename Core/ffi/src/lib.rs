@@ -8,14 +8,16 @@ pinnace_protocol::uniffi_reexport_scaffolding!();
 pub mod agents;
 pub mod client;
 pub mod cloudflare;
+pub mod host;
 pub mod nat;
 pub mod trust;
 
+pub use host::RelayHost;
 pub use pinnace_protocol::{codec, rate};
 
 use std::collections::BTreeMap;
 use std::future::poll_fn;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::IpAddr;
 use std::pin::pin;
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
@@ -180,16 +182,6 @@ pub struct Frame {
 #[derive(uniffi::Object)]
 pub struct Identity(Arc<identity::Identity>);
 
-impl Identity {
-    pub fn from_core(identity: Arc<identity::Identity>) -> Arc<Self> {
-        Arc::new(Identity(identity))
-    }
-
-    pub fn core(&self) -> Arc<identity::Identity> {
-        Arc::clone(&self.0)
-    }
-}
-
 #[uniffi::export]
 impl Identity {
     #[uniffi::constructor]
@@ -221,26 +213,17 @@ impl Identity {
 #[derive(uniffi::Object)]
 pub struct Connection {
     carrier: Carrier,
-    same_tailnet_user: bool,
     peer_key: String,
-    peer_ip: String,
     sender: transport::Sender,
     connection: Mutex<Option<transport::Connection>>,
     closed: watch::Sender<bool>,
 }
 
-/// How long pictures may queue on their way to the peer before the encoder waits.
-const VIDEO_QUEUE_MS: u64 = 100;
-/// The least that may be on the way whatever the bitrate: a picture or two of a moving screen.
-const VIDEO_ROOM_FLOOR: u64 = 48 << 10;
-
 impl Connection {
     fn new(connection: transport::Connection) -> Arc<Self> {
         Arc::new(Connection {
             carrier: connection.carrier(),
-            same_tailnet_user: connection.is_same_tailnet_user(),
             peer_key: connection.peer_key().to_string(),
-            peer_ip: connection.address().ip().to_string(),
             sender: connection.sender(),
             connection: Mutex::new(Some(connection)),
             closed: watch::Sender::new(false),
@@ -259,25 +242,9 @@ impl Connection {
         self.sender.path_kind()
     }
 
-    /// Whether the connection arrived over an authenticated WireGuard session of this host's own Tailnet user.
-    pub fn is_same_tailnet_user(&self) -> bool {
-        self.same_tailnet_user
-    }
-
-    /// QUIC's round trip above the shortest it has seen, in milliseconds: a queue on the path, which the sender sees
-    /// before the phone's reports do. `None` on the stream carrier.
-    pub fn path_queue_ms(&self) -> Option<u32> {
-        self.sender.path_queue().map(|queue| u32::try_from(queue.as_millis()).unwrap_or(u32::MAX))
-    }
-
     /// The key the peer's certificate holds. A host decides admission by it.
     pub fn peer_key(&self) -> String {
         self.peer_key.clone()
-    }
-
-    /// The address the peer's packets came from, without a port. A host counts unadmitted clients by it.
-    pub fn peer_ip(&self) -> String {
-        self.peer_ip.clone()
     }
 
     /// Sends `frame` the way its channel goes on this carrier.
@@ -319,19 +286,6 @@ impl Connection {
     /// Either end calls this as the `session` phase begins, with `sessionReady`.
     pub fn enter_session(&self) {
         self.sender.enter_session();
-    }
-
-    /// The bytes of video handed to `send` that the peer hasn't acknowledged, a queue on the path among them. The
-    /// stream carrier hears of no acknowledgement and counts what it hasn't written.
-    pub fn video_in_flight(&self) -> u64 {
-        self.sender.video_in_flight() as u64
-    }
-
-    /// How large `video_in_flight` may grow before an encoder at `bitrate` waits, so that what the peer sees stays
-    /// current: what the link carries in a round trip with nothing queued, and in `VIDEO_QUEUE_MS`.
-    pub fn video_room(&self, bitrate: i64) -> u64 {
-        let round_trip = u64::from(self.rtt_ms().saturating_sub(self.path_queue_ms().unwrap_or(0)));
-        VIDEO_ROOM_FLOOR.max((round_trip + VIDEO_QUEUE_MS) * bitrate.unsigned_abs() / 8000)
     }
 
     /// Ends the connection. A `recv` waiting returns `Closed`.
@@ -577,24 +531,6 @@ impl Drop for IceAgent {
     }
 }
 
-/// An incoming `version = 0` update request accepted on a `Listener`.
-#[derive(uniffi::Object)]
-pub struct UpdateRequest {
-    request: transport::UpdateRequest,
-}
-
-#[uniffi::export]
-impl UpdateRequest {
-    pub fn peer_key(&self) -> String {
-        self.request.peer_key().to_owned()
-    }
-
-    pub async fn send(&self, stage: UpdateStage) -> Result<(), PinnaceError> {
-        on_runtime(self.request.send(stage)).await?;
-        Ok(())
-    }
-}
-
 /// A client's `version = 0` update stream reading `UpdateStage` progress from a host.
 #[derive(uniffi::Object)]
 pub struct UpdateStream {
@@ -652,32 +588,13 @@ impl Drop for UpdateStream {
     }
 }
 
-/// For a host written in Rust: runs `future` on the core's runtime, where the listener's sockets and the ICE agents
-/// that answer into it live, as the apps' calls into this crate do.
-pub fn spawn<F>(future: F) -> tokio::task::JoinHandle<F::Output>
-where
-    F: Future + Send + 'static,
-    F::Output: Send + 'static,
-{
-    RUNTIME.spawn(future)
-}
-
 /// A host's port: TCP and UDP, every address, both handed to the same admission.
 #[derive(uniffi::Object)]
 pub struct Listener {
     port: u16,
     answerer: transport::Answerer,
     listener: Mutex<Option<transport::Listener>>,
-    updates: Mutex<Option<tokio::sync::mpsc::Receiver<transport::UpdateRequest>>>,
     closed: watch::Sender<bool>,
-}
-
-impl Listener {
-    /// For a host written in Rust: opens other ways into this listener, as `answer` does for the apps; its `answer`
-    /// must be called on the core's runtime (`spawn`).
-    pub fn answerer(&self) -> transport::Answerer {
-        self.answerer.clone()
-    }
 }
 
 #[uniffi::export]
@@ -686,16 +603,11 @@ impl Listener {
     /// handshake; the host decides on it after (section 6).
     #[uniffi::constructor]
     pub async fn bind(identity: Arc<Identity>, port: u16) -> Result<Arc<Self>, PinnaceError> {
-        let config = tls::server_config(&identity.0, AcceptedKeys::Any)
-            .map_err(|error| PinnaceError::Identity { detail: error.to_string() })?;
-        let address = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
-        let mut listener = on_runtime(transport::Listener::bind(address, Arc::new(config))).await?;
-        let updates = listener.take_updates();
+        let listener = on_runtime(pinnace_host_common::listen(&identity.0, port)).await?;
         Ok(Arc::new(Listener {
             port: listener.local_addr().port(),
             answerer: listener.answerer(),
             listener: Mutex::new(Some(listener)),
-            updates: Mutex::new(updates),
             closed: watch::Sender::new(false),
         }))
     }
@@ -745,23 +657,17 @@ impl Listener {
         .await
     }
 
-    /// The next `version = 0` update request from a TLS-verified peer. `Closed` once the listener is.
-    pub async fn next_update(&self) -> Result<Arc<UpdateRequest>, PinnaceError> {
+    /// Runs `host` for every client that comes, and the update requests beside them, until `close`.
+    pub async fn serve(&self, host: Arc<RelayHost>) {
         on_runtime(async {
             let mut closed = self.closed.subscribe();
-            let mut updates = self.updates.lock().await;
-            let Some(rx) = updates.as_mut() else { return Err(PinnaceError::Closed) };
-            let request = tokio::select! {
-                request = rx.recv() => request,
-                _ = closed.wait_for(|closed| *closed) => None,
-            };
-            if *self.closed.borrow() {
-                *updates = None;
+            let Some(listener) = self.listener.lock().await.take() else { return };
+            tokio::select! {
+                () = pinnace_host_common::serve(host.adapter(), listener) => {}
+                _ = closed.wait_for(|closed| *closed) => {}
             }
-            let request = request.ok_or(PinnaceError::Closed)?;
-            Ok(Arc::new(UpdateRequest { request }))
         })
-        .await
+        .await;
     }
 
     /// Stops listening. An `accept` waiting returns `Closed`; connections already accepted go on.
@@ -769,9 +675,6 @@ impl Listener {
         self.closed.send_replace(true);
         if let Ok(mut listener) = self.listener.try_lock() {
             *listener = None;
-        }
-        if let Ok(mut updates) = self.updates.try_lock() {
-            *updates = None;
         }
     }
 }

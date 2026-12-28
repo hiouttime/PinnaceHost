@@ -1,6 +1,5 @@
 import AppKit
 import CloudKit
-import CryptoKit
 import Foundation
 import Network
 import Observation
@@ -12,47 +11,18 @@ import Security
 
 private let log = Logger.host("DeviceTrust")
 
-/// Which phones may connect: each phone that gave this Mac's login password once. A phone on this Mac's iCloud account
-/// is asked for it the first time it connects. Any other phone is turned away before anything is asked, unless the
-/// person at the Mac opened the pairing window with Add New Device, and even then it has to show it can see the Mac's
-/// screen, by typing the code the Mac shows, before it is asked: see `Pairing` and `openPairingWindow()`. The window
-/// and the password checks keep the core's rules, `PairingGate`, which the PC host keeps too.
+/// Which phones may connect, as the core keeps it (`HostTrust`): the approved ones, the pairing window and the password
+/// being checked, mirrored here for the panel. A phone on this Mac's iCloud account needs no code to pair, only the
+/// password, so this also keeps the account's directory in step.
 @Observable
 final class DeviceTrust {
-  struct Approved: Codable, Identifiable {
-    var key: String
-    var name: String
-    var kind: DeviceKind
-    var addedAt: Date
-
-    var id: String { key }
-
-    init(key: String, name: String, kind: DeviceKind = .iphone, addedAt: Date = .now) {
-      self.key = key
-      self.name = name
-      self.kind = kind
-      self.addedAt = addedAt
-    }
-  }
-
-  typealias PairingWindow = PinnaceCore.PairingWindow
-  typealias CodeAttempt = PinnaceCore.CodeAttempt
-
-  nonisolated enum Standing: Sendable {
-    /// Gave the password before: it connects at once, as a device of `kind`.
-    case approved(DeviceKind)
-    /// On this Mac's iCloud account, but hasn't given the password yet.
-    case onAccount
-    /// Has to pair first.
-    case unknown
-  }
-
-  private(set) var approved: [Approved]
-  /// User-defined custom display names keyed by `Identity.key`, covering both iCloud and manually paired devices.
-  private(set) var aliases: [String: String]
-  /// Phones whose password is being checked. Listing one doesn't let it connect, so a second connection from it
-  /// meanwhile still has to give it.
-  private(set) var awaitingPassword: [Approved] = []
+  /// The core's side, which the relay asks.
+  let core: HostTrust
+  private(set) var approved: [ApprovedDevice] = []
+  /// The phone whose password is being checked.
+  private(set) var checking: ClientInfo?
+  /// The window the panel shows, nil while it is closed, as it is unless the person at the Mac opens it.
+  private(set) var pairingWindow: PairingWindow?
   /// The devices on this Mac's iCloud account, this Mac among them.
   private(set) var accountDevices: [DeviceDirectory.Entry] = []
   /// Why the iCloud account's devices can't be read; nil once they have been.
@@ -65,14 +35,8 @@ final class DeviceTrust {
   let containerIdentifier: String?
   /// Nil in a build without the iCloud entitlement, as anyone's own build of the host is.
   private let directory: DeviceDirectory?
-  /// The gate's window as the panel shows it, read again whenever the gate may have changed it; nil while it is closed,
-  /// as it is unless the person at the Mac opens it.
-  private(set) var pairingWindow: PairingWindow?
-  /// Told whether the pairing window is open whenever it opens or closes, so the Mac's advertisement says so, and
-  /// pairings still going end when it closes.
+  /// Told whether the pairing window is open whenever it opens or closes, so the Mac's advertisement says so.
   @ObservationIgnored var onPairingWindowChanged: ((_ isOpen: Bool) -> Void)?
-  @ObservationIgnored private var windowTimer: Task<Void, Never>?
-  @ObservationIgnored private let gate = PairingGate(login: LoginWindow())
   /// The look at iCloud for an unknown key that is waiting or running, which other unknown keys share meanwhile.
   @ObservationIgnored private var accountLook: Task<Void, Never>?
   /// When the last look at iCloud for an unknown key began.
@@ -88,8 +52,7 @@ final class DeviceTrust {
 
   init(identity: Identity) {
     self.identity = identity
-    approved = Self.savedApproved()
-    aliases = UserDefaults.standard.dictionary(forKey: Self.aliasesDefaultsKey) as? [String: String] ?? [:]
+    core = HostTrust.load(vault: SealedVault(), login: LoginWindow())
     // Read from the signature rather than written here, so the open-source host names no one's container.
     let containers = SecTaskCreateFromSelf(nil).flatMap {
       SecTaskCopyValueForEntitlement($0, "com.apple.developer.icloud-container-identifiers" as CFString, nil)
@@ -97,23 +60,24 @@ final class DeviceTrust {
     containerIdentifier = containers?.first
     directory = containerIdentifier.map(DeviceDirectory.init(containerIdentifier:))
     accountFailure = directory == nil ? LocalizedStringResource.Devices.noICloudInBuild : nil
+    refresh()
+    Task { [weak self, core] in
+      while self != nil {
+        await core.changed()
+        self?.refresh()
+      }
+    }
     Task { await syncAccount() }
     watchForChanges()
   }
 
-  /// Whether `key` has already authenticated with this Mac's login password.
-  func isApproved(_ key: String) -> Bool {
-    approved.contains { $0.key == key }
-  }
-
-  /// What the phone with `key` has to do to connect. A key neither approved nor on the account looks at iCloud again
+  /// Whether the unapproved phone with `key` is on this Mac's iCloud account. A key that isn't looks at iCloud again
   /// first, for a phone that joined the account since the last look. Unknown keys that arrive while a look waits or
   /// runs share it, and looks begin at least `accountLookGap` apart: a run of unknown connections can't keep CloudKit
   /// busy, and each still gets a look of its own within seconds, so it can't crowd out a phone that just joined.
-  func standing(of key: String, sameTailnetAccount: Bool = false) async -> Standing {
-    if let kind = approved.first(where: { $0.key == key })?.kind { return .approved(kind) }
-    if sameTailnetAccount || isOnAccount(key) { return .onAccount }
-    guard directory != nil else { return .unknown }
+  func isOnAccount(_ key: String) async -> Bool {
+    if lists(key) { return true }
+    guard directory != nil else { return false }
     let look = accountLook ?? Task {
       if let lastAccountLook { try? await Task.sleep(until: lastAccountLook + Self.accountLookGap) }
       lastAccountLook = .now
@@ -127,7 +91,11 @@ final class DeviceTrust {
     if ContinuousClock.now - asked > .seconds(3) {
       log.notice("A phone waited \(ContinuousClock.now - asked, privacy: .public) for iCloud to say whether it is on the account")
     }
-    return isOnAccount(key) ? .onAccount : .unknown
+    return lists(key)
+  }
+
+  private func lists(_ key: String) -> Bool {
+    accountDevices.contains { $0.key == key }
   }
 
   private static let accountLookGap = Duration.seconds(5)
@@ -139,181 +107,41 @@ final class DeviceTrust {
   /// Lets phones this Mac doesn't know pair for the next two minutes, with new codes. It closes by itself, once a phone
   /// pairs, or once its codes ran out.
   func openPairingWindow() {
-    gate.open()
-    windowChanged()
-    windowTimer?.cancel()
-    windowTimer = Task { [weak self] in
-      // Each code shows until its time is up, and the window's end moves on once a code passed or a password was wrong.
-      while let window = self?.pairingWindow {
-        try? await Task.sleep(for: .seconds(min(window.codeUntil, window.end).timeIntervalSinceNow))
-        guard !Task.isCancelled else { return }
-        self?.windowChanged()
-      }
-    }
+    core.openPairingWindow()
+    refresh()
   }
 
   func closePairingWindow() {
-    gate.close()
-    windowChanged()
+    core.closePairingWindow()
+    refresh()
   }
 
-  /// A client asks to type a code; the panel names it. Returns why not, or nil.
-  func requestCode(_ client: ClientInfo) -> AuthenticationFailure? {
-    defer { windowChanged() }
-    return gate.requestCode(client: client)
-  }
-
-  /// Starts connection `connection`'s attempt at the code showing now. Every attempt that starts ends with
-  /// `codeAttemptFailed` or `codeAttemptPassed`, and uses its code up either way.
-  func beginCodeAttempt(connection: UUID) -> CodeAttempt {
-    defer { windowChanged() }
-    return gate.beginCodeAttempt(owner: connection.uuidString)
-  }
-
-  /// Ends an attempt that didn't pass, or was given up on. Returns whether no attempts are left; the window closed then.
-  func codeAttemptFailed(connection: UUID) -> Bool {
-    defer { windowChanged() }
-    return gate.codeAttemptFailed(owner: connection.uuidString)
-  }
-
-  /// Ends an attempt that passed every round, and keeps the window open long enough to type the password. Returns
-  /// false if it is no longer the attempt running, as after it ran out of time, or the window closed; it doesn't count
-  /// as passed then.
-  func codeAttemptPassed(connection: UUID) -> Bool {
-    defer { windowChanged() }
-    return gate.codeAttemptPassed(owner: connection.uuidString)
-  }
-
-  /// The phone whose code passed went away without giving the password: the panel shows the codes again.
-  func passwordAbandoned() {
-    gate.passwordAbandoned()
-    windowChanged()
-  }
-
-  /// A phone gives the login password: when `paired`, one whose code passed in this window, else one on this Mac's
-  /// iCloud account. Returns why not, or nil once it is let in for good.
-  ///
-  /// The login password is checked the way the login window checks it, so every wrong one counts toward locking the
-  /// account. So a password is checked only for a phone that showed it can see the Mac's screen or shares its iCloud
-  /// account, one at a time, and a few wrong ones in a row stop password checks for everyone until the Host is
-  /// relaunched; see `PairingGate`. A phone that gave a wrong one may try again in the same connection.
-  func admit(
-    key: String, client: ClientInfo, password: String, paired: Bool, sameTailnetAccount: Bool = false
-  ) async -> AuthenticationFailure? {
-    if !paired, !sameTailnetAccount, !isOnAccount(key) { return .denied }
-    awaitingPassword.removeAll { $0.key == key }
-    awaitingPassword.append(Approved(key: key, name: client.name, kind: client.kind))
-    let failure = await gate.checkPassword(password: password, paired: paired)
-    awaitingPassword.removeAll { $0.key == key }
-    windowChanged()
-    guard failure == nil else { return failure }
-    approve(key: key, name: client.name, kind: client.kind)
-    return nil
-  }
-
-  /// Checks the password an approved phone gives to unlock the screen, as `admit` checks a new phone's: one at a time,
-  /// and not at all while the phone has to wait after wrong ones. Nil when it wasn't checked.
-  func unlockPassword(_ password: String, isRightFrom key: String) async -> Bool? {
-    let failure = await gate.checkUnlock(key: key, password: password)
-    if failure == .tooManyAttempts { return nil }
-    return failure == nil
-  }
-
-  /// Reads the window from the gate again, and says so when it opened or closed.
-  private func windowChanged() {
-    let wasOpen = pairingWindow != nil
-    pairingWindow = gate.window()
-    guard (pairingWindow != nil) != wasOpen else { return }
-    if wasOpen { windowTimer?.cancel() }
-    onPairingWindowChanged?(!wasOpen)
-  }
-
-  /// Preferred display name for `key` on this Mac, honoring any custom alias set in `HostPanel`.
-  func displayName(for key: String, fallback: String) -> String {
-    if let alias = aliases[key], !alias.isEmpty { return alias }
-    if let saved = approved.first(where: { $0.key == key })?.name, !saved.isEmpty { return saved }
-    if let cloud = accountDevices.first(where: { $0.key == key })?.name, !cloud.isEmpty { return cloud }
-    return fallback
-  }
-
-  /// Sets or clears a custom name for `key` without overwriting the device's own reported `name`.
-  func rename(_ key: String, to newName: String, defaultName: String) {
-    let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty || trimmed == defaultName {
-      aliases.removeValue(forKey: key)
-    } else {
-      aliases[key] = trimmed
-    }
-    UserDefaults.standard.set(aliases, forKey: Self.aliasesDefaultsKey)
+  /// Gives a phone a name of this Mac's own, or its own back when `name` is empty.
+  func rename(_ key: String, to name: String) {
+    core.rename(key: key, name: name)
+    refresh()
   }
 
   /// Takes back a phone's approval; it has to give the password again the next time it connects, and pair first
   /// unless it is on the iCloud account.
   func remove(_ key: String) {
-    approved.removeAll { $0.key == key }
-    awaitingPassword.removeAll { $0.key == key }
-    aliases.removeValue(forKey: key)
-    UserDefaults.standard.set(aliases, forKey: Self.aliasesDefaultsKey)
-    persist()
+    core.remove(key: key)
+    refresh()
   }
 
-  private static let defaultsKey = "approvedPhones"
-  private static let sealDefaultsKey = "approvedPhonesSeal"
-  private static let aliasesDefaultsKey = "deviceAliases"
-
-  /// The saved list, if it carries this Mac's seal. Anything that runs as this user can write the defaults, and a
-  /// phone listed there connects without the password and operates the Mac with what this app is allowed, so the list
-  /// counts only with an HMAC under a key from the keychain, which other apps can't read. A list without one is
-  /// dropped: its phones pair again.
-  private static func savedApproved() -> [Approved] {
-    guard let data = UserDefaults.standard.data(forKey: defaultsKey) else { return [] }
-    guard let seal = UserDefaults.standard.data(forKey: sealDefaultsKey), let key = sealingKey(),
-          HMAC<SHA256>.isValidAuthenticationCode(seal, authenticating: data, using: key)
-    else {
-      log.error("The saved list of approved phones doesn't carry this Mac's seal; ignoring it")
-      return []
-    }
-    return (try? JSONDecoder().decode([Approved].self, from: data)) ?? []
+  private func refresh() {
+    let wasOpen = isPairingOpen
+    approved = core.approved()
+    checking = core.checking()
+    pairingWindow = core.window()
+    if isPairingOpen != wasOpen { onPairingWindowChanged?(isPairingOpen) }
   }
 
-  /// The key the approved list is sealed with, kept in the keychain and made the first time.
-  private static func sealingKey() -> SymmetricKey? {
-    let item: [CFString: Any] = [
-      kSecClass: kSecClassGenericPassword,
-      kSecAttrService: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".approved",
-      kSecAttrAccount: "seal",
-    ]
-    var found: CFTypeRef?
-    let status = SecItemCopyMatching(item.merging([kSecReturnData: true]) { $1 } as CFDictionary, &found)
-    if status == errSecSuccess, let data = found as? Data { return SymmetricKey(data: data) }
-    // Only a key that isn't there is made anew: one the keychain holds but won't give now still seals the list.
-    guard status == errSecItemNotFound else { return nil }
-    let fresh = Pairing.random()
-    guard SecItemAdd(item.merging([kSecValueData: fresh]) { $1 } as CFDictionary, nil) == errSecSuccess else { return nil }
-    return SymmetricKey(data: fresh)
-  }
-
-  private func approve(key: String, name: String, kind: DeviceKind) {
-    approved.removeAll { $0.key == key }
-    approved.append(Approved(key: key, name: name, kind: kind))
-    persist()
-  }
-
-  private func isOnAccount(_ key: String) -> Bool {
-    accountDevices.contains { $0.key == key }
-  }
-
-  /// The login window's password check, which the gate makes.
+  /// The login window's password check.
   nonisolated private final class LoginWindow: LoginPassword {
     func isRight(password: String) async -> Bool {
       await LocalMac.isLoginPassword(password)
     }
-  }
-
-  private func persist() {
-    guard let data = try? JSONEncoder().encode(approved), let key = Self.sealingKey() else { return }
-    UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-    UserDefaults.standard.set(Data(HMAC<SHA256>.authenticationCode(for: data, using: key)), forKey: Self.sealDefaultsKey)
   }
 
   /// Lists this Mac in iCloud with its current addresses, and reads which devices are on the account. Concurrent

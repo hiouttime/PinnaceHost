@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use super::cbor;
 
+/// The most text a `setPasteboard` or `pasteboard` carries, in bytes of UTF-8.
+pub const MAX_PASTEBOARD: usize = 128 << 10;
+
 /// A count, size or index: `Int` in Swift, `Long` in Kotlin. The wire takes any CBOR integer, so its width is the
 /// apps' choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -120,6 +123,38 @@ impl ControlRequest {
             | Self::SetPasteboard { .. }
             | Self::CaptureFailed { .. }
             | Self::Porthole { .. } => vec![Session],
+        }
+    }
+
+    /// Whether only the session operating the host may send this once sessions run (section 5.1): what a watching one
+    /// sends of it is ignored, as two devices operating at once would fight over the pointer and the window shown.
+    pub fn operates(&self) -> bool {
+        match self {
+            Self::ResizeDisplay(_)
+            | Self::Text(_)
+            | Self::LeaveTextInput {}
+            | Self::Unlock { .. }
+            | Self::SetPasteboard { .. }
+            | Self::Menu(MenuRequest::Press { .. } | MenuRequest::Fetch { source: MenuSource::Dock { .. } })
+            | Self::TouchBar(TouchBarRequest::Press { .. } | TouchBarRequest::SetValue { .. })
+            | Self::Agent(AgentCommand::Start { .. }) => true,
+            Self::Stage(request) => !matches!(request, StageRequest::Launcher { .. }),
+            Self::Agent(AgentCommand::Thread { action, .. }) => {
+                !matches!(action, ThreadAction::Watch {} | ThreadAction::Unwatch {} | ThreadAction::FetchImage { .. })
+            }
+            Self::Admission(_)
+            | Self::FetchPreview {}
+            | Self::BeginSession { .. }
+            | Self::Leave {}
+            | Self::TakeControl {}
+            | Self::SetStream(_)
+            | Self::RequestKeyframe {}
+            | Self::Menu(MenuRequest::Fetch { .. })
+            | Self::TouchBar(TouchBarRequest::Fetch {})
+            | Self::CaptureFailed { .. }
+            | Self::Agent(AgentCommand::Threads { .. } | AgentCommand::Models { .. })
+            | Self::BridgeDevice(_)
+            | Self::Porthole { .. } => false,
         }
     }
 }

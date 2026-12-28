@@ -2,25 +2,22 @@
 //! its own. Like the Mac's `ScreenStreamer`, it sends nothing while the screen stands still, re-sends the last picture
 //! as a keyframe when asked, and holds pictures back while the network is behind rather than queueing them.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use pinnace_core::wire::Channel;
+use pinnace_host_common::agents::AgentReplySink;
+use pinnace_host_common::{Media, Reply, Tell};
 use pinnace_protocol::codec::{
-    DisplaySize, Integer, ReceiverReport, StreamQuality, VideoCodec, VideoHeader,
+    ControlResponse, DisplaySize, Failure, Integer, ReceiverReport, StreamQuality, VideoCodec,
 };
 use pinnace_protocol::rate::{RateControl, frame_rate};
-use pinnace_ffi::{Connection, Frame};
-use tokio::sync::mpsc;
 
 use crate::capture::{Duplicator, Next, Stage};
 use crate::encode::{VideoEncoder, Wanted};
 use crate::gpu::Converter;
-
-/// The clock a video packet's `sentAt` is on (section 7): microseconds since the host started.
-static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+use crate::session::Event;
 
 pub struct Config {
     pub stage: Stage,
@@ -28,15 +25,17 @@ pub struct Config {
     pub codec: VideoCodec,
     pub max_bitrate: i64,
     pub max_fps: i64,
-    pub video: mpsc::Sender<Frame>,
-    /// The next video packet's `sequence`: one count for the whole session (section 7), as a phone on QUIC drops a
-    /// picture numbered before one it has had, and a streamer that counted from 0 again would freeze its picture.
-    pub sequence: Arc<AtomicU32>,
-    pub connection: Arc<Connection>,
-    pub on_quality: Box<dyn Fn(StreamQuality) + Send>,
-    /// The pointer's shape as PNG, each time the screen says it changed (`Blob.cursor`).
-    pub on_pointer: Box<dyn Fn(Vec<u8>) + Send>,
-    pub on_failure: Box<dyn FnOnce(String) + Send>,
+    pub media: Media,
+    /// Hears the quality of what is sent.
+    pub reply: Reply,
+    /// Hears the pointer's shape each time the screen says it changed, and why the stream ended.
+    pub tell: Tell<Event>,
+}
+
+impl Config {
+    fn failed(&self, detail: String) {
+        self.tell.failed(Failure::Other { detail });
+    }
 }
 
 struct Shared {
@@ -86,7 +85,7 @@ impl Streamer {
     }
 
     /// The phone's report of how video arrived, which the bitrate follows (`rate`).
-    pub fn report(&self, report: &ReceiverReport) {
+    pub fn report(&self, report: ReceiverReport) {
         log::trace!(
             "Report: {} bytes in {} ms, queue {} ms, capacity {:?}",
             report.bytes.0,
@@ -96,7 +95,7 @@ impl Streamer {
         );
         let mut reports = self.shared.reports.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if reports.len() < 64 {
-            reports.push(report.clone());
+            reports.push(report);
         }
     }
 
@@ -123,7 +122,7 @@ fn run(config: Config, shared: &Shared) {
     };
     let mut encoder = match VideoEncoder::open(&wanted) {
         Ok(encoder) => encoder,
-        Err(error) => return (config.on_failure)(format!("the {:?} encoder won't start: {error}", config.codec)),
+        Err(error) => return config.failed(format!("the {:?} encoder won't start: {error}", config.codec)),
     };
     let (width, height) = encoder.size();
     let max_fps = encoder.fps();
@@ -149,7 +148,7 @@ fn run(config: Config, shared: &Shared) {
         encoder.bitrate() / 1000,
         encoder.describe()
     );
-    (config.on_quality)(quality(encoder.bitrate(), fps));
+    config.reply.control(ControlResponse::Quality(quality(encoder.bitrate(), fps)));
 
     let mut has_picture = false;
     // A new picture came that hasn't been encoded yet.
@@ -180,7 +179,7 @@ fn run(config: Config, shared: &Shared) {
                     // a keyframe.
                     if let Some(bgra) = crate::preview::grab(stage, width as u32, height as u32) {
                         if let Err(error) = encoder.load_screenshot(bgra) {
-                            return (config.on_failure)(format!("the screen's picture can't be converted: {error}"));
+                            return config.failed(format!("the screen's picture can't be converted: {error}"));
                         }
                         has_picture = true;
                         dirty = true;
@@ -188,7 +187,7 @@ fn run(config: Config, shared: &Shared) {
                     shared.keyframe.store(true, Ordering::Relaxed);
                 }
                 Err(error) if encoder.converter().is_some_and(Converter::lost) => {
-                    return (config.on_failure)(format!("the GPU was reset: {error}"));
+                    return config.failed(format!("the GPU was reset: {error}"));
                 }
                 Err(error) => {
                     // The secure desktop (UAC, the lock screen) can't be captured; it ends, and the picture comes back.
@@ -209,7 +208,7 @@ fn run(config: Config, shared: &Shared) {
             Next::Unchanged => Ok(false),
         });
         if let Some(png) = screen.pointer.take() {
-            (config.on_pointer)(png);
+            config.tell.event(Event::Pointer(png));
         }
         match changed {
             Ok(true) => {
@@ -231,7 +230,7 @@ fn run(config: Config, shared: &Shared) {
             let before = rate.bitrate();
             let ceiling = (latest_max != max_bitrate).then(|| rate.set_max(latest_max));
             max_bitrate = latest_max;
-            let path_queue = config.connection.path_queue_ms();
+            let path_queue = config.media.path.path_queue_ms();
             let bitrate = ceiling.into_iter().chain(reports.into_iter().map(|report| rate.report(report, path_queue))).fold(
                 before,
                 |last, step| {
@@ -246,7 +245,7 @@ fn run(config: Config, shared: &Shared) {
                     Ok(()) => {
                         fps = frame_rate(fps, bitrate, max_fps);
                         interval = Duration::from_secs_f64(1.0 / f64::from(fps));
-                        (config.on_quality)(quality(encoder.bitrate(), fps));
+                        config.reply.control(ControlResponse::Quality(quality(encoder.bitrate(), fps)));
                     }
                     Err(error) => log::error!("The encoder won't take {bitrate} bps: {error}"),
                 }
@@ -261,7 +260,7 @@ fn run(config: Config, shared: &Shared) {
                     }
                     if encoder.bitrate() != before {
                         log::info!("Bitrate {} kbps, as the phone allows {max_bitrate} bps", encoder.bitrate() / 1000);
-                        (config.on_quality)(quality(encoder.bitrate(), fps));
+                        config.reply.control(ControlResponse::Quality(quality(encoder.bitrate(), fps)));
                     }
                 }
                 Err(error) => log::error!("The encoder won't follow {max_bitrate} bps: {error}"),
@@ -276,7 +275,7 @@ fn run(config: Config, shared: &Shared) {
             continue;
         }
         // The network is behind: hold this picture back, and send the newest once it catches up.
-        if config.connection.video_in_flight() > config.connection.video_room(i64::from(encoder.bitrate())) {
+        if config.media.path.video_in_flight() > config.media.path.video_room(encoder.bitrate().into()) {
             std::thread::sleep(Duration::from_millis(4));
             continue;
         }
@@ -292,31 +291,24 @@ fn run(config: Config, shared: &Shared) {
                 }
                 continue;
             }
-            Err(error) => return (config.on_failure)(format!("encoding failed: {error}")),
+            Err(error) => return config.failed(format!("encoding failed: {error}")),
         };
         passes += 1;
         encoded_at = Instant::now();
         // Each app checks a packet's units itself (section 7), this one too before it sends its own.
         if crate::encode::units(&encoded.units).is_none() {
-            return (config.on_failure)("the encoder wrote units that don't parse".into());
+            return config.failed("the encoder wrote units that don't parse".into());
         }
         // A streamer stopped for another, which may already be sending, numbers nothing more: its picture would come
         // between the new one's.
         if shared.stopped.load(Ordering::Relaxed) {
             return;
         }
-        let header = VideoHeader {
-            keyframe: encoded.keyframe,
-            sequence: config.sequence.fetch_add(1, Ordering::Relaxed),
-            sent_at: EPOCH.elapsed().as_micros() as u64,
-        };
-        let mut payload = header.encode();
-        payload.extend_from_slice(&encoded.units);
-        let length = payload.len();
-        if config.video.blocking_send(Frame { channel: Channel::Video, payload, took_us: 0, lost: 0 }).is_err() {
+        if !config.media.send_video(encoded.keyframe, &encoded.units) {
             // The session is gone.
             return;
         }
+        let length = encoded.units.len();
         if let Some(rate) = &rate {
             rate.sent(length as i64);
         }

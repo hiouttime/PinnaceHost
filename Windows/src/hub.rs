@@ -13,10 +13,10 @@
 //! is, covered, for `HOLD_TIME` or until someone uses the PC itself; the phone that comes back meanwhile finds it as it
 //! was. The PC is locked again when the last phone is gone, if it was locked when the first came.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use pinnace_host_common::{Link, Viewer, Viewers};
 use pinnace_protocol::codec::{Controller, DisplayMode, DisplayRequest, DisplaySize};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, POINT};
 use windows::Win32::System::Shutdown::LockWorkStation;
@@ -29,6 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
 use windows::core::PWSTR;
 
 use crate::capture::{self, Stage};
+use crate::session::Event;
 use crate::system::{last_input, screen_locked};
 use crate::vdisplay::{VirtualDisplay, pixels_per_point};
 
@@ -40,26 +41,6 @@ const WINDOWS_GO_BACK: Duration = Duration::from_millis(800);
 const HOLD_TIME: Duration = Duration::from_secs(60);
 /// How long the PC's monitors stay covered for the lock screen to come once the PC is locked again.
 const RELOCK_TIME: Duration = Duration::from_secs(2);
-
-/// What the hub tells a session.
-pub enum Told {
-    /// The stage is `Stage` now, shown as `mode`. `resized` when its shape in points changed, which every phone hears
-    /// as `display`.
-    Stage { stage: Stage, mode: DisplayMode, resized: bool },
-    /// Who operates the PC, as this session sees it.
-    Controller(Controller),
-    /// Text was copied on the PC, for the operating session's phone.
-    Pasteboard(String),
-}
-
-/// How a session hears from the hub.
-pub type Tell = Box<dyn Fn(Told) + Send + Sync>;
-
-struct Viewer {
-    key: String,
-    name: String,
-    tell: Tell,
-}
 
 /// The stage held for the phone of `key` until `until`, or until the PC has input after `input`.
 struct Held {
@@ -77,10 +58,7 @@ struct Spare {
 
 #[derive(Default)]
 struct Inner {
-    viewers: HashMap<u64, Viewer>,
-    /// Sessions whose phone went while the stage was being made for them, and whether it may come back.
-    gone: HashMap<u64, bool>,
-    controller: Option<u64>,
+    viewers: Viewers<Event>,
     /// The phone's own display the stage is, and the points and pixels a point it was made for. None when the stage is
     /// the PC's own monitor.
     display: Option<VirtualDisplay>,
@@ -152,7 +130,7 @@ impl Hub {
     /// connection dropped.
     pub fn busy(&self, except: Option<&str>) -> bool {
         let inner = self.inner();
-        inner.viewers.values().any(|viewer| except != Some(viewer.key.as_str()))
+        inner.viewers.iter().any(|viewer| except != Some(viewer.key.as_str()))
             || inner.held.as_ref().is_some_and(|held| except != Some(held.key.as_str()))
             || (except.is_none() && inner.spare.is_some())
             || self.making.try_lock().is_err()
@@ -162,19 +140,16 @@ impl Hub {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Shows session `id` the stage, making it first, or taking back the spare. With `operate`, the session operates
-    /// the PC from now on, and the one that did watches. `Err` when there is no screen to show, or the phone went.
+    /// Shows the session of `link` the stage, making it first, or taking back the spare. With `operate`, the session operates
+    /// the PC from now on, and the one that did watches. `Err` when there is no screen to show.
     pub async fn join(
         self: &Arc<Self>,
-        id: u64,
-        key: &str,
-        name: &str,
+        link: &Link<Event>,
         request: DisplayRequest,
         fps: u32,
         operate: bool,
-        tell: Tell,
     ) -> Result<Joined, String> {
-        if self.inner().held.as_ref().is_some_and(|held| held.key != key) {
+        if self.inner().held.as_ref().is_some_and(|held| held.key != link.key) {
             self.end_hold("another phone came");
         }
         {
@@ -216,18 +191,9 @@ impl Hub {
             inner.pointer_home = unsafe { GetCursorPos(&mut point) }.ok().map(|()| point);
             inner.relocks = screen_locked() || inner.relocking.is_some_and(|until| Instant::now() < until);
         }
-        if let Some(spare) = inner.gone.remove(&id) {
-            // Gone while the stage was made: it may be the only one, whose stage is held if it may come back.
-            inner.viewers.insert(id, Viewer { key: key.to_owned(), name: name.to_owned(), tell });
-            drop(inner);
-            self.leave(id, spare);
-            return Err("the phone went".into());
-        }
-        inner.viewers.insert(id, Viewer { key: key.to_owned(), name: name.to_owned(), tell });
-        if operate {
-            Self::take_control_locked(&mut inner, id, Some(id));
-        }
-        let controller = Self::controller_seen_by(&inner, id);
+        let viewer =
+            Viewer { key: link.key.clone(), name: link.name.clone(), tell: link.tell.clone(), own: () };
+        let controller = inner.viewers.join(link.id, viewer, operate);
         let mode = inner.mode.expect("set with the stage");
         Ok(Joined { stage, fixed: inner.display.is_none(), mode, controller })
     }
@@ -268,17 +234,7 @@ impl Hub {
     /// its phone; else it is put away.
     pub fn leave(self: &Arc<Self>, id: u64, spare: bool) {
         let mut inner = self.inner();
-        let Some(viewer) = inner.viewers.remove(&id) else {
-            // A stage is being made, maybe for this session: it is turned away once it is.
-            if self.making.try_lock().is_err() {
-                inner.gone.insert(id, spare);
-            }
-            return;
-        };
-        if inner.controller == Some(id) {
-            inner.controller = None;
-            Self::announce(&inner);
-        }
+        let Some(viewer) = inner.viewers.leave(id) else { return };
         if !inner.viewers.is_empty() {
             return;
         }
@@ -381,57 +337,26 @@ impl Hub {
         });
     }
 
-    /// Makes session `id` the one operating the PC, and tells every session.
     /// Text copied on the PC goes to the operating phone, and no other.
     pub fn copied(&self, text: String) {
-        let inner = self.inner();
-        if let Some(viewer) = inner.controller.and_then(|id| inner.viewers.get(&id)) {
-            (viewer.tell)(Told::Pasteboard(text));
+        if let Some(viewer) = self.inner().viewers.operating() {
+            viewer.tell.event(Event::Pasteboard(text));
         }
     }
 
+    /// Makes session `id` the one operating the PC, and tells every session.
     pub fn take_control(&self, id: u64) {
-        let mut inner = self.inner();
-        if inner.viewers.contains_key(&id) {
-            Self::take_control_locked(&mut inner, id, None);
-        }
+        self.inner().viewers.take_control(id);
     }
 
-    /// `quiet` is a session that hears who operates with `sessionReady`, not now.
-    fn take_control_locked(inner: &mut Inner, id: u64, quiet: Option<u64>) {
-        if inner.controller == Some(id) {
-            return;
-        }
-        inner.controller = Some(id);
-        for (viewer, entry) in &inner.viewers {
-            if Some(*viewer) != quiet {
-                (entry.tell)(Told::Controller(Self::controller_seen_by(inner, *viewer)));
-            }
-        }
-    }
-
-    fn announce(inner: &Inner) {
-        for (viewer, entry) in &inner.viewers {
-            (entry.tell)(Told::Controller(Self::controller_seen_by(inner, *viewer)));
-        }
-    }
-
-    fn controller_seen_by(inner: &Inner, id: u64) -> Controller {
-        match inner.controller {
-            None => Controller::Nobody {},
-            Some(controller) if controller == id => Controller::You {},
-            Some(controller) => Controller::Other {
-                name: inner.viewers.get(&controller).map_or_else(|| "Another device".into(), |viewer| viewer.name.clone()),
-            },
-        }
-    }
-
-    /// The device operating the PC, for `hello`: `None` when none does, or it is the device of `key` itself, as after a
-    /// dropped connection.
+    /// The device operating the PC, for `hello` to the device of `key`.
     pub fn operating_name(&self, key: &str) -> Option<String> {
-        let inner = self.inner();
-        let viewer = inner.viewers.get(&inner.controller?)?;
-        (viewer.key != key).then(|| viewer.name.clone())
+        self.inner().viewers.operating_name(key)
+    }
+
+    /// The stage's pixels a point, 1 while there is none.
+    pub fn scale(&self) -> f64 {
+        self.inner().stage.map_or(1.0, |stage| stage.scale)
     }
 
     /// Shows the stage as `request` asks, as the operating phone does when it turns or changes how it shows the PC; the
@@ -439,7 +364,7 @@ impl Hub {
     /// nothing changes.
     pub fn resize(self: &Arc<Self>, id: u64, request: DisplayRequest, fps: u32) -> Option<Stage> {
         let mut inner = self.inner();
-        if inner.controller != Some(id) || inner.display.is_none() {
+        if inner.viewers.operating_id() != Some(id) || inner.display.is_none() {
             return inner.stage;
         }
         if inner.resizing {
@@ -449,8 +374,8 @@ impl Hub {
         if let (Some(stage), false) = (inner.stage, inner.mode == Some(request.mode)) {
             log::info!("The phones show the stage {:?} now", request.mode);
             inner.mode = Some(request.mode);
-            for viewer in inner.viewers.values() {
-                (viewer.tell)(Told::Stage { stage, mode: request.mode, resized: false });
+            for viewer in inner.viewers.iter() {
+                viewer.tell.event(Event::Stage { stage, mode: request.mode, resized: false });
             }
         }
         let shape = (request.size, pixels_per_point(request.scale));
@@ -481,8 +406,8 @@ impl Hub {
                 inner.slot = slot;
                 inner.shape = Some(shape);
                 let old = inner.display.replace(display).expect("checked above");
-                for viewer in inner.viewers.values() {
-                    (viewer.tell)(Told::Stage { stage, mode, resized: true });
+                for viewer in inner.viewers.iter() {
+                    viewer.tell.event(Event::Stage { stage, mode, resized: true });
                 }
                 *self.retiring.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
                     Some((old, Instant::now() + WINDOWS_GO_BACK));
@@ -497,15 +422,15 @@ impl Hub {
             (Err(error), Some(mode)) => {
                 log::warn!("The phones' display stays as it is: {error}");
                 if let Some(stage) = inner.stage {
-                    for viewer in inner.viewers.values() {
-                        (viewer.tell)(Told::Stage { stage, mode, resized: true });
+                    for viewer in inner.viewers.iter() {
+                        viewer.tell.event(Event::Stage { stage, mode, resized: true });
                     }
                 }
             }
             // The phones went while it was made.
             _ => {}
         }
-        if let (Some(next), Some(controller)) = (inner.next.take(), inner.controller) {
+        if let (Some(next), Some(controller)) = (inner.next.take(), inner.viewers.operating_id()) {
             drop(inner);
             let _ = self.resize(controller, next, fps);
         }
@@ -542,8 +467,8 @@ impl Hub {
         );
         inner.stage = Some(now);
         let resized = now.points() != stage.points();
-        for viewer in inner.viewers.values() {
-            (viewer.tell)(Told::Stage { stage: now, mode, resized });
+        for viewer in inner.viewers.iter() {
+            viewer.tell.event(Event::Stage { stage: now, mode, resized });
         }
     }
 
