@@ -376,7 +376,7 @@ impl LiveSession {
         Arc::new(LiveSession { core, changes: tokio::sync::Mutex::new(inbox) })
     }
 
-    /// The next change, in the order they came.
+    /// The next change, in the order they came; `None` once the session was left and all of it is told.
     pub async fn next_change(&self) -> Option<SessionChange> {
         self.changes.lock().await.recv().await
     }
@@ -411,11 +411,13 @@ impl LiveSession {
         });
     }
 
-    /// Tells the host this session is left on purpose, so it puts itself back at once, then disconnects.
+    /// Tells the host this session is left on purpose, so it puts itself back at once, then disconnects for good: nothing
+    /// more changes.
     pub async fn leave(&self) {
         self.send(ControlRequest::Leave {});
         on_runtime(tokio::time::sleep(LEAVING)).await;
         self.disconnect();
+        self.core.live().changes = mpsc::unbounded_channel().0;
     }
 
     /// Answers what pairing asks.
@@ -498,6 +500,9 @@ impl LiveSession {
     /// Types `text` with `modifiers` held. The text and the input events share one stream, so they stay in order.
     pub fn type_text(&self, text: String, modifiers: Vec<u32>) {
         self.core.with(|live| {
+            if !live.is_operating() {
+                return;
+            }
             modifiers.iter().for_each(|keysym| live.key(*keysym, true));
             live.send(ControlRequest::Text(text));
             modifiers.iter().rev().for_each(|keysym| live.key(*keysym, false));
