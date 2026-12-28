@@ -32,8 +32,8 @@ Core/protocol/ (pinnace-protocol)
   │   deterministic CBOR codec · SPAKE2 pairing · bitrate control · NAT probe · Cloudflare D1/TURN
   ▼
 Core/host/ (pinnace-host-common)
-  │   trust & admission state machine · connection limits · privacy cover · Opus audio
-  │   cross-platform AgentHub & official coding-agent adapters (agents/, used by Mac & Windows)
+  │   connections, pairing & sessions for every host · trust · privacy cover · Opus audio
+  │   cross-platform AgentHub & official coding-agent adapters (agents/)
   ├──► Windows/   Rust + Slint tray/setup UI + SudoVDA virtual display driver
   ├──► Android/   Rust host daemon + Jetpack Compose APK/IME + app_process Java service
   ▼
@@ -48,7 +48,7 @@ Core/ffi/ (pinnace-ffi — UniFFI bindings)
 Protocol/                     Authoritative wire protocol v1 specification (v1.md) & test vectors (vectors/v1.json)
 Core/                         pinnace-core safe Rust transport, tailnet, ICE/QUIC, and path utilities
   protocol/                   pinnace-protocol: CBOR wire codec, SPAKE2 pairing, bitrate control, NAT & Cloudflare
-  host/                       pinnace-host-common: shared admission/trust, audio, remote access, and Rust AgentHub
+  host/                       pinnace-host-common: shared session driver, trust, audio, remote access, and AgentHub
   ffi/                        pinnace-ffi: UniFFI bindings for Swift and Kotlin (build-apple.sh builds Apple xcframework)
   bindgen/                    Standalone uniffi-bindgen CLI crate
 Apple/                        Shared Swift packages
@@ -56,7 +56,7 @@ Apple/                        Shared Swift packages
   PinnaceProtocol/            Swift protocol helpers, pairing schedule, CloudKit signaling & PinnaceCloudflare
 Mac/                          macOS Host
   PinnaceHost.xcodeproj       Universal macOS menu bar app project (Apple silicon + Intel)
-  PinnaceHost/                App lifecycle, RelaySession, remote connectivity, device trust, setup & menu bar UI
+  PinnaceHost/                App lifecycle, MacSession, remote connectivity, device trust, setup & menu bar UI
   PinnaceHostKit/             Virtual displays, ScreenCaptureKit HEVC/AAC-ELD capture, input, menus, Touch Bar,
                               Xcode Simulator streaming (Portholes/Simulators/ + SimulatorBridge/), macOS agent hooks
   PinnaceCamera/              Core Media I/O camera system extension

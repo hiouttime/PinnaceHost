@@ -32,8 +32,8 @@ Core/protocol/ (pinnace-protocol)
   │   确定性 CBOR 编解码器 · SPAKE2 配对 · 码率控制 · NAT 探测 · Cloudflare D1/TURN
   ▼
 Core/host/ (pinnace-host-common)
-  │   信任与准入状态机 · 连接限制 · 隐私遮罩规则 · Opus 音频
-  │   跨平台 AgentHub 与官方编程智能体适配器 (agents/，供 Mac 与 Windows 使用)
+  │   所有主机共用的连接、配对与会话 · 信任 · 隐私遮罩规则 · Opus 音频
+  │   跨平台 AgentHub 与官方编程智能体适配器 (agents/)
   ├──► Windows/   Rust + Slint 托盘/引导界面 + SudoVDA 虚拟显示器驱动
   ├──► Android/   Rust 主机守护进程 + Jetpack Compose APK/输入法 + app_process Java 平台服务
   ▼
@@ -48,7 +48,7 @@ Core/ffi/ (pinnace-ffi — UniFFI 绑定)
 Protocol/                     权威线上协议 v1 规范（v1.md）与基准测试向量（vectors/v1.json）
 Core/                         pinnace-core 纯安全 Rust 传输层、Tailnet、ICE/QUIC 与路径解析工具
   protocol/                   pinnace-protocol：CBOR 编解码器、SPAKE2 配对、码率控制、NAT 与 Cloudflare
-  host/                       pinnace-host-common：共享准入与信任、音频、远程接入与跨平台 Rust AgentHub
+  host/                       pinnace-host-common：共享会话驱动、信任、音频、远程接入与跨平台 AgentHub
   ffi/                        pinnace-ffi：面向 Swift 与 Kotlin 的 UniFFI 绑定（build-apple.sh 构建 Apple 框架）
   bindgen/                    独立的 uniffi-bindgen 绑定生成工具 crate
 Apple/                        共享 Swift 包
@@ -56,7 +56,7 @@ Apple/                        共享 Swift 包
   PinnaceProtocol/            Swift 协议封装、配对调度、CloudKit 信令与 PinnaceCloudflare
 Mac/                          macOS 服务端
   PinnaceHost.xcodeproj       通用二进制 macOS 菜单栏应用工程（Apple 芯片 + Intel）
-  PinnaceHost/                应用生命周期、RelaySession、异地连接、设备信任、设置向导与菜单栏界面
+  PinnaceHost/                应用生命周期、MacSession、异地连接、设备信任、设置向导与菜单栏界面
   PinnaceHostKit/             虚拟显示器、ScreenCaptureKit HEVC/AAC-ELD 采集、输入、菜单栏、Touch Bar、
                               Xcode 模拟器直传（Portholes/Simulators/ + SimulatorBridge/）与 macOS 智能体平台钩子
   PinnaceCamera/              Core Media I/O 摄像头系统扩展

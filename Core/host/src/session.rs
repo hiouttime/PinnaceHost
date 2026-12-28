@@ -12,9 +12,9 @@ use pinnace_core::transport::{self, Connection};
 use pinnace_core::wire::{Channel, Frame, UpdateStage};
 use pinnace_protocol::codec::{
     AdmissionRequest, AdmissionResponse, AudioCodec, AuthenticationFailure, Blob, CameraWant, ControlRequest,
-    ControlResponse, Controller, DisplaySize, Failure, FileMessage, HostInfo, HostUser, InputEvent, MAX_PASTEBOARD,
+    ControlResponse, Controller, DisplaySize, Failure, FileMessage, HostInfo, HostUser, InputEvent,
     PairingAdvert, ReceiverReport, SessionOptions, SessionPhase, SessionRole, StageRequest, TunnelMessage, VideoCodec,
-    VideoHeader, decode_file, decode_input, decode_receiver_report, decode_request, decode_tunnel,
+    VideoHeader, decode_file, decode_input, decode_receiver_report, decode_request, decode_tunnel, fits_pasteboard,
 };
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
@@ -532,7 +532,7 @@ impl<H: Host> Driver<H> {
             ControlRequest::CaptureFailed { source, reason } => {
                 log::info!("Client {} can't send its {source:?}: {reason:?}", self.id);
             }
-            ControlRequest::SetPasteboard { text } if text.len() > MAX_PASTEBOARD => {}
+            ControlRequest::SetPasteboard { text } if !fits_pasteboard(&text) => {}
             ControlRequest::BridgeDevice(advert) => {
                 self.bridged = true;
                 let bridge = Bridge {

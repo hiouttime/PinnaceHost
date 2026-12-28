@@ -5,9 +5,6 @@ import PinnaceProtocol
 /// goes to the phone, and text the phone copied lands on the Mac.
 @MainActor
 final class PasteboardFeed {
-  /// The most text sent either way, in UTF-8 (`Host/Protocol/v1.md`, `pasteboard`).
-  static let maxBytes = 128 * 1024
-
   /// Sends to the session operating the Mac.
   private let tellController: (ControlResponse) -> Void
   /// The pasteboard's count when it was last read or written here: a change since is something copied on the Mac.
@@ -36,7 +33,7 @@ final class PasteboardFeed {
 
   /// Puts what the phone copied on the Mac's pasteboard; it isn't sent back.
   func write(_ text: String) {
-    guard text != last, text.utf8.count <= Self.maxBytes else { return }
+    guard text != last, fitsPasteboard(text: text) else { return }
     last = text
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
@@ -52,7 +49,7 @@ final class PasteboardFeed {
     if #available(macOS 15.4, *), pasteboard.accessBehavior == .alwaysDeny { return }
     // What an app marks as not copied by the person, or not meant to stay, isn't sent (nspasteboard.org).
     guard !(pasteboard.types ?? []).contains(where: Self.skipped.contains),
-      let text = pasteboard.string(forType: .string), !text.isEmpty, text != last, text.utf8.count <= Self.maxBytes
+      let text = pasteboard.string(forType: .string), text != last, fitsPasteboard(text: text)
     else { return }
     last = text
     tellController(.pasteboard(text: text))

@@ -12,10 +12,15 @@ name = "pinnace_ffi"
 # the tests.
 crate-type = ["lib", "staticlib", "cdylib"]
 
+[features]
+default = ["host"]
+# What a host written on the bindings is made of, which an app that is only a client leaves out.
+host = ["dep:pinnace-host-common"]
+
 [dependencies]
 pinnace-core = { path = ".." }
 pinnace-protocol = { path = "../protocol", features = ["uniffi"] }
-pinnace-host-common = { path = "../host" }
+pinnace-host-common = { path = "../host", optional = true }
 ring = "0.17.14"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

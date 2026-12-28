@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use pinnace_protocol::codec::MAX_PASTEBOARD;
+use pinnace_protocol::codec::fits_pasteboard;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
@@ -52,7 +52,7 @@ pub fn set_text(text: &str) -> bool {
     true
 }
 
-/// The clipboard's text, when it holds some of at most `MAX_PASTEBOARD`.
+/// The clipboard's text, when it holds some a host sends.
 fn text() -> Option<String> {
     // SAFETY: a plain query.
     unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT.0)) }.ok()?;
@@ -73,7 +73,7 @@ fn text() -> Option<String> {
         let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
         let text = String::from_utf16_lossy(&units[..end]);
         let _ = GlobalUnlock(memory);
-        (!text.is_empty() && text.len() <= MAX_PASTEBOARD).then_some(text)
+        fits_pasteboard(&text).then_some(text)
     }
 }
 

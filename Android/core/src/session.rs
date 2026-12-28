@@ -11,8 +11,8 @@ use pinnace_host_common::agents::AgentReplySink;
 use pinnace_host_common::{Link, Media, Reply, Start, Tell};
 use pinnace_protocol::codec::{
     AudioCodec, ControlRequest, ControlResponse, DisplayMode, DisplayRequest, DisplaySize, Failure, InputEvent, Integer,
-    MAX_PASTEBOARD, MenuItem, MenuRequest, MenuSource, ReceiverReport, SessionOptions, SessionRole, StageRequest,
-    StageWindow, UnlockFailure, UnlockTarget,
+    MenuItem, MenuRequest, MenuSource, ReceiverReport, SessionOptions, SessionRole, StageRequest,
+    StageWindow, UnlockFailure, UnlockTarget, fits_pasteboard,
 };
 use pinnace_protocol::rate::RateControl;
 use tokio::sync::broadcast;
@@ -540,7 +540,7 @@ impl pinnace_host_common::Session for Session {
             Event::Prompt => self.tell_prompt(),
             Event::TextInput(input) => self.tell_text_input(input),
             Event::Copied(text) => {
-                if self.operating && !text.is_empty() && text.len() <= MAX_PASTEBOARD {
+                if self.operating && fits_pasteboard(&text) {
                     reply.control(ControlResponse::Pasteboard { text });
                 }
             }

@@ -4,6 +4,7 @@
 //! no sockets.
 
 pub mod afar;
+pub mod agents;
 pub mod check;
 pub mod conversations;
 pub mod diagnose;

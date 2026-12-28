@@ -6,12 +6,16 @@ use std::time::Duration;
 
 use pinnace_core::wire::{Channel, UpdateStage};
 use pinnace_ffi::agents::{AgentError, AgentPlatform};
+use pinnace_ffi::client::agents::{AgentConnections, AgentChange, AgentDevice, AgentDevices, AgentDial, AgentLink};
+use pinnace_ffi::client::paths::{HostPaths, PathSources};
+use pinnace_ffi::client::relay::{RelayClient, RelayListener};
+use pinnace_ffi::client::{AfarStage, ClientError, NetworkLink, PathChoice, StreamSample};
 use pinnace_ffi::host::{
     HostBridge, HostPlatform, HostReply, HostSession, HostTrust, HostVault, RelayHost, SessionError, SessionLink, BegunSession,
     SessionViewers, UpdateReport,
 };
 use pinnace_ffi::trust::LoginPassword;
-use pinnace_ffi::{Connection, Frame, Identity, Listener, PathGroup};
+use pinnace_ffi::{Connection, Frame, Identity, Listener, PathGroup, SavedAddress};
 use pinnace_protocol::codec::{
     AdmissionRequest, AdmissionResponse, AudioCodec, AuthenticationFailure, Blob, ClientCodeExchange, ClientInfo, CodeEnd,
     ControlRequest, ControlResponse, Controller, DeviceKind, DisplayMode, DisplayRequest, DisplaySize, FileMessage,
@@ -89,7 +93,7 @@ impl HostPlatform for Desk {
             platform: Platform::Linux,
             version: "1".into(),
             features: vec![],
-            agent_providers: vec![],
+            agent_providers: vec!["codex".into()],
             controller: self.viewers.operating_name(key),
             locked: None,
             update: None,
@@ -369,4 +373,83 @@ async fn strangers_and_protocol_errors_end_the_connection() {
     let input = InputEvent::Key { keysym: 0x61, down: true }.encode();
     phone.connection.send(Frame { channel: Channel::Input, payload: input, took_us: 0, lost: 0 }).await.unwrap();
     assert!(phone.next().await.is_none());
+}
+
+/// The app's saved devices: one host, reached with `identity`.
+struct Saved {
+    identity: Arc<Identity>,
+    host: String,
+    port: u16,
+    seen: Seen,
+}
+
+#[async_trait::async_trait]
+impl AgentDevices for Saved {
+    async fn dial(&self, _: String) -> Option<AgentDial> {
+        let sources = PathSources {
+            addresses: vec![SavedAddress { host: "127.0.0.1".into(), port: self.port }],
+            tailscale: None,
+            mailboxes: vec![],
+            choice: PathChoice::Automatic,
+        };
+        let paths = HostPaths::new(self.identity.clone(), Some(self.host.clone()), sources).unwrap();
+        let relay = RelayClient::new(paths, false, Arc::new(Quiet));
+        Some(AgentDial { relay, known_keys: vec![self.host.clone()], password: None })
+    }
+    async fn admitted(&self, device: String, host: HostInfo, key: String) {
+        assert_eq!(key, self.host);
+        self.seen.lock().unwrap().push(format!("{device} is {}", host.computer_name));
+    }
+    async fn forget_password(&self, _: String, _: String) {}
+}
+
+struct Quiet;
+
+impl RelayListener for Quiet {
+    fn codecs(&self, _: VideoCodec, _: AudioCodec) {}
+    fn hdr(&self, _: bool) {}
+    fn video(&self, _: Vec<u8>) {}
+    fn audio(&self, _: Vec<u8>, _: u32) {}
+    fn ready(&self) {}
+    fn sample(&self, _: StreamSample) {}
+    fn link(&self, _: NetworkLink) {}
+    fn afar_stage(&self, _: AfarStage, _: Vec<String>) {}
+    fn tunnel(&self, _: TunnelMessage) {}
+    fn file(&self, _: FileMessage) {}
+    fn ended(&self, _: ClientError) {}
+}
+
+fn center(host: &Fixture, identity: Arc<Identity>) -> Arc<AgentConnections> {
+    let saved = Saved { identity, host: host.key.clone(), port: host.listener.port(), seen: host.seen.clone() };
+    let center = AgentConnections::new(ClientInfo { name: "Phone".into(), kind: DeviceKind::Iphone }, Arc::new(saved));
+    center.sync(vec![AgentDevice { id: "desk".into(), providers: None }], false);
+    center
+}
+
+async fn change(center: &AgentConnections) -> AgentChange {
+    tokio::time::timeout(Duration::from_secs(10), center.next_change()).await.expect("in time").unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conversations_come_over_a_connection_of_their_own() {
+    let host = host().await;
+    let phone = Device::paired(&host, "Phone").await;
+    let center = center(&host, phone.identity.clone());
+    assert!(matches!(change(&center).await, AgentChange::Link { link: Some(AgentLink::Connecting), .. }));
+    assert!(matches!(change(&center).await, AgentChange::Link { link: Some(AgentLink::Connected { locked: false }), .. }));
+    until(&host.seen, "desk is Test host").await;
+    assert!(center.route("desk".into()).is_some());
+
+    center.sync(vec![], false);
+    while !matches!(change(&center).await, AgentChange::Forgotten { .. }) {}
+    assert!(center.route("desk".into()).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conversations_need_a_pairing_made_before() {
+    let host = host().await;
+    host.trust.open_pairing_window();
+    let center = center(&host, Identity::generate().unwrap());
+    assert!(matches!(change(&center).await, AgentChange::Link { link: Some(AgentLink::Connecting), .. }));
+    assert!(matches!(change(&center).await, AgentChange::Link { link: Some(AgentLink::NotPaired), .. }));
 }

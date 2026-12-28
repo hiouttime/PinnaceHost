@@ -11,8 +11,11 @@ use serde::{Deserialize, Serialize};
 
 use super::cbor;
 
-/// The most text a `setPasteboard` or `pasteboard` carries, in bytes of UTF-8.
-pub const MAX_PASTEBOARD: usize = 128 << 10;
+/// Whether `text` is what a `setPasteboard` or `pasteboard` carries: some, and at most 128 KiB of UTF-8.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn fits_pasteboard(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 128 << 10
+}
 
 /// A count, size or index: `Int` in Swift, `Long` in Kotlin. The wire takes any CBOR integer, so its width is the
 /// apps' choice.
