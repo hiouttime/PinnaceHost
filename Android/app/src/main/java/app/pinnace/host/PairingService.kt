@@ -10,14 +10,14 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
-import java.net.Inet4Address
-import java.net.NetworkInterface
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -69,8 +69,8 @@ class PairingService : Service() {
             states.first { it?.pairing != null }
         }
         if (opened != null) {
-            advertise(opened)
-            states.takeWhile { it?.pairing != null }.filterNotNull().collect(::show)
+            states.takeWhile { it?.pairing != null }.filterNotNull().onEach(::show)
+                .distinctUntilChangedBy { it.reach.addresses }.collect(::advertise)
         }
         stopSelf()
     }
@@ -94,37 +94,37 @@ class PairingService : Service() {
     }
 
     /**
-     * Advertises the host by the device's name, its key and the address the client dials. An Android device has no
-     * lasting `.local` name, which the PC gives, so that is its address on its network now. The active network won't
-     * do: a VPN is the active one while it is on, and its address leads nowhere from the local network.
+     * Advertises the host by the device's name, its key and the addresses the client dials, in place of what it
+     * advertised before. An Android device has no lasting `.local` name, which the other hosts give first, so those are
+     * its addresses on its network now, less those the person keeps from devices. With none left, no client could
+     * reach it, and it isn't advertised.
      */
     private fun advertise(state: HostState) {
-        val address = NetworkInterface.getNetworkInterfaces().asSequence()
-            .filter { it.isUp && it.supportsMulticast() && !it.isPointToPoint && !it.isLoopback }
-            .sortedBy { !it.name.startsWith("wlan") }
-            .flatMap { it.inetAddresses.asSequence() }
-            .sortedBy { it !is Inet4Address }
-            .firstOrNull { !it.isLinkLocalAddress } ?: return
+        val nsd = getSystemService(NsdManager::class.java)
+        advertising?.let(nsd::unregisterService)
+        advertising = null
+        val addresses = state.reach.addresses.filter { it.shown }
+        if (addresses.isEmpty()) return
         val service = NsdServiceInfo().apply {
             serviceName = state.name
             serviceType = SERVICE_TYPE
             port = PORT
             setAttribute("key", state.key)
-            setAttribute("host", address.hostAddress)
+            setAttribute("addresses", addresses.joinToString(",") { it.ip })
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {}
 
             /** Gone already, and unregistering it would throw. */
             override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
-                advertising = null
+                if (advertising === this) advertising = null
             }
 
             override fun onServiceUnregistered(info: NsdServiceInfo) {}
 
             override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) {}
         }
-        getSystemService(NsdManager::class.java).registerService(service, NsdManager.PROTOCOL_DNS_SD, mainExecutor, listener)
+        nsd.registerService(service, NsdManager.PROTOCOL_DNS_SD, mainExecutor, listener)
         advertising = listener
     }
 

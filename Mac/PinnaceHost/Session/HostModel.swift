@@ -85,6 +85,13 @@ final class HostModel {
   @ObservationIgnored private(set) var tailscale: TailscaleAccess?
   /// Connecting from afar through Cloudflare; nil without this Mac's key or a Cloudflare OAuth client in the build.
   @ObservationIgnored private(set) var remote: RemoteAccess?
+  /// Whether Tailscale or Cloudflare is on: they relay what can't connect directly, which iCloud doesn't.
+  var relays: Bool {
+    switch (tailscale?.phase, remote?.phase) {
+    case (.on, _), (_, .on): true
+    default: false
+    }
+  }
   /// Optional; installed from the setup window.
   @ObservationIgnored let camera = CameraExtension()
   /// Optional; installed from the setup window or the panel's settings.
@@ -98,6 +105,14 @@ final class HostModel {
     if viewers.values.contains(where: { $0.key != key }) || held.map({ $0.key != key }) == true { return true }
     let watching = agents.watchingSessions()
     return watching.contains { UUID(uuidString: $0).map { relayServer?.admittedKeys[$0] != key } ?? false }
+  }
+
+  /// Keeps `ips` from phones, which get the change now rather than at the next listing.
+  func hideAddresses(_ ips: Set<String>) {
+    LocalMac.hiddenIPs = ips
+    relayServer?.updateAdvert()
+    remote?.relist()
+    if let trust { Task { await trust.syncAccount() } }
   }
 
   init(updater: HostUpdater = HostUpdater()) {

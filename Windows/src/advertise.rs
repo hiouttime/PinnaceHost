@@ -1,7 +1,7 @@
 //! How phones find this PC. One about to pair, by `_pinnace._tcp` over DNS-SD, only while the pairing window is open
-//! (section 10): its TXT record carries `key`, a hint of which PC is which and never a reason to trust it, and `host`,
-//! the PC's local name. One that paired, by the addresses it saved: this PC's on its networks, less those the person
-//! keeps from phones.
+//! (section 10): its TXT record carries `key`, a hint of which PC is which and never a reason to trust it, and
+//! `addresses`, the PC's local name and then its addresses on its networks, less those the person keeps from phones. One
+//! that paired, by the addresses it saved.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,8 +9,12 @@ use std::sync::Arc;
 
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use pinnace_host_common::Trust;
+use tokio::sync::Notify;
 
 const SERVICE: &str = "_pinnace._tcp.local.";
+
+/// Tells `run` that the person changed which addresses phones are given.
+static CHOSEN: Notify = Notify::const_new();
 
 /// The computer's name as a DNS label: letters, digits and hyphens.
 pub fn local_name(computer_name: &str) -> String {
@@ -22,7 +26,8 @@ pub fn local_name(computer_name: &str) -> String {
     format!("{}.local", if label.is_empty() { "pinnace-pc" } else { label })
 }
 
-/// Advertises the PC whenever the pairing window opens, and stops when it closes, until the program ends.
+/// Advertises the PC whenever the pairing window opens, anew when the person changes which addresses phones are given,
+/// and stops when it closes, until the program ends.
 pub async fn run(trust: Arc<Trust>, key: String, computer_name: String, port: u16) {
     let daemon = match ServiceDaemon::new() {
         Ok(daemon) => daemon,
@@ -37,8 +42,10 @@ pub async fn run(trust: Arc<Trust>, key: String, computer_name: String, port: u1
     loop {
         let is_open = *open.borrow_and_update();
         match (is_open, &registered) {
-            (true, None) => {
-                let properties = HashMap::from([("key".to_owned(), key.clone()), ("host".to_owned(), host.clone())]);
+            // Registering it again replaces what it said before.
+            (true, _) => {
+                let addresses = [vec![host.clone()], published_addresses()].concat().join(",");
+                let properties = HashMap::from([("key".to_owned(), key.clone()), ("addresses".to_owned(), addresses)]);
                 let info = ServiceInfo::new(SERVICE, &computer_name, &format!("{host}."), "", port, Some(properties))
                     .map(ServiceInfo::enable_addr_auto);
                 match info.and_then(|info| {
@@ -58,8 +65,9 @@ pub async fn run(trust: Arc<Trust>, key: String, computer_name: String, port: u1
             }
             _ => {}
         }
-        if open.changed().await.is_err() {
-            break;
+        tokio::select! {
+            changed = open.changed() => if changed.is_err() { break },
+            () = CHOSEN.notified() => {}
         }
     }
     if let Some(name) = registered {
@@ -85,7 +93,7 @@ pub fn addresses() -> Vec<String> {
     found
 }
 
-/// The addresses phones are given, as through Cloudflare: those the person didn't uncheck in the panel.
+/// The addresses phones are given, over DNS-SD and through Cloudflare: those the person didn't uncheck in the panel.
 pub fn published_addresses() -> Vec<String> {
     let hidden = hidden();
     addresses().into_iter().filter(|ip| !hidden.contains(ip)).collect()
@@ -116,6 +124,7 @@ pub fn set_hidden(ip: &str, hide: bool) -> Vec<String> {
     if let Err(error) = std::fs::write(hidden_file(), hidden.join("\n")) {
         log::warn!("Couldn't keep which addresses phones are given: {error}");
     }
+    CHOSEN.notify_one();
     hidden
 }
 

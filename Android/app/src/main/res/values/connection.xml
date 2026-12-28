@@ -88,6 +88,8 @@
     <string name="nat_probing">Probing…</string>
     <string name="nat_probe_again">Probe Again</string>
     <string name="nat_improve">How to Improve</string>
+    <string name="reach_lan_only">Local Network Only</string>
+    <string name="reach_lan_only_detail">You’re not signed in to Tailscale or Cloudflare, so only devices on the same local network can connect. Sign in to either one to let devices on other networks connect too.</string>
     <string name="nat_open">Excellent</string>
     <string name="nat_open_detail">This device has a public address of its own, so other devices can most likely connect to it directly.</string>
     <string name="nat_cone">Usually Connects Directly</string>

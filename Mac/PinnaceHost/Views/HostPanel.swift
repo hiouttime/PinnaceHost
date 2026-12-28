@@ -210,30 +210,33 @@ struct HostPanel: View {
     }
   }
 
-  /// How readily devices on other networks reach this Mac directly, probed each time the panel opens since the Mac may
-  /// have moved networks in between.
+  /// Which devices reach this Mac with what is signed in, and with a relay how readily those on other networks do so
+  /// directly, probed each time the panel opens since the Mac may have moved networks in between.
   private var natRow: some View {
-    DisclosureChannelRow(isExpanded: expanded == .nat, onToggle: { toggle(.nat) }) {
+    let limit = natProbing ? nil : reachLimit
+    let warns = !natProbing && limit == nil && nat?.kind.warns != false
+    return DisclosureChannelRow(isExpanded: expanded == .nat, onToggle: { toggle(.nat) }) {
       Image(systemName: "point.3.filled.connected.trianglepath.dotted")
         .font(.system(size: 12, weight: .semibold))
         .foregroundStyle(.secondary)
         .frame(width: 18, height: 18)
       ChannelTitle(
         title: Text(.Panel.natTitle),
-        subtitle: Text(natProbing ? .Panel.natProbing : nat?.kind.rating ?? .Panel.natProbeFailed),
+        subtitle: Text(natProbing ? .Panel.natProbing : limit?.rating ?? nat?.kind.rating ?? .Panel.natProbeFailed),
         monospacedSubtitle: false,
-        warns: !natProbing && nat?.kind.warns != false
+        warns: warns
       )
       Spacer(minLength: 4)
     } detail: {
       VStack(alignment: .leading, spacing: 5) {
         if !natProbing {
-          Text(nat?.kind.explanation ?? .Panel.natProbeFailedDetail)
+          Text(limit?.explanation ?? nat?.kind.explanation ?? .Panel.natProbeFailedDetail)
             .font(.caption)
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
         HStack {
-          if nat?.kind.warns == true, !natProbing {
+          if warns, nat != nil {
             // A placeholder until the page is written.
             Link(String(localized: .Panel.natImprove), destination: URL(string: "https://pinnace.app/help/network")!)
               .font(.caption)
@@ -245,6 +248,19 @@ struct HostPanel: View {
         }
       }
     }
+  }
+
+  /// Who can connect at all, which says more than the NAT while neither Tailscale nor Cloudflare is on; nil with one of
+  /// them on, or with no internet to connect over.
+  private var reachLimit: (rating: LocalizedStringResource, explanation: LocalizedStringResource)? {
+    guard !model.relays, let kind = nat?.kind, kind != .blocked, kind != .unknown else { return nil }
+    guard let cloudKit = model.cloudKitChannel else { return (.Panel.reachLanOnly, .Panel.reachLanOnlyDetail) }
+    guard iCloudIssue(cloudKit) == nil else { return (.Panel.reachLanOnly, .Panel.reachLanOnlyDetailWithICloud) }
+    return (.Panel.reachICloud, .Panel.reachICloudDetail)
+  }
+
+  private func iCloudIssue(_ cloudKit: CloudKitSignalChannel) -> LocalizedStringResource? {
+    model.trust?.accountFailure ?? cloudKit.failure
   }
 
   private func probeNat() {
@@ -318,15 +334,11 @@ struct HostPanel: View {
 
   private func setIPVisible(_ ip: String, _ visible: Bool) {
     if visible { state.hiddenIPs.remove(ip) } else { state.hiddenIPs.insert(ip) }
-    LocalMac.hiddenIPs = state.hiddenIPs
-    model.remote?.relist()
-    if let trust = model.trust {
-      Task { await trust.syncAccount() }
-    }
+    model.hideAddresses(state.hiddenIPs)
   }
 
   private func icloudRow(_ cloudKit: CloudKitSignalChannel) -> some View {
-    let issue = model.trust?.accountFailure ?? cloudKit.failure
+    let issue = iCloudIssue(cloudKit)
     let isExpanded = expanded == .icloud
     return DisclosureChannelRow(
       isExpanded: isExpanded,

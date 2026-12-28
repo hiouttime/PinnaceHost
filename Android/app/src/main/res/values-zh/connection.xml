@@ -87,6 +87,8 @@
     <string name="nat_probing">正在检测…</string>
     <string name="nat_probe_again">重新检测</string>
     <string name="nat_improve">如何改善</string>
+    <string name="reach_lan_only">仅支持局域网连接</string>
+    <string name="reach_lan_only_detail">还没有登录 Tailscale 或 Cloudflare，只有同一局域网内的设备可以连接。登录其中一种后，其他网络下的设备也能连接。</string>
     <string name="nat_open">非常好</string>
     <string name="nat_open_detail">这台设备拥有自己的公网地址，其他设备大概率能直接建立连接。</string>
     <string name="nat_cone">通常可以直接连接</string>

@@ -52,12 +52,12 @@ nonisolated enum LocalMac {
     (SCDynamicStoreCopyLocalHostName(nil) as String?).map { $0 + ".local" }
   }
 
-  /// Where phones on this Mac's network reach it, as they list it from iCloud and the Cloudflare mailbox: its local
-  /// name, which follows it as its IP address changes, then the IP addresses the person kept, for a network that
-  /// doesn't resolve local names. Three at most, as many as a phone keeps.
+  /// Where phones on this Mac's network reach it, as they find it over Bonjour and list it from iCloud and the
+  /// Cloudflare mailbox: its local name, which follows it as its IP address changes, then the IP addresses the person
+  /// kept, for a network that doesn't resolve local names. A phone keeps the first three.
   static var addresses: [String] {
     let hidden = hiddenIPs
-    return Array(((localName.map { [$0] } ?? []) + ips.filter { !hidden.contains($0) }).prefix(3))
+    return (localName.map { [$0] } ?? []) + ips.filter { !hidden.contains($0) }
   }
 
   /// IP addresses the person chose in setup not to give phones, such as a VPN's. Kept as those left out, so an address

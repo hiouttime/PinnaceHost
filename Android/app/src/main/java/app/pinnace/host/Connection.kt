@@ -112,7 +112,7 @@ fun ConnectionSection(host: Host, reach: Reach) {
                 Way.LOCAL_NETWORK -> LocalNetworkRow(reach.addresses, host, shape, open == way, toggle)
                 Way.TAILSCALE -> TailscaleRow(reach.tailscale, host, shape, open == way, toggle)
                 Way.CLOUDFLARE -> reach.cloudflare?.let { CloudflareRow(it, host, shape, open == way, toggle) }
-                Way.NETWORK_STATUS -> NetworkStatusRow(reach.nat, host, shape, open == way, toggle)
+                Way.NETWORK_STATUS -> NetworkStatusRow(reach, host, shape, open == way, toggle)
             }
         }
     }
@@ -149,20 +149,25 @@ private fun LocalNetworkRow(addresses: List<Address>, host: Host, shape: Shape, 
 }
 
 @Composable
-private fun NetworkStatusRow(nat: Nat?, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {
+private fun NetworkStatusRow(reach: Reach, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {
     val context = LocalContext.current
+    val nat = reach.nat
+    val relays = reach.tailscale is Tailscale.On || reach.cloudflare?.phase == CloudflarePhase.ON
+    // With neither on, only the local network reaches this device, whatever the network lets through.
+    val lanOnly = !relays && (nat == Nat.OPEN || nat == Nat.CONE || nat == Nat.SYMMETRIC)
+    val strains = nat?.strains == true && !lanOnly
     ConnectionRow(
         title = stringResource(R.string.network_status),
-        status = stringResource(nat?.rating ?: R.string.nat_probing),
-        warning = nat?.strains == true,
+        status = stringResource(if (lanOnly) R.string.reach_lan_only else nat?.rating ?: R.string.nat_probing),
+        warning = strains,
         mark = { Icon(painterResource(R.drawable.hub), null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
         shape = shape,
         open = open,
         onToggle = onToggle,
     ) {
-        nat?.let { Detail(stringResource(it.detail)) }
+        nat?.let { Detail(stringResource(if (lanOnly) R.string.reach_lan_only_detail else it.detail)) }
         Actions {
-            if (nat?.strains == true) TextButton(onClick = { openTab(context, NAT_HELP) }) { Text(stringResource(R.string.nat_improve)) }
+            if (strains) TextButton(onClick = { openTab(context, NAT_HELP) }) { Text(stringResource(R.string.nat_improve)) }
             OutlinedButton(onClick = host::probeNetwork, enabled = nat != null) { Text(stringResource(R.string.nat_probe_again)) }
         }
     }

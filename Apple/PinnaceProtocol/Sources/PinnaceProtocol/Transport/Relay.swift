@@ -11,12 +11,13 @@ public enum Relay {
 
   /// How Pinnace Host advertises itself on the local network, only while its pairing window is open: a phone that
   /// saved it connects by address, so only one about to pair needs to find it. Its TXT record carries `txtKey` and
-  /// `txtHost`.
+  /// `txtAddresses`.
   public static let bonjourType = "_pinnace._tcp"
   /// The host's key, as `Identity.key`. Anyone on the network can advertise any key, so a phone takes it only as
   /// a hint of which Mac is which, never as a reason to trust one: only the Mac's own screen tells it the key, through
   /// `Pairing`.
   public static let txtKey = "key"
-  /// The host's local name, such as `studio.local`, to save as its address.
-  public static let txtHost = "host"
+  /// Where the host answers on its network, separated by commas: its local name, such as `studio.local`, then every IP
+  /// address its user gives to devices.
+  public static let txtAddresses = "addresses"
 }

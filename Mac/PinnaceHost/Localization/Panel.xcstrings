@@ -1981,6 +1981,216 @@
         }
       }
     },
+    "reachLanOnly" : {
+      "comment" : "Under the network status row: nothing is signed in, so only the local network reaches this device.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local Network Only"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅支持局域网连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅支援區域網路連線"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルネットワーク内でのみ接続できます"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Только в локальной сети"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yalnızca yerel ağda"
+          }
+        }
+      }
+    },
+    "reachLanOnlyDetail" : {
+      "comment" : "Under the network status row, open: neither Tailscale nor Cloudflare is on, on a host without iCloud.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're not signed in to Tailscale or Cloudflare, so only devices on the same local network can connect. Sign in to either one to let devices on other networks connect too."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有登录 Tailscale 或 Cloudflare，只有同一局域网内的设备可以连接。登录其中一种后，其他网络下的设备也能连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "還沒有登入 Tailscale 或 Cloudflare，只有同一個區域網路內的裝置可以連線。登入其中一種後，其他網路上的裝置也能連線。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale にも Cloudflare にもサインインしていないため、接続できるのは同じローカルネットワークのデバイスだけです。どちらかにサインインすると、ほかのネットワークのデバイスも接続できるようになります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вход в Tailscale или Cloudflare не выполнен, поэтому подключиться могут только устройства в той же локальной сети. Войдите в один из этих сервисов, чтобы подключались и устройства из других сетей."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale veya Cloudflare'de oturum açılmadığı için yalnızca aynı yerel ağdaki aygıtlar bağlanabilir. Birinde oturum açtığınızda başka ağlardaki aygıtlar da bağlanabilir."
+          }
+        }
+      }
+    },
+    "reachLanOnlyDetailWithICloud" : {
+      "comment" : "Under the network status row, open: iCloud, Tailscale and Cloudflare are all unavailable, on a Mac host with iCloud.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're not signed in to iCloud, Tailscale, or Cloudflare, so only devices on the same local network can connect. Sign in to any of them to let devices on other networks connect too."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有登录 iCloud、Tailscale 或 Cloudflare，只有同一局域网内的设备可以连接。登录其中一种后，其他网络下的设备也能连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "還沒有登入 iCloud、Tailscale 或 Cloudflare，只有同一個區域網路內的裝置可以連線。登入其中一種後，其他網路上的裝置也能連線。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud、Tailscale、Cloudflare のいずれにもサインインしていないため、接続できるのは同じローカルネットワークのデバイスだけです。いずれかにサインインすると、ほかのネットワークのデバイスも接続できるようになります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вход в iCloud, Tailscale или Cloudflare не выполнен, поэтому подключиться могут только устройства в той же локальной сети. Войдите в один из этих сервисов, чтобы подключались и устройства из других сетей."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud, Tailscale veya Cloudflare'de oturum açılmadığı için yalnızca aynı yerel ağdaki aygıtlar bağlanabilir. Birinde oturum açtığınızda başka ağlardaki aygıtlar da bağlanabilir."
+          }
+        }
+      }
+    },
+    "reachICloud" : {
+      "comment" : "Under the network status row: iCloud is the only way in from other networks.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connects via iCloud"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可通过 iCloud 连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可透過 iCloud 連線"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 経由で接続できます"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключение через iCloud"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud üzerinden bağlanır"
+          }
+        }
+      }
+    },
+    "reachICloudDetail" : {
+      "comment" : "Under the network status row, open: iCloud is the only way in from other networks, and it has no relay.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices signed in to the same iCloud account can try to connect. This doesn't work on strict networks."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录了相同 iCloud 账号的设备可以尝试连接，严格网络环境下无法使用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登入相同 iCloud 帳號的裝置可以嘗試連線，嚴格的網路環境下無法使用。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じ iCloud アカウントでサインインしているデバイスは接続を試せます。制限の厳しいネットワーク環境では使えません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Устройства с той же учётной записью iCloud могут попробовать подключиться. В строгих сетях это не работает."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aynı iCloud hesabında oturum açmış aygıtlar bağlanmayı deneyebilir. Katı ağlarda çalışmaz."
+          }
+        }
+      }
+    },
     "natOpen" : {
       "comment" : "Under the network status row: the Mac has a public address, so devices on other networks connect directly.",
       "extractionState" : "manual",

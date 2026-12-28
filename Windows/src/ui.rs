@@ -495,11 +495,13 @@ fn refresh(app: &App) {
     let (tailnet, tailscale) = tailscale_row(&app.panel.tailnet);
     let (remote, cloudflare) = app.panel.remote.as_deref().map(cloudflare_row).unwrap_or_default();
     let probed = app.nat.get();
-    let words = probed.map(nat_words);
+    let relays = matches!(app.panel.tailnet.phase(), TailnetPhase::On(_))
+        || app.panel.remote.as_deref().is_some_and(|remote| matches!(remote.remote.phase(), RemotePhase::On { .. }));
+    let words = probed.map(|kind| nat_words(kind, relays));
     let nat = Channel {
         subtitle: t(words.map_or(T::NatProbing, |words| words.0)).into(),
         lit: true,
-        warns: !matches!(probed, None | Some(NatKind::Open | NatKind::Cone)),
+        warns: words.is_some_and(|words| words.2),
         ..Default::default()
     };
     let nat_detail = SharedString::from(words.map_or("", |words| t(words.1)));
@@ -531,7 +533,7 @@ fn refresh(app: &App) {
         host.set_cloudflare(cloudflare.clone());
         host.set_nat(nat.clone());
         host.set_nat_detail(nat_detail.clone());
-        host.set_nat_improve(matches!(probed, Some(NatKind::Symmetric | NatKind::Blocked)));
+        host.set_nat_improve(nat.warns && probed != Some(NatKind::Unknown));
         host.set_nat_probing(probed.is_none());
         host.set_pairing(pairing.clone());
         host.set_display(display.clone());
@@ -1127,15 +1129,17 @@ fn uac_shield() -> Option<Image> {
 
 // MARK: How this network treats punching from afar
 
-/// What the panel says of `kind`, and what that means for reaching the PC from afar. A probe that failed reads as
-/// `Unknown`, and says so.
-fn nat_words(kind: NatKind) -> (T, T) {
+/// What the panel says of `kind`, what that means for reaching the PC from afar, and whether it warns. With neither
+/// Tailscale nor Cloudflare on (`relays`), only the local network reaches the PC, whatever the NAT. A probe that failed
+/// reads as `Unknown`, and says so.
+fn nat_words(kind: NatKind, relays: bool) -> (T, T, bool) {
     match kind {
-        NatKind::Open => (T::NatOpen, T::NatOpenDetail),
-        NatKind::Cone => (T::NatCone, T::NatConeDetail),
-        NatKind::Symmetric => (T::NatSymmetric, T::NatSymmetricDetail),
-        NatKind::Blocked => (T::NatBlocked, T::NatBlockedDetail),
-        NatKind::Unknown => (T::NatProbeFailed, T::NatProbeFailedDetail),
+        NatKind::Blocked => (T::NatBlocked, T::NatBlockedDetail, true),
+        NatKind::Unknown => (T::NatProbeFailed, T::NatProbeFailedDetail, true),
+        _ if !relays => (T::ReachLanOnly, T::ReachLanOnlyDetail, false),
+        NatKind::Open => (T::NatOpen, T::NatOpenDetail, false),
+        NatKind::Cone => (T::NatCone, T::NatConeDetail, false),
+        NatKind::Symmetric => (T::NatSymmetric, T::NatSymmetricDetail, true),
     }
 }
 

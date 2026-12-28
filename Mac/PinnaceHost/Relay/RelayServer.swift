@@ -151,19 +151,22 @@ final class RelayServer {
 
   /// Advertises this Mac over Bonjour while its pairing window is open, and stops when it closes: phones that saved it
   /// connect by address, so only a phone about to pair lists it. The key tells Macs apart in a phone's list, though a
-  /// phone trusts it only once it paired; the name is what it saves as the address.
+  /// phone trusts it only once it paired; the addresses are what it saves.
   private func advertise(pairing: Bool) {
     service?.stop()
     service = nil
     guard pairing else { return }
-    let service = NetService(domain: "local.", type: "\(Relay.bonjourType).", name: "", port: Int32(Relay.defaultPort))
-    let txt: [String: Data?] = [
+    service = NetService(domain: "local.", type: "\(Relay.bonjourType).", name: "", port: Int32(Relay.defaultPort))
+    updateAdvert()
+    service?.publish()
+  }
+
+  /// Puts this Mac's addresses, as they are now, in the advert, if it is out.
+  func updateAdvert() {
+    service?.setTXTRecord(NetService.data(fromTXTRecord: [
       Relay.txtKey: Data(trust.identity.key().utf8),
-      Relay.txtHost: LocalMac.localName.map { Data($0.utf8) },
-    ]
-    service.setTXTRecord(NetService.data(fromTXTRecord: txt.compactMapValues { $0 }))
-    service.publish()
-    self.service = service
+      Relay.txtAddresses: Data(LocalMac.addresses.joined(separator: ",").utf8),
+    ]))
   }
 
   /// Sends a control message to every client whose session is ready.

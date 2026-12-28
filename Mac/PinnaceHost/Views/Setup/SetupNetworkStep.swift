@@ -60,10 +60,7 @@ struct SetupNetworkStep: View {
 
   private func hide(_ ip: String, _ hides: Bool) {
     if hides { hidden.insert(ip) } else { hidden.remove(ip) }
-    LocalMac.hiddenIPs = hidden
-    // Phones get the change now rather than at the next listing.
-    model.remote?.relist()
-    if let trust = model.trust { Task { await trust.syncAccount() } }
+    model.hideAddresses(hidden)
   }
 
   @ViewBuilder private func tailscaleCard(_ tailscale: TailscaleAccess) -> some View {
