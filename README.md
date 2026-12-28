@@ -41,7 +41,7 @@ We open-sourced Pinnace Host and its wire protocol so you can use it with peace 
 
 ## Features
 
-- **A display fitted to your device.** On desktop hosts, Pinnace creates a virtual display sized to your device's screen (with Windowed, Full Screen, and Extended modes), so text stays sharp without pinch-zooming, terminal lines wrap naturally, and your physical monitors keep their layout. In Picture in Picture, video steps down smoothly to 1 fps while keeping audio live.
+- **A display fitted to your device.** On desktop hosts, Pinnace creates a virtual display sized to your device's screen (with Window, Mirror, and Extend modes), so text stays sharp without pinch-zooming, terminal lines wrap naturally, and your physical monitors keep their layout. In Picture in Picture, video steps down smoothly to 1 fps while keeping audio live.
 - **Menus, windows, and Simulators.** The front app's menu bar, Dock menus, open window thumbnails, Touch Bar controls, and running Xcode Simulators come across as native touch controls on your device. The cursor is omitted from the video stream and drawn locally by the client in the host's own cursor shape.
 - **Native input and clipboard.** Type with your device's own keyboard, autocorrect, voice dictation, and CJK input methods; keyboard focus follows text fields automatically, and copied text syncs both ways. Files sent from your device land straight in Downloads.
 - **Official coding-agent clients.** Connects directly to official coding-agent clients installed on your Mac or PC, keeping their own prompt harnesses, local tools, workspace context, and sign-ins intact while letting you read diffs, answer questions, and approve actions from anywhere.
