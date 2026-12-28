@@ -1005,8 +1005,8 @@ pub async fn tailnet_login_with_auth_key(
 pub struct Tailnet {
     node: Arc<TailnetNode>,
     status_rx: Mutex<watch::Receiver<TailnetStatus>>,
-    /// The person's own peers found to be Pinnace hosts, by their address on the tailnet.
-    hosts: std::sync::Mutex<BTreeMap<String, client::check::TailnetHost>>,
+    /// The person's own peers found to be Pinnace hosts, by their address on the tailnet, with when each last answered.
+    hosts: std::sync::Mutex<BTreeMap<String, (Instant, client::check::TailnetHost)>>,
 }
 
 #[uniffi::export]

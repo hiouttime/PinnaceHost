@@ -92,6 +92,15 @@ pub struct AccountHost {
     pub addresses: Vec<String>,
 }
 
+/// A host read from the mailbox, with whether its heartbeat is still fresh (`STALE_AFTER`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedHost {
+    pub key: String,
+    pub name: String,
+    pub addresses: Vec<String>,
+    pub online: bool,
+}
+
 /// The mailbox: the database, in the account it is in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mailbox {
@@ -126,6 +135,7 @@ struct HostRow {
     key: String,
     name: String,
     addresses: String,
+    age: i64,
 }
 
 impl Mailbox {
@@ -241,14 +251,18 @@ CREATE TABLE IF NOT EXISTS host (
         Ok(())
     }
 
-    /// The hosts that can be asked through the mailbox, leaving out a row that can't be read.
-    pub async fn hosts(&self, api: &Api) -> Result<Vec<AccountHost>, Error> {
-        let rows: Vec<HostRow> = api.query("SELECT key, name, addresses FROM host", &[], &self.database, &self.account).await?;
+    /// The hosts that can be asked through the mailbox, with whether each wrote its heartbeat within `STALE_AFTER`,
+    /// leaving out a row that can't be read.
+    pub async fn hosts(&self, api: &Api) -> Result<Vec<ListedHost>, Error> {
+        let rows: Vec<HostRow> = api
+            .query("SELECT key, name, addresses, unixepoch() - seen AS age FROM host", &[], &self.database, &self.account)
+            .await?;
         Ok(rows
             .into_iter()
             .filter_map(|row| {
                 let addresses = serde_json::from_str(&row.addresses).ok()?;
-                Some(AccountHost { key: row.key, name: row.name, addresses })
+                let online = row.age <= STALE_AFTER.as_secs() as i64;
+                Some(ListedHost { key: row.key, name: row.name, addresses, online })
             })
             .collect())
     }

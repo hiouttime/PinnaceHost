@@ -1,10 +1,12 @@
 //! What a host would do if this device connected now, and what a Tailnet peer is. Both dial the way a session does, and end
 //! the connection after.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use pinnace_core::transport::PORT;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -15,13 +17,17 @@ use crate::codec::{
     AdmissionRequest, AdmissionResponse, Blob, ControlRequest, ControlResponse, DeviceKind, FileMessage, HostInfo,
     HostPlatform, HostUser, TunnelMessage,
 };
-use crate::{Identity, SavedAddress, Tailnet, TailnetPeer, on_runtime};
+use crate::{Identity, PathGroup, SavedAddress, Tailnet, TailnetPeer, on_runtime};
 
 /// Peers asked at a time, each over a connection of its own.
 const MAX_PROBES: usize = 6;
 /// Time for one of the person's own peers to answer. Over a VPN that loses packets, a lost WireGuard handshake alone is
 /// sent again only after 5 seconds, and QUIC's still follows it.
 const ACCOUNT_PROBE_MS: u32 = 12_000;
+/// How long a verified Tailnet Pinnace host stands before `account_hosts` checks `:5988` again, so a host app that quit
+/// while the machine's OS `tailscaled` stayed online leaves the online count.
+const HOST_REVERIFY_AFTER: Duration = Duration::from_secs(40);
+const REVERIFY_PROBE_MS: u32 = 4_000;
 /// Time for a peer to say its pairing window is open: the sheet asks again while it shows.
 const PAIRING_PROBE_MS: u32 = 3_000;
 
@@ -98,29 +104,70 @@ pub async fn check_host(
     .await
 }
 
+/// The key of a Pinnace host listening on this device itself (`127.0.0.1:5988` / `[::1]:5988`), if one answers a
+/// short loopback TLS handshake; `None` otherwise. Clients on dual-role platforms use this to keep the device's own
+/// host out of its remote device list.
+#[uniffi::export]
+pub async fn local_host_key(identity: Arc<Identity>) -> Option<String> {
+    local_host_key_on(identity, PORT).await
+}
+
+async fn local_host_key_on(identity: Arc<Identity>, port: u16) -> Option<String> {
+    on_runtime(async move {
+        let group = PathGroup::new(identity, None).ok()?;
+        let _ = group.add_address("127.0.0.1".into(), port).await;
+        let _ = group.add_address("::1".into(), port).await;
+        if !group.confirmed(300).await {
+            return None;
+        }
+        let connection = tokio::time::timeout(Duration::from_millis(300), group.connect()).await.ok()?.ok()?;
+        let key = connection.peer_key();
+        connection.close();
+        Some(key)
+    })
+    .await
+}
+
 #[uniffi::export]
 impl Tailnet {
-    /// The Pinnace hosts among the person's own peers, by their address on the tailnet. A peer found to be one isn't asked
-    /// again while the tailnet lists it; one that didn't answer is, by the next call.
+    /// The Pinnace hosts currently reachable on `:5988` among the tailnet's candidate peers, by their address on the
+    /// tailnet. Verified peers stand for `HOST_REVERIFY_AFTER` while the tailnet still lists them, and are re-checked
+    /// after so a host app that quit leaves the online list.
     pub async fn account_hosts(self: Arc<Self>, identity: Arc<Identity>) -> Vec<TailnetHost> {
-        let unasked = {
-            let peers: Vec<_> = self.node.peers().into_iter().filter(|peer| peer.same_user).collect();
+        let (to_probe, stale_ips): (Vec<(TailnetPeer, u32)>, HashSet<String>) = {
+            let peers = self.node.peers();
             let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
             hosts.retain(|ip, _| peers.iter().any(|peer| peer.ip == *ip));
-            peers.into_iter().filter(|peer| !hosts.contains_key(&peer.ip)).collect()
+            let mut stale_ips = HashSet::new();
+            let to_probe = peers
+                .into_iter()
+                .filter_map(|peer| match hosts.get(&peer.ip) {
+                    None => Some((peer, ACCOUNT_PROBE_MS)),
+                    Some((at, _)) if at.elapsed() >= HOST_REVERIFY_AFTER => {
+                        stale_ips.insert(peer.ip.clone());
+                        Some((peer, REVERIFY_PROBE_MS))
+                    }
+                    Some(_) => None,
+                })
+                .collect();
+            (to_probe, stale_ips)
         };
         let node = &self;
-        let found = on_runtime(probe_all(unasked, |peer| {
+        let found = on_runtime(probe_all(to_probe, |(peer, timeout_ms)| {
             let (node, identity) = (node.clone(), identity.clone());
             async move {
                 let relay = tailnet_relay(node, &peer.ip, identity)?;
-                within_deadline(&relay, ACCOUNT_PROBE_MS, account_host(&relay, &peer)).await
+                within_deadline(&relay, timeout_ms, account_host(&relay, &peer)).await
             }
         }))
         .await;
+        let now = Instant::now();
+        let answered_ips: HashSet<String> = found.iter().map(|host| host.address.clone()).collect();
         let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
-        hosts.extend(found.into_iter().map(|host| (host.address.clone(), host)));
-        hosts.values().cloned().collect()
+        let live_peers: HashSet<String> = self.node.peers().into_iter().map(|peer| peer.ip).collect();
+        hosts.retain(|ip, _| live_peers.contains(ip) && (!stale_ips.contains(ip) || answered_ips.contains(ip)));
+        hosts.extend(found.into_iter().map(|host| (host.address.clone(), (now, host))));
+        hosts.values().map(|(_, host)| host.clone()).collect()
     }
 
     /// The peers whose pairing window is open now, for the add-host sheet.
@@ -137,16 +184,16 @@ impl Tailnet {
     }
 }
 
-/// Runs `probe` on every peer, a few at a time, and gathers what it found in the order the peers answered.
-async fn probe_all<T, F>(peers: Vec<TailnetPeer>, probe: impl Fn(TailnetPeer) -> F) -> Vec<T>
+/// Runs `probe` on every item, a few at a time, and gathers what it found in the order the peers answered.
+async fn probe_all<I, T, F>(items: Vec<I>, probe: impl Fn(I) -> F) -> Vec<T>
 where
     T: Send + 'static,
     F: Future<Output = Option<T>> + Send + 'static,
 {
     let gate = Arc::new(Semaphore::new(MAX_PROBES));
     let mut probes = JoinSet::new();
-    for peer in peers {
-        let (gate, probe) = (gate.clone(), probe(peer));
+    for item in items {
+        let (gate, probe) = (gate.clone(), probe(item));
         probes.spawn(async move {
             let _permit = gate.acquire().await.ok()?;
             probe.await
@@ -211,7 +258,9 @@ async fn account_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<Tailnet
             (host.computer_name, kind)
         }
         ControlResponse::Admission(AdmissionResponse::PasswordRequired { user }) => (user.computer_name, fallback),
-        ControlResponse::Admission(AdmissionResponse::PairingRequired {} | AdmissionResponse::Failed { .. }) => {
+        ControlResponse::Admission(AdmissionResponse::PairingRequired {} | AdmissionResponse::Failed { .. })
+            if peer.same_user || peer.is_pinnace =>
+        {
             (peer.name.clone(), fallback)
         }
         _ => return None,
@@ -329,5 +378,15 @@ mod tests {
         found.dedup();
         assert_eq!(found.len(), 18);
         assert_eq!(most.load(Ordering::SeqCst), MAX_PROBES);
+    }
+
+    #[tokio::test]
+    async fn local_host_key_reads_a_loopback_listeners_certificate_key() {
+        let host = Identity::generate().unwrap();
+        let client = Identity::generate().unwrap();
+        let listener = crate::Listener::bind(host.clone(), 0).await.unwrap();
+        assert_eq!(local_host_key_on(client.clone(), listener.port()).await, Some(host.key()));
+        listener.close();
+        assert_eq!(local_host_key_on(client, listener.port()).await, None);
     }
 }

@@ -274,6 +274,7 @@ pub struct MailboxHost {
     pub key: String,
     pub name: String,
     pub addresses: Vec<String>,
+    pub online: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -316,7 +317,15 @@ impl CloudflareSession {
     pub async fn hosts(&self) -> Result<Vec<MailboxHost>, CloudflareError> {
         let Some(mailbox) = self.mailbox() else { return Ok(Vec::new()) };
         let hosts = on_runtime(async { mailbox.hosts(&self.session.api().await?).await }).await?;
-        Ok(hosts.into_iter().map(|host| MailboxHost { key: host.key, name: host.name, addresses: host.addresses }).collect())
+        Ok(hosts
+            .into_iter()
+            .map(|host| MailboxHost {
+                key: host.key,
+                name: host.name,
+                addresses: host.addresses,
+                online: host.online,
+            })
+            .collect())
     }
 
     pub async fn usage(&self) -> Result<CloudflareUsage, CloudflareError> {

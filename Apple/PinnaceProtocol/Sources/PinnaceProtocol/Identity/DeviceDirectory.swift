@@ -31,19 +31,21 @@ extension DeviceKind: @retroactive Codable {
   }
 }
 
-/// A host discovered on the user's own account (CloudKit or Cloudflare D1), carrying its pinned key, computer name,
-/// up to three local addresses, and its host kind (`.mac` or `.pc`).
+/// A host discovered on the user's own account (CloudKit, Tailscale, or Cloudflare D1), carrying its pinned key,
+/// computer name, up to three local addresses, its host kind, and whether the channel currently reports it online.
 public struct AccountHost: Codable, Hashable, Sendable {
   public let key: String
   public let name: String
   public let addresses: [String]
   public let kind: DeviceKind
+  public let online: Bool
 
-  public init(key: String, name: String, addresses: [String], kind: DeviceKind = .mac) {
+  public init(key: String, name: String, addresses: [String], kind: DeviceKind = .mac, online: Bool = true) {
     self.key = key
     self.name = name
     self.addresses = Array(addresses.prefix(3))
     self.kind = kind
+    self.online = online
   }
 }
 
