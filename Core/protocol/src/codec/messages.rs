@@ -19,7 +19,7 @@ pub fn fits_pasteboard(text: &str) -> bool {
 
 /// A count, size or index: `Int` in Swift, `Long` in Kotlin. The wire takes any CBOR integer, so its width is the
 /// apps' choice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Integer(pub i64);
 
@@ -754,6 +754,18 @@ pub enum HostPlatform {
     Windows,
     Linux,
     Android,
+}
+
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+impl HostPlatform {
+    /// The kind of device that runs it.
+    pub fn device_kind(&self) -> DeviceKind {
+        match self {
+            HostPlatform::Macos => DeviceKind::Mac,
+            HostPlatform::Windows | HostPlatform::Linux => DeviceKind::Pc,
+            HostPlatform::Android => DeviceKind::Android,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

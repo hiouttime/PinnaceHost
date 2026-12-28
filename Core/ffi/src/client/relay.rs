@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 
 use super::paths::{AfarHold, AfarProgress, HostPaths};
-use super::{AfarStage, ClientError, NetworkLink, NetworkSnapshot, NetworkStatus, Route, StreamSample, network_link, rank};
+use super::{ClientError, NetworkLink, NetworkSnapshot, NetworkStatus, Route, StreamSample, network_link, rank};
 use crate::codec::{
     AudioCodec, Blob, ControlRequest, ControlResponse, FileMessage, InputEvent, Integer, ReceiverReport, SessionPhase,
     TunnelMessage, VIDEO_HEADER_LEN, VideoCodec, VideoHeader, decode_blob, decode_file, decode_response, decode_tunnel,
@@ -46,23 +46,29 @@ pub trait RelayListener: Send + Sync {
     /// A video packet as it arrived, its layout already checked.
     fn video(&self, payload: Vec<u8>);
     fn audio(&self, payload: Vec<u8>, lost: u32);
-    /// The connection is made, before the host says anything.
-    fn ready(&self);
-    fn sample(&self, sample: StreamSample);
-    fn link(&self, link: NetworkLink);
-    fn afar_stage(&self, stage: AfarStage, channels: Vec<String>);
     fn tunnel(&self, message: TunnelMessage);
-    /// The host's took, kept or cancel for a file this device sends.
-    fn file(&self, message: FileMessage);
     /// The relay has ended, for the reason given. Nothing more comes after.
     fn ended(&self, error: ClientError);
+}
+
+/// What the relay tells a session that follows it.
+pub(super) enum RelayNews {
+    /// The connection is made, before the host says anything.
+    Ready,
+    Sample(StreamSample),
+    Link(NetworkLink),
+    Afar(AfarProgress),
+    /// The host's took, kept or cancel for a file this device sends.
+    File(FileMessage),
 }
 
 /// A connection to a host, kept by the relay: the first way the host answers over carries it, and it moves to better ways
 /// from there. Control messages come through `receive_control`, blobs through `next_blob`.
 #[derive(uniffi::Object)]
 pub struct RelayClient {
-    paths: Arc<HostPaths>,
+    /// `None` for one that plays a script.
+    paths: Option<Arc<HostPaths>>,
+    client_key: String,
     commands: UnboundedSender<Command>,
     shared: Arc<Mutex<Shared>>,
     control: tokio::sync::Mutex<UnboundedReceiver<Result<ControlResponse, ClientError>>>,
@@ -71,15 +77,15 @@ pub struct RelayClient {
 
 /// What the getters read, written by the relay's task.
 #[derive(Default)]
-struct Shared {
+pub(super) struct Shared {
     connection: Option<Arc<Connection>>,
-    peer_key: Option<String>,
+    pub peer_key: Option<String>,
     link: Option<NetworkLink>,
-    failure: Option<ClientError>,
+    pub failure: Option<ClientError>,
 }
 
 /// Everything the relay's task hears of, in the order it came: the app's calls, the connection's frames, and the dial's end.
-enum Command {
+pub(super) enum Command {
     Request(ControlRequest),
     Keyframe,
     Input(InputEvent),
@@ -89,6 +95,7 @@ enum Command {
     Tunnel(TunnelMessage),
     SessionReady,
     Path(NetworkSnapshot),
+    Follow(UnboundedSender<RelayNews>),
     Dialed(Result<Arc<Connection>, ClientError>),
     Received(Frame),
     Fail(ClientError),
@@ -121,6 +128,7 @@ impl RelayClient {
             dial: Some(tokio::spawn(dial_host(paths.clone(), finds_afar, commands.clone()))),
             connection: None,
             outbox: None,
+            news: None,
             path: None,
             best_rank: u8::MAX,
             link: None,
@@ -137,7 +145,8 @@ impl RelayClient {
         };
         tokio::spawn(run(actor, inbox));
         Arc::new(Self {
-            paths,
+            client_key: paths.client_key(),
+            paths: Some(paths),
             commands,
             shared,
             control: tokio::sync::Mutex::new(control_rx),
@@ -170,12 +179,6 @@ impl RelayClient {
     /// Sends a packet of the device's microphone, which the host asks for only once the session is ready. Dropped until it is.
     pub fn send_audio(&self, payload: Vec<u8>) {
         self.tell(Command::Audio(payload));
-    }
-
-    /// Sends a step of a file this device sends the host. Only once the session is ready: an offer made before is answered
-    /// with a cancel, as the host would never take it.
-    pub fn send_file(&self, message: FileMessage) {
-        self.tell(Command::File(message));
     }
 
     /// Sends a frame of the device bridge's tunnel, which the app sends only once the host has been asked for it.
@@ -230,7 +233,7 @@ impl RelayClient {
         if lock(&self.shared).connection.is_none() {
             return None;
         }
-        self.paths.route()
+        self.paths.as_ref()?.route()
     }
 
     /// Why the relay ended, once it has.
@@ -250,9 +253,41 @@ impl RelayClient {
         self.tell(Command::SessionReady);
     }
 
+    /// Sends a step of a file, once the session is ready.
+    pub(super) fn send_file(&self, message: FileMessage) {
+        self.tell(Command::File(message));
+    }
+
+    /// What the relay has to tell from here on, beginning with how far it has come.
+    pub(super) fn follow(&self) -> UnboundedReceiver<RelayNews> {
+        let (news, inbox) = mpsc::unbounded_channel();
+        self.tell(Command::Follow(news));
+        inbox
+    }
+
     /// The key this device presents, which pairing proofs are tied to.
     pub(super) fn client_key(&self) -> String {
-        self.paths.client_key()
+        self.client_key.clone()
+    }
+
+    /// A relay with no host behind it: what is sent goes to the first given, and what the host would say comes from the
+    /// others.
+    pub(super) fn scripted(
+        host_key: String,
+        client_key: String,
+    ) -> (Arc<Self>, UnboundedReceiver<Command>, UnboundedSender<Result<ControlResponse, ClientError>>, UnboundedSender<Blob>) {
+        let (commands, inbox) = mpsc::unbounded_channel();
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let (blobs_tx, blobs_rx) = mpsc::unbounded_channel();
+        let relay = Self {
+            paths: None,
+            client_key,
+            commands,
+            shared: Arc::new(Mutex::new(Shared { peer_key: Some(host_key), ..Shared::default() })),
+            control: tokio::sync::Mutex::new(control_rx),
+            blobs: tokio::sync::Mutex::new(blobs_rx),
+        };
+        (Arc::new(relay), inbox, control_tx, blobs_tx)
     }
 }
 
@@ -282,6 +317,8 @@ struct Actor {
     connection: Option<Arc<Connection>>,
     /// The queue the frames leave through, drained in order by one task. `None` until connected.
     outbox: Option<UnboundedSender<Frame>>,
+    /// The session that follows the relay.
+    news: Option<UnboundedSender<RelayNews>>,
     path: Option<NetworkSnapshot>,
     best_rank: u8,
     link: Option<NetworkLink>,
@@ -362,10 +399,24 @@ impl Actor {
                     self.transmit(outgoing(Channel::Audio, payload));
                 }
             }
-            Command::File(message) => self.send_file(message),
+            Command::File(message) => {
+                if self.session_ready {
+                    self.transmit(outgoing(Channel::File, message.encode()));
+                }
+            }
             Command::Tunnel(message) => self.transmit(outgoing(Channel::Tunnel, message.encode())),
             Command::SessionReady => self.mark_session_ready(),
             Command::Path(path) => self.path_changed(path),
+            Command::Follow(news) => {
+                self.news = Some(news);
+                match self.link {
+                    Some(link) => {
+                        self.tell(RelayNews::Link(link));
+                        self.tell(RelayNews::Ready);
+                    }
+                    None => self.tell_afar_stage(),
+                }
+            }
             Command::Dialed(Ok(connection)) => self.connected(connection),
             Command::Dialed(Err(error)) => self.fail(error),
             Command::Received(frame) => self.deliver(frame),
@@ -390,12 +441,9 @@ impl Actor {
         self.request(ControlRequest::RequestKeyframe {});
     }
 
-    fn send_file(&mut self, message: FileMessage) {
-        if self.session_ready {
-            return self.transmit(outgoing(Channel::File, message.encode()));
-        }
-        if let FileMessage::Offer { transfer, .. } = message {
-            self.listener.file(FileMessage::Cancel { transfer });
+    fn tell(&self, news: RelayNews) {
+        if let Some(session) = &self.news {
+            let _ = session.send(news);
         }
     }
 
@@ -432,7 +480,8 @@ impl Actor {
         tokio::spawn(send_frames(connection.clone(), frames, self.commands.clone()));
         tokio::spawn(receive_frames(connection.clone(), self.commands.clone()));
         self.connection = Some(connection);
-        self.listener.ready();
+        self.tell(RelayNews::Link(link));
+        self.tell(RelayNews::Ready);
     }
 
     fn path_changed(&mut self, next: NetworkSnapshot) {
@@ -482,7 +531,7 @@ impl Actor {
         log::info!("{}: now goes by {}, {:?}, {}", self.name, active.label, active.kind, active.ip);
         self.link = Some(link);
         lock(&self.shared).link = Some(link);
-        self.listener.link(link);
+        self.tell(RelayNews::Link(link));
     }
 
     /// Puts a frame on its way to the host, behind the frames already queued. Nothing goes out before connecting.
@@ -574,7 +623,7 @@ impl Actor {
     fn file(&mut self, payload: Vec<u8>) {
         match decode_file(payload) {
             Some(message @ (FileMessage::Took { .. } | FileMessage::Kept { .. } | FileMessage::Cancel { .. })) => {
-                self.listener.file(message)
+                self.tell(RelayNews::File(message))
             }
             _ => self.fail(ClientError::ProtocolViolation { detail: "Unreadable file frame".to_owned() }),
         }
@@ -602,8 +651,8 @@ impl Actor {
         if self.told_stage.as_ref() == Some(&progress) {
             return;
         }
-        self.listener.afar_stage(progress.stage, progress.channels.clone());
-        self.told_stage = Some(progress);
+        self.told_stage = Some(progress.clone());
+        self.tell(RelayNews::Afar(progress));
     }
 
     fn sample(&mut self, connection: &Connection, queue_delay: i64) {
@@ -618,7 +667,7 @@ impl Actor {
                 self.second_frames
             );
         }
-        self.listener.sample(StreamSample {
+        self.tell(RelayNews::Sample(StreamSample {
             bytes: Integer(self.second_bytes),
             milliseconds: Integer(self.second_ms),
             frames: Integer(self.second_frames),
@@ -627,7 +676,7 @@ impl Actor {
             round_trip: (round_trip > 0).then_some(Integer(i64::from(round_trip))),
             path_kind,
             route: self.paths.route(),
-        });
+        }));
         self.second_ms = 0;
         self.second_bytes = 0;
         self.second_frames = 0;

@@ -9,12 +9,14 @@ pub mod check;
 pub mod conversations;
 pub mod diagnose;
 pub mod display;
+pub mod live;
 pub mod mailbox;
 pub mod paths;
 pub mod pattern;
 pub mod relay;
 pub mod schedule;
 pub mod session;
+pub mod stream;
 pub mod traits;
 
 use std::net::IpAddr;
@@ -241,11 +243,60 @@ pub enum ClientError {
     /// by a key this device doesn't know.
     #[error("the host couldn't prove it shows the code typed here; the password wasn't sent")]
     PairingUnverified,
+    /// The person chose neither to watch nor to take over from the device operating the host.
+    #[error("cancelled choosing to watch or take over")]
+    RoleDeclined,
     /// The host couldn't make the session, by its own account.
     #[error("the host failed: {failure:?}")]
     HostFailed { failure: Failure },
     #[error("{detail}")]
     Other { detail: String },
+}
+
+/// What the person can do about a `ClientError`. Connecting to a key already refused, or to an older protocol, can't help
+/// without acting on it first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Remedy {
+    Retry,
+    PairAgain,
+    /// Having the host update itself: its protocol is older, or it said something unexpected.
+    Update,
+}
+
+#[uniffi::export]
+impl ClientError {
+    /// Whether the network, or the lack of a way to the host, kept it out of reach, so looking for it again may help. A
+    /// session the host ended stays ended.
+    pub fn is_network(&self) -> bool {
+        match self {
+            ClientError::NoAddresses
+            | ClientError::NoRemoteAccess
+            | ClientError::Unreachable
+            | ClientError::Offline
+            | ClientError::NotResponding
+            | ClientError::NoDeviceKey
+            | ClientError::Tailnet { .. }
+            | ClientError::Other { .. } => true,
+            ClientError::HostKeyChanged
+            | ClientError::ConnectionClosed
+            | ClientError::VersionMismatch { .. }
+            | ClientError::ProtocolViolation { .. }
+            | ClientError::AuthenticationFailed { .. }
+            | ClientError::PairingDeclined
+            | ClientError::PairingUnverified
+            | ClientError::RoleDeclined
+            | ClientError::HostFailed { .. } => false,
+        }
+    }
+
+    pub fn remedy(&self) -> Remedy {
+        match self {
+            ClientError::HostKeyChanged => Remedy::PairAgain,
+            ClientError::VersionMismatch { host, client } if host < client => Remedy::Update,
+            ClientError::ProtocolViolation { .. } => Remedy::Update,
+            _ => Remedy::Retry,
+        }
+    }
 }
 
 impl From<PinnaceError> for ClientError {

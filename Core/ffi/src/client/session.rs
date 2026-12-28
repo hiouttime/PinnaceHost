@@ -1,6 +1,5 @@
 //! The client's way into a session over a relay: the host's first word, pairing by the code the host shows, the
-//! password, and the session's start. The apps ask their person through `Admitter` and keep the rest of the session:
-//! choosing to watch or take over, and what to do with each message from `sessionReady` on.
+//! password, and the session's start.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -45,18 +44,17 @@ pub enum PairingAnswer {
     Cancel,
 }
 
-/// The app's part in being let in.
-#[uniffi::export(with_foreign)]
+/// The person's part in being let in.
 #[async_trait::async_trait]
 pub trait Admitter: Send + Sync {
     /// Whether `key` is a host's this device already trusts, saved from an earlier pairing or on its account.
     fn knows_host(&self, key: String) -> bool;
-    /// Asks the person `prompt`. Dropped when the host ends the pairing first, which cancels the foreign task asking.
+    /// Asks the person `prompt`. Dropped when the host ends the pairing first.
     async fn ask(&self, prompt: PairingPrompt) -> PairingAnswer;
 }
 
 /// What being let in came to.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Admission {
     /// What the host said about itself in `hello`.
     pub host: HostInfo,
@@ -68,7 +66,7 @@ pub struct Admission {
 
 /// What `sessionReady` said: the session's display, whether it is the host's own monitor, which stays as it is, and the
 /// codecs the host chose.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SessionStart {
     pub display: DisplaySize,
     pub fixed_display: bool,
@@ -76,7 +74,6 @@ pub struct SessionStart {
     pub audio_codec: AudioCodec,
 }
 
-#[uniffi::export]
 impl RelayClient {
     /// Waits for the host's first word and answers what it asks until it lets this device in.
     pub async fn admit(

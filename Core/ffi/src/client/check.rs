@@ -12,9 +12,9 @@ use tokio::task::JoinSet;
 
 use super::paths::{HostPaths, PathSources, TailscaleSource};
 use super::relay::{RelayClient, RelayListener};
-use super::{AfarStage, ClientError, NetworkLink, PathChoice, Route, StreamSample};
+use super::{ClientError, NetworkLink, PathChoice, Route};
 use crate::codec::{
-    AdmissionRequest, AdmissionResponse, Blob, ControlRequest, ControlResponse, DeviceKind, FileMessage, HostInfo,
+    AdmissionRequest, AdmissionResponse, Blob, ControlRequest, ControlResponse, DeviceKind, HostInfo,
     HostPlatform, HostUser, TunnelMessage,
 };
 use crate::{Identity, PathGroup, SavedAddress, Tailnet, TailnetPeer, on_runtime};
@@ -330,7 +330,7 @@ fn address_of(relay: &RelayClient) -> Option<SavedAddress> {
     }
 }
 
-/// Ignores what a check doesn't use: pictures, sound, samples, the tunnel and files. The check reads only the control replies.
+/// Ignores what a check doesn't use: pictures, sound and the tunnel. The check reads only the control replies.
 pub(super) struct Silent;
 
 impl RelayListener for Silent {
@@ -338,12 +338,7 @@ impl RelayListener for Silent {
     fn hdr(&self, _hdr: bool) {}
     fn video(&self, _payload: Vec<u8>) {}
     fn audio(&self, _payload: Vec<u8>, _lost: u32) {}
-    fn ready(&self) {}
-    fn sample(&self, _sample: StreamSample) {}
-    fn link(&self, _link: NetworkLink) {}
-    fn afar_stage(&self, _stage: AfarStage, _channels: Vec<String>) {}
     fn tunnel(&self, _message: TunnelMessage) {}
-    fn file(&self, _message: FileMessage) {}
     fn ended(&self, _error: ClientError) {}
 }
 

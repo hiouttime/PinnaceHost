@@ -9,7 +9,7 @@ use pinnace_ffi::agents::{AgentError, AgentPlatform};
 use pinnace_ffi::client::agents::{AgentConnections, AgentChange, AgentDevice, AgentDevices, AgentDial, AgentLink};
 use pinnace_ffi::client::paths::{HostPaths, PathSources};
 use pinnace_ffi::client::relay::{RelayClient, RelayListener};
-use pinnace_ffi::client::{AfarStage, ClientError, NetworkLink, PathChoice, StreamSample};
+use pinnace_ffi::client::{ClientError, PathChoice};
 use pinnace_ffi::host::{
     HostBridge, HostPlatform, HostReply, HostSession, HostTrust, HostVault, RelayHost, SessionError, SessionLink, BegunSession,
     SessionViewers, UpdateReport,
@@ -410,12 +410,7 @@ impl RelayListener for Quiet {
     fn hdr(&self, _: bool) {}
     fn video(&self, _: Vec<u8>) {}
     fn audio(&self, _: Vec<u8>, _: u32) {}
-    fn ready(&self) {}
-    fn sample(&self, _: StreamSample) {}
-    fn link(&self, _: NetworkLink) {}
-    fn afar_stage(&self, _: AfarStage, _: Vec<String>) {}
     fn tunnel(&self, _: TunnelMessage) {}
-    fn file(&self, _: FileMessage) {}
     fn ended(&self, _: ClientError) {}
 }
 
