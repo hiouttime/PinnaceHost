@@ -121,7 +121,7 @@ async fn look(attempt: PathChoice, dial: &Dial) -> Result<(), ClientError> {
     // A relayed candidate's address says nothing of this phone's NAT, so the mapping is left unknown for it.
     let nat = if relays { Mapping::Unknown } else { agent.mapping().await? };
     let offer = Ice {
-        attempt: new_attempt(),
+        attempt: random_id(),
         ufrag: credentials.ufrag,
         pwd: credentials.pwd,
         candidates,
@@ -171,8 +171,8 @@ async fn first_answer(
     Err(ClientError::NotResponding)
 }
 
-/// A fresh attempt ID: 16 random bytes as 32 lowercase hex characters, as the apps write them (section 11).
-fn new_attempt() -> String {
+/// 16 random bytes as 32 lowercase hex characters, as an attempt is named (section 11).
+pub(crate) fn random_id() -> String {
     ring::rand::generate::<[u8; 16]>(&SystemRandom::new())
         .expect("random bytes")
         .expose()

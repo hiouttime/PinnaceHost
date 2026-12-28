@@ -10,12 +10,13 @@ use pinnace_core::transport::PORT;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use super::devices::{AccountHost, NearbyHost};
 use super::paths::{HostPaths, PathSources, TailscaleSource};
 use super::relay::{RelayClient, RelayListener};
 use super::{ClientError, NetworkLink, PathChoice, Route};
 use crate::codec::{
     AdmissionRequest, AdmissionResponse, Blob, ControlRequest, ControlResponse, DeviceKind, HostInfo,
-    HostPlatform, HostUser, TunnelMessage,
+    HostUser, TunnelMessage,
 };
 use crate::{Identity, PathGroup, SavedAddress, Tailnet, TailnetPeer, on_runtime};
 
@@ -54,23 +55,6 @@ pub struct CheckResult {
     /// The saved address the connection went by, if it went by one.
     pub address: Option<SavedAddress>,
     pub link: Option<NetworkLink>,
-}
-
-/// A host's name and kind, as a Tailnet peer reports them.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct TailnetHost {
-    pub key: String,
-    pub name: String,
-    pub address: String,
-    pub kind: DeviceKind,
-}
-
-/// A Tailnet peer whose pairing window is open.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct TailnetPairing {
-    pub host_key: String,
-    pub name: String,
-    pub address: String,
 }
 
 #[uniffi::export(with_foreign)]
@@ -133,7 +117,7 @@ impl Tailnet {
     /// The Pinnace hosts currently reachable on `:5988` among the tailnet's candidate peers, by their address on the
     /// tailnet. Verified peers stand for `HOST_REVERIFY_AFTER` while the tailnet still lists them, and are re-checked
     /// after so a host app that quit leaves the online list.
-    pub async fn account_hosts(self: Arc<Self>, identity: Arc<Identity>) -> Vec<TailnetHost> {
+    pub async fn account_hosts(self: Arc<Self>, identity: Arc<Identity>) -> Vec<AccountHost> {
         let (to_probe, stale_ips): (Vec<(TailnetPeer, u32)>, HashSet<String>) = {
             let peers = self.node.peers();
             let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -162,16 +146,16 @@ impl Tailnet {
         }))
         .await;
         let now = Instant::now();
-        let answered_ips: HashSet<String> = found.iter().map(|host| host.address.clone()).collect();
+        let answered_ips: HashSet<String> = found.iter().flat_map(|host| host.addresses.clone()).collect();
         let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
         let live_peers: HashSet<String> = self.node.peers().into_iter().map(|peer| peer.ip).collect();
         hosts.retain(|ip, _| live_peers.contains(ip) && (!stale_ips.contains(ip) || answered_ips.contains(ip)));
-        hosts.extend(found.into_iter().map(|host| (host.address.clone(), (now, host))));
+        hosts.extend(found.into_iter().map(|host| (host.addresses[0].clone(), (now, host))));
         hosts.values().map(|(_, host)| host.clone()).collect()
     }
 
     /// The peers whose pairing window is open now, for the add-host sheet.
-    pub async fn open_pairings(self: Arc<Self>, identity: Arc<Identity>) -> Vec<TailnetPairing> {
+    pub async fn open_pairings(self: Arc<Self>, identity: Arc<Identity>) -> Vec<NearbyHost> {
         let node = &self;
         on_runtime(probe_all(self.node.peers(), |peer| {
             let (node, identity) = (node.clone(), identity.clone());
@@ -240,7 +224,7 @@ async fn status_of(
     }
 }
 
-async fn account_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<TailnetHost> {
+async fn account_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<AccountHost> {
     let first = relay.receive_control().await.ok()?;
     let key = relay.host_key()?;
     let fallback = match peer.os.to_ascii_lowercase().as_str() {
@@ -250,12 +234,7 @@ async fn account_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<Tailnet
     };
     let (name, kind) = match first {
         ControlResponse::Hello { host } => {
-            let kind = match host.platform {
-                HostPlatform::Macos => DeviceKind::Mac,
-                HostPlatform::Android => DeviceKind::Android,
-                HostPlatform::Windows | HostPlatform::Linux => DeviceKind::Pc,
-            };
-            (host.computer_name, kind)
+            (host.computer_name, host.platform.device_kind())
         }
         ControlResponse::Admission(AdmissionResponse::PasswordRequired { user }) => (user.computer_name, fallback),
         ControlResponse::Admission(AdmissionResponse::PairingRequired {} | AdmissionResponse::Failed { .. })
@@ -265,12 +244,12 @@ async fn account_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<Tailnet
         }
         _ => return None,
     };
-    Some(TailnetHost { key, name, address: peer.ip.clone(), kind })
+    Some(AccountHost { key, name, addresses: vec![peer.ip.clone()], kind: Some(kind), online: true })
 }
 
-async fn pairing_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<TailnetPairing> {
+async fn pairing_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<NearbyHost> {
     let first = relay.receive_control().await.ok()?;
-    let host_key = relay.host_key()?;
+    let key = relay.host_key()?;
     let name = match first {
         ControlResponse::Admission(AdmissionResponse::PairingRequired {}) => peer.name.clone(),
         ControlResponse::Hello { host } => pairing_open(relay).await.then_some(host.computer_name)?,
@@ -279,7 +258,7 @@ async fn pairing_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<Tailnet
         }
         _ => return None,
     };
-    Some(TailnetPairing { host_key, name, address: peer.ip.clone() })
+    Some(NearbyHost { name, addresses: vec![SavedAddress { host: peer.ip.clone(), port: PORT }], key })
 }
 
 /// Asks to pair, and says whether the host's pairing window is open.

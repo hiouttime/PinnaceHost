@@ -607,10 +607,11 @@ pub struct ActivePath {
 }
 
 /// A saved address as `PathGroup::add_address` takes it.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct SavedAddress {
     /// A name or an address.
     pub host: String,
+    #[uniffi(default = 5988)]
     pub port: u16,
 }
 
@@ -826,7 +827,7 @@ pub struct Tailnet {
     node: Arc<TailnetNode>,
     status_rx: Mutex<watch::Receiver<TailnetStatus>>,
     /// The person's own peers found to be Pinnace hosts, by their address on the tailnet, with when each last answered.
-    hosts: std::sync::Mutex<BTreeMap<String, (Instant, client::check::TailnetHost)>>,
+    hosts: std::sync::Mutex<BTreeMap<String, (Instant, client::devices::AccountHost)>>,
 }
 
 #[uniffi::export]

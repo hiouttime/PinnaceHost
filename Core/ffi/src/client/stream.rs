@@ -1,6 +1,8 @@
 //! How much of a stream a device asks for: by the level its person picked, what the way to the host costs, and where the
 //! picture is seen. The one place that says so, for the apps to agree on it.
 
+use serde::{Deserialize, Serialize};
+
 use super::NetworkLink;
 use crate::codec::{Integer, PortholeView, StreamOptions};
 
@@ -14,7 +16,7 @@ const SAVING_FPS: i64 = 30;
 /// data costs nothing the host chases the ceiling, as far as the link carries it, and on a metered link it keeps to the
 /// floor. Automatic sets no bounds of its own, so it is the most a phone decodes on one and the least that still reads
 /// well on the other. A still screen sends next to nothing at any level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, uniffi::Enum)]
 pub enum StreamLevel {
     DataSaver,
     Economy,

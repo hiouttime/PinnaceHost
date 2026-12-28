@@ -31,24 +31,6 @@ extension DeviceKind: @retroactive Codable {
   }
 }
 
-/// A host discovered on the user's own account (CloudKit, Tailscale, or Cloudflare D1), carrying its pinned key,
-/// computer name, up to three local addresses, its host kind, and whether the channel currently reports it online.
-public struct AccountHost: Codable, Hashable, Sendable {
-  public let key: String
-  public let name: String
-  public let addresses: [String]
-  public let kind: DeviceKind
-  public let online: Bool
-
-  public init(key: String, name: String, addresses: [String], kind: DeviceKind = .mac, online: Bool = true) {
-    self.key = key
-    self.name = name
-    self.addresses = Array(addresses.prefix(3))
-    self.kind = kind
-    self.online = online
-  }
-}
-
 public extension Error {
   /// True when a Swift task or `CKOperation` was cancelled normally rather than failing on iCloud.
   var isCloudKitCancellation: Bool {
@@ -79,11 +61,11 @@ extension CKDatabase {
 /// there trust each other without asking: only the account's owner can write to it, and only apps signed by the team
 /// that owns the container can read it.
 public actor DeviceDirectory {
-  public enum Role: String, Sendable {
+  public enum Role: String, Codable, Sendable {
     case host, client
   }
 
-  public struct Entry: Sendable, Hashable {
+  public struct Entry: Codable, Sendable, Hashable {
     /// As `Identity.key`.
     public var key: String
     public var role: Role
@@ -102,7 +84,7 @@ public actor DeviceDirectory {
     }
 
     public var accountHost: AccountHost? {
-      role == .host ? AccountHost(key: key, name: name, addresses: addresses, kind: kind) : nil
+      role == .host ? AccountHost(key: key, name: name, addresses: addresses, kind: kind, online: true) : nil
     }
   }
 

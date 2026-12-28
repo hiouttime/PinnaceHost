@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 use self::apps::{Apps, AppsState, Stage, WindowSwitch, Windows};
 use self::files::{FileUpload, Files, OutgoingFile};
 use self::unlock::{AuthPrompt, Keeping, Unlock, UnlockState};
+use super::devices::Shortcut;
 use super::display::{StreamArea, display_request, has_room_for_more};
 use super::paths::{AfarProgress, HostPaths, HostUpdateOutcome, UpdateProgress};
 use super::relay::{RelayClient, RelayNews};
@@ -233,7 +234,7 @@ impl AndroidControl {
     }
 }
 
-const ESCAPE: u32 = 0xFF1B;
+pub(crate) const ESCAPE: u32 = 0xFF1B;
 
 /// What the app shows the stream in.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
@@ -495,6 +496,11 @@ impl LiveSession {
     /// Taps `keysym` with `modifiers` held.
     pub fn tap_key(&self, keysym: u32, modifiers: Vec<u32>) {
         self.core.with(|live| live.tap_key(keysym, &modifiers));
+    }
+
+    pub fn tap_shortcut(&self, shortcut: Shortcut) {
+        let (keysym, modifiers) = shortcut.keys();
+        self.core.with(|live| live.tap_key(keysym, modifiers));
     }
 
     /// Types `text` with `modifiers` held. The text and the input events share one stream, so they stay in order.

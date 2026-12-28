@@ -13,6 +13,7 @@ pub use pinnace_protocol::cloudflare::{CloudflareError, CloudflareUsage, RemoteF
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::client::devices::AccountHost;
 use crate::{AnswerOutcome, IceAgent, PinnaceError, RUNTIME, on_runtime};
 
 #[uniffi::remote(Record)]
@@ -269,14 +270,6 @@ pub trait CloudflareSaver: Send + Sync {
     fn save(&self, saved: Vec<u8>);
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct MailboxHost {
-    pub key: String,
-    pub name: String,
-    pub addresses: Vec<String>,
-    pub online: bool,
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedSession {
     tokens: Tokens,
@@ -314,15 +307,16 @@ impl CloudflareSession {
         Ok(name)
     }
 
-    pub async fn hosts(&self) -> Result<Vec<MailboxHost>, CloudflareError> {
+    pub async fn hosts(&self) -> Result<Vec<AccountHost>, CloudflareError> {
         let Some(mailbox) = self.mailbox() else { return Ok(Vec::new()) };
         let hosts = on_runtime(async { mailbox.hosts(&self.session.api().await?).await }).await?;
         Ok(hosts
             .into_iter()
-            .map(|host| MailboxHost {
+            .map(|host| AccountHost {
                 key: host.key,
                 name: host.name,
                 addresses: host.addresses,
+                kind: None,
                 online: host.online,
             })
             .collect())

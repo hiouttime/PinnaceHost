@@ -7,6 +7,7 @@ pub mod afar;
 pub mod agents;
 pub mod check;
 pub mod conversations;
+pub mod devices;
 pub mod diagnose;
 pub mod display;
 pub mod live;
