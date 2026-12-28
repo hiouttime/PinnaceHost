@@ -14,7 +14,7 @@ use tokio::io::unix::AsyncFd;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-/// How many seconds a button is held to take the device back, as the cover's words say (`cover_covered_detail`).
+/// How many seconds a button is held to take the device back. The cover counts them down.
 const HOLD: u8 = 3;
 
 // Linux's input events: their types, and the codes that matter here.

@@ -6,22 +6,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use pinnace_protocol::video::units_fill;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 
 use super::paths::{AfarHold, AfarProgress, HostPaths};
 use super::{AfarStage, ClientError, NetworkLink, NetworkSnapshot, NetworkStatus, Route, StreamSample, network_link, rank};
 use crate::codec::{
-    Blob, ControlRequest, ControlResponse, FileMessage, InputEvent, Integer, ReceiverReport, SessionPhase,
-    TunnelMessage,
-    VIDEO_HEADER_LEN, VideoHeader, decode_blob, decode_file, decode_response, decode_tunnel,
+    AudioCodec, Blob, ControlRequest, ControlResponse, FileMessage, InputEvent, Integer, ReceiverReport, SessionPhase,
+    TunnelMessage, VIDEO_HEADER_LEN, VideoCodec, VideoHeader, decode_blob, decode_file, decode_response, decode_tunnel,
 };
 use crate::{Carrier, Channel, Connection, Frame, PathKind, RUNTIME};
 
 /// How often what came is measured and reported.
 const REPORT_EVERY: Duration = Duration::from_millis(250);
-/// Keyframe requests closer together than this would only repeat the one already asked for.
+/// Keyframe requests closer together than this while waiting through P-frames would only repeat the one already asked for.
 const KEYFRAME_GAP: Duration = Duration::from_millis(500);
+/// Floor between requests even after a keyframe arrived, so a stream of broken keyframes cannot spin faster than 10 Hz.
+const KEYFRAME_MIN_GAP: Duration = Duration::from_millis(100);
+/// Early QUIC video packets buffered at most if they overtake `sessionReady` on the control stream.
+const EARLY_VIDEO_LIMIT: usize = 4;
 /// A host's bitrate follows a second's worth of measurements.
 const SAMPLE_MS: i64 = 1_000;
 /// A frame has to be this big and take this long to tell the link's speed: a smaller or quicker one says little.
@@ -35,6 +39,10 @@ static CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
 /// What the relay tells the app as it happens. Called from the relay's task, so each call should return quickly.
 #[uniffi::export(with_foreign)]
 pub trait RelayListener: Send + Sync {
+    /// Negotiated codecs from `sessionReady`, guaranteed to arrive before any `video` or `audio` packet.
+    fn codecs(&self, video: VideoCodec, audio: AudioCodec);
+    /// Whether the host's video stream is HDR (BT.2020 HLG), announced by `quality`.
+    fn hdr(&self, hdr: bool);
     /// A video packet as it arrived, its layout already checked.
     fn video(&self, payload: Vec<u8>);
     fn audio(&self, payload: Vec<u8>, lost: u32);
@@ -59,8 +67,6 @@ pub struct RelayClient {
     shared: Arc<Mutex<Shared>>,
     control: tokio::sync::Mutex<UnboundedReceiver<Result<ControlResponse, ClientError>>>,
     blobs: tokio::sync::Mutex<UnboundedReceiver<Blob>>,
-    /// When a keyframe was last asked for, so a run of pictures that can't be decoded asks only once.
-    last_keyframe_request: Mutex<Option<Instant>>,
 }
 
 /// What the getters read, written by the relay's task.
@@ -75,6 +81,7 @@ struct Shared {
 /// Everything the relay's task hears of, in the order it came: the app's calls, the connection's frames, and the dial's end.
 enum Command {
     Request(ControlRequest),
+    Keyframe,
     Input(InputEvent),
     Video(Vec<u8>),
     Audio(Vec<u8>),
@@ -104,6 +111,7 @@ impl RelayClient {
             finds_afar,
             listener,
             shared: shared.clone(),
+            keyframes: Keyframes::default(),
             commands: commands.clone(),
             control: Some(control_tx),
             blobs: Some(blobs_tx),
@@ -118,6 +126,8 @@ impl RelayClient {
             link: None,
             told_stage: None,
             session_ready: false,
+            codecs_ready: false,
+            early_video: Vec::new(),
             held: Vec::new(),
             meter: Meter::new(now_us()),
             second_ms: 0,
@@ -132,7 +142,6 @@ impl RelayClient {
             shared,
             control: tokio::sync::Mutex::new(control_rx),
             blobs: tokio::sync::Mutex::new(blobs_rx),
-            last_keyframe_request: Mutex::new(None),
         })
     }
 
@@ -141,19 +150,11 @@ impl RelayClient {
         self.tell(Command::Request(request));
     }
 
-    /// Asks the host for a keyframe, as when a picture couldn't be decoded; again within half a second, it would only
-    /// repeat the one already asked for, so it doesn't go out.
+    /// Asks the host for a keyframe, as when a picture couldn't be decoded; throttled so a run of undecodable P-frames
+    /// asks once per [`KEYFRAME_GAP`] and retries automatically if the keyframe was lost. Ignored until the session is
+    /// ready, as every session opens with a keyframe of its own.
     pub fn request_keyframe(&self) {
-        let now = Instant::now();
-        {
-            let mut last = self.last_keyframe_request.lock().unwrap_or_else(PoisonError::into_inner);
-            if last.is_some_and(|last| now - last < KEYFRAME_GAP) {
-                return;
-            }
-            *last = Some(now);
-        }
-        log::info!("Asking for a keyframe");
-        self.tell(Command::Request(ControlRequest::RequestKeyframe {}));
+        self.tell(Command::Keyframe);
     }
 
     /// Sends an input event. Dropped until the session is ready, as the host has no screen to act on before then.
@@ -268,6 +269,7 @@ struct Actor {
     finds_afar: bool,
     listener: Arc<dyn RelayListener>,
     shared: Arc<Mutex<Shared>>,
+    keyframes: Keyframes,
     commands: UnboundedSender<Command>,
     control: Option<UnboundedSender<Result<ControlResponse, ClientError>>>,
     blobs: Option<UnboundedSender<Blob>>,
@@ -285,6 +287,8 @@ struct Actor {
     link: Option<NetworkLink>,
     told_stage: Option<AfarProgress>,
     session_ready: bool,
+    codecs_ready: bool,
+    early_video: Vec<Frame>,
     /// Requests only a session takes, made before it is ready; they go out, in order, once it is.
     held: Vec<Frame>,
     meter: Meter,
@@ -297,8 +301,10 @@ struct Actor {
 async fn run(mut actor: Actor, mut inbox: UnboundedReceiver<Command>) {
     let mut reports = tokio::time::interval_at(tokio::time::Instant::now() + REPORT_EVERY, REPORT_EVERY);
     while !actor.closed {
+        let due = actor.keyframes.due;
         tokio::select! {
             _ = reports.tick() => actor.report(),
+            _ = tokio::time::sleep_until(due.unwrap_or_else(Instant::now).into()), if due.is_some() => actor.ask_keyframe(),
             Some(command) = inbox.recv() => actor.handle(command),
         }
     }
@@ -340,6 +346,7 @@ impl Actor {
     fn handle(&mut self, command: Command) {
         match command {
             Command::Request(request) => self.request(request),
+            Command::Keyframe => self.ask_keyframe(),
             Command::Input(event) => {
                 if self.session_ready {
                     self.transmit(outgoing(Channel::Input, event.encode()));
@@ -373,6 +380,14 @@ impl Actor {
             return;
         }
         self.transmit(frame);
+    }
+
+    fn ask_keyframe(&mut self) {
+        if !self.session_ready || !self.keyframes.ask(Instant::now()) {
+            return;
+        }
+        log::info!("{}: asking for a keyframe", self.name);
+        self.request(ControlRequest::RequestKeyframe {});
     }
 
     fn send_file(&mut self, message: FileMessage) {
@@ -421,27 +436,25 @@ impl Actor {
     }
 
     fn path_changed(&mut self, next: NetworkSnapshot) {
-        // With no network nothing can answer, so connecting says so at once instead of waiting out every way. A connection
-        // already made rides it out, as between Wi-Fi and cellular.
-        if self.connection.is_none() && next.status == NetworkStatus::Unsatisfied {
-            return self.fail(ClientError::Offline);
-        }
-        // Only a network that moved to other interfaces or gateways may open ways that were shut. A change in just the
-        // link's estimated quality doesn't, and comes every few seconds on Wi-Fi and cellular.
-        let unchanged = self.path.as_ref().is_some_and(|path| {
-            path.status == next.status
-                && path.interfaces == next.interfaces
-                && path.gateways == next.gateways
-                && path.supports_ipv4 == next.supports_ipv4
-                && path.supports_ipv6 == next.supports_ipv6
+        // Another interface, or none, is another network. The addresses and routers that come in after it are still the
+        // same one, and the link's estimated quality changes every few seconds.
+        let switched = self.path.as_ref().is_some_and(|path| {
+            path.status != next.status || path.interfaces.first() != next.interfaces.first()
         });
-        if !unchanged {
+        let offline = next.status == NetworkStatus::Unsatisfied;
+        if switched {
             log::info!("{}: network is now {next:?}", self.name);
-            if self.path.is_some() {
-                self.paths.network_changed();
-            }
+            self.paths.network_changed();
         }
         self.path = Some(next);
+        // With no network nothing can answer, which is said at once instead of waiting out every way.
+        if offline {
+            return self.fail(ClientError::Offline);
+        }
+        // A connection doesn't outlive the network it was made on. The app makes another.
+        if switched && self.connection.is_some() {
+            return self.fail(ClientError::NotResponding);
+        }
         self.follow();
     }
 
@@ -484,7 +497,11 @@ impl Actor {
         match frame.channel {
             Channel::Control => self.control(frame.payload),
             Channel::Video => self.video(frame),
-            Channel::Audio => self.listener.audio(frame.payload, frame.lost),
+            Channel::Audio => {
+                if self.codecs_ready {
+                    self.listener.audio(frame.payload, frame.lost);
+                }
+            }
             Channel::Blob => self.blob(frame.payload),
             Channel::Tunnel => self.tunnel(frame.payload),
             Channel::File => self.file(frame.payload),
@@ -496,6 +513,17 @@ impl Actor {
         let Some(response) = decode_response(payload) else {
             return self.fail(ClientError::ProtocolViolation { detail: "Unreadable control message".to_owned() });
         };
+        match &response {
+            ControlResponse::SessionReady { video_codec, audio_codec, .. } if !self.codecs_ready => {
+                self.codecs_ready = true;
+                self.listener.codecs(*video_codec, *audio_codec);
+                for frame in std::mem::take(&mut self.early_video) {
+                    self.deliver_video(frame.payload);
+                }
+            }
+            ControlResponse::Quality(quality) => self.listener.hdr(quality.hdr),
+            _ => {}
+        }
         if let Some(control) = &self.control {
             let _ = control.send(Ok(response));
         }
@@ -507,7 +535,23 @@ impl Actor {
         };
         self.meter.observe(sent_at, frame.payload.len(), i64::from(frame.took_us), now_us());
         self.second_frames += 1;
-        self.listener.video(frame.payload);
+        if !self.codecs_ready {
+            if frame.payload.first() == Some(&1) {
+                self.early_video.clear();
+            }
+            if self.early_video.len() < EARLY_VIDEO_LIMIT {
+                self.early_video.push(frame);
+            }
+            return;
+        }
+        self.deliver_video(frame.payload);
+    }
+
+    fn deliver_video(&mut self, payload: Vec<u8>) {
+        if payload.first() == Some(&1) {
+            self.keyframes.came();
+        }
+        self.listener.video(payload);
     }
 
     fn blob(&mut self, payload: Vec<u8>) {
@@ -637,20 +681,35 @@ fn video_sent_at(payload: &[u8]) -> Option<i64> {
     units_fill(&payload[VIDEO_HEADER_LEN..]).then_some(header.sent_at as i64)
 }
 
-/// Whether `data` is one or more units, each a 4-byte big-endian length and that many bytes, none empty, filling it exactly.
-fn units_fill(mut data: &[u8]) -> bool {
-    if data.is_empty() {
-        return false;
-    }
-    while !data.is_empty() {
-        let Some((length, rest)) = data.split_first_chunk::<4>() else { return false };
-        let length = u32::from_be_bytes(*length) as usize;
-        if length == 0 || length > rest.len() {
+/// When the host is asked for a keyframe, so a run of pictures that can't be decoded asks only once per interval.
+#[derive(Default)]
+struct Keyframes {
+    asked: Option<Instant>,
+    /// Whether one came since the last was asked for. A request after that wants another, as a new surface does, and
+    /// needn't wait out the interval for retries.
+    arrived: bool,
+    /// When a request held back goes out, unless a keyframe comes first.
+    due: Option<Instant>,
+}
+
+impl Keyframes {
+    /// Whether a request made at `now` goes out at once. One too soon after the last is held back if that one's keyframe
+    /// already came: on a still screen no later picture would ask again. While that keyframe is still on its way it
+    /// serves this request too, and asking twice would only load a slow link with another.
+    fn ask(&mut self, now: Instant) -> bool {
+        let gap = if self.arrived { KEYFRAME_MIN_GAP } else { KEYFRAME_GAP };
+        if let Some(next) = self.asked.map(|asked| asked + gap).filter(|next| *next > now) {
+            self.due = self.arrived.then_some(next);
             return false;
         }
-        data = &rest[length..];
+        *self = Self { asked: Some(now), arrived: false, due: None };
+        true
     }
-    true
+
+    fn came(&mut self) {
+        self.arrived = true;
+        self.due = None;
+    }
 }
 
 /// What the relay measures of the video that arrives, against the quickest arrival so far. A packet sent at `sent_at` that
@@ -710,6 +769,11 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::PathChoice;
+    use crate::client::check::Silent;
+    use crate::client::paths::PathSources;
+    use crate::codec::{DisplaySize, decode_request};
+    use crate::{Identity, Listener, SavedAddress};
 
     #[test]
     fn units_must_fill_the_data_exactly() {
@@ -731,6 +795,82 @@ mod tests {
         let mut bad_flags = packet.clone();
         bad_flags[0] = 2;
         assert_eq!(video_sent_at(&bad_flags), None);
+    }
+
+    #[test]
+    fn a_run_of_undecodable_pictures_asks_once_per_interval() {
+        let start = Instant::now();
+        let mut keyframes = Keyframes::default();
+        assert!(keyframes.ask(start));
+        assert!(!keyframes.ask(start + Duration::from_millis(16)));
+        assert!(!keyframes.ask(start + Duration::from_millis(499)));
+        // The keyframe asked for is still on its way and serves these too.
+        assert_eq!(keyframes.due, None);
+        assert!(keyframes.ask(start + KEYFRAME_GAP));
+    }
+
+    #[test]
+    fn a_request_right_after_a_keyframe_goes_out_later() {
+        let start = Instant::now();
+        let mut keyframes = Keyframes::default();
+        assert!(keyframes.ask(start));
+        keyframes.came();
+        assert!(!keyframes.ask(start + Duration::from_millis(40)));
+        assert_eq!(keyframes.due, Some(start + KEYFRAME_MIN_GAP));
+        assert!(keyframes.ask(start + KEYFRAME_MIN_GAP));
+        assert_eq!(keyframes.due, None);
+    }
+
+    #[test]
+    fn a_keyframe_serves_the_request_held_back() {
+        let start = Instant::now();
+        let mut keyframes = Keyframes::default();
+        assert!(keyframes.ask(start));
+        keyframes.came();
+        assert!(!keyframes.ask(start + Duration::from_millis(40)));
+        keyframes.came();
+        assert_eq!(keyframes.due, None);
+    }
+
+    /// On a still screen nothing comes after the keyframe to ask again, so the relay has to send the request by itself.
+    #[tokio::test]
+    async fn a_request_held_back_reaches_the_host() {
+        let host = Identity::generate().unwrap();
+        let listener = Listener::bind(host.clone(), 0).await.unwrap();
+        let sources = PathSources {
+            addresses: vec![SavedAddress { host: "localhost".into(), port: listener.port() }],
+            tailscale: None,
+            mailboxes: vec![],
+            choice: PathChoice::Automatic,
+        };
+        let paths = HostPaths::new(Identity::generate().unwrap(), Some(host.key()), sources).unwrap();
+        let relay = RelayClient::new(paths, false, Arc::new(Silent));
+        let connection = listener.accept().await.unwrap();
+        let ready = ControlResponse::SessionReady {
+            display: DisplaySize { width: Integer(100), height: Integer(200) },
+            video_codec: VideoCodec::Hevc,
+            audio_codec: AudioCodec::Opus,
+        };
+        connection.send(outgoing(Channel::Control, ready.encode())).await.unwrap();
+        relay.receive_control().await.unwrap();
+        relay.mark_session_ready();
+
+        let keyframe = [VideoHeader { keyframe: true, sequence: 0, sent_at: 0 }.encode(), vec![0, 0, 0, 1, 9]].concat();
+        relay.request_keyframe();
+        relay.tell(Command::Received(outgoing(Channel::Video, keyframe)));
+        relay.request_keyframe();
+
+        let two_requests = async {
+            let mut asked = 0;
+            while asked < 2 {
+                let frame = connection.recv().await.unwrap();
+                if frame.channel == Channel::Control {
+                    assert_eq!(decode_request(frame.payload), Some(ControlRequest::RequestKeyframe {}));
+                    asked += 1;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), two_requests).await.expect("the second request goes out");
     }
 
     #[test]

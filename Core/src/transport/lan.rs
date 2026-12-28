@@ -3,8 +3,8 @@
 //! is refused while the VPN is down and the system blocks connections without it. TCP needs none of this: Android has
 //! an accepted connection answer on the link it came by.
 //!
-//! Only a datagram from a link's own subnet is answered over that link. The rest follow the system's routes, so nothing
-//! gets past the VPN to the internet.
+//! Only a datagram from a link's own subnet is answered over that link. The rest follow the system's routes: what
+//! goes to the internet past the VPN has sockets of its own (see `exits`).
 
 use std::fmt::{self, Debug, Formatter};
 use std::io::{self, IoSlice};
@@ -21,7 +21,7 @@ use quinn::UdpPoller;
 use tokio::io::Interest;
 use tokio::net::UdpSocket;
 
-use super::link::{is_physical, same_subnet};
+use super::link::{SCREEN_SHARING, is_physical, same_subnet};
 use super::port::Reply;
 use crate::interfaces::{self, Interface};
 
@@ -42,6 +42,8 @@ struct Address {
 
 impl Lan {
     pub(super) fn new(port: &std::net::UdpSocket) -> io::Result<Self> {
+        // Only what the links send has it: quinn writes a mark of its own on every datagram it sends itself.
+        let _ = socket2::SockRef::from(port).set_tos_v4(SCREEN_SHARING);
         Ok(Lan { socket: Arc::new(UdpSocket::from_std(port.try_clone()?)?), addresses: RwLock::new(Vec::new()) })
     }
 

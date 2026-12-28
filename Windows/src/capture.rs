@@ -6,9 +6,9 @@ use pinnace_protocol::codec::{DisplaySize, Integer};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_MAP_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice,
+    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{
@@ -106,7 +106,44 @@ pub fn stage_named(name: &str) -> Option<Stage> {
     })
 }
 
-/// A picture the compositor made, mapped for reading: BGRA rows `pitch` bytes apart.
+/// The monitor at `stage`, with the GPU that drives it.
+pub fn output_at(stage: Stage) -> anyhow::Result<(IDXGIAdapter1, IDXGIOutput)> {
+    outputs()?
+        .into_iter()
+        .find(|(_, _, description)| stage_of(description).left == stage.left && stage_of(description).top == stage.top)
+        .map(|(adapter, output, _)| (adapter, output))
+        .ok_or_else(|| anyhow::anyhow!("the session's monitor is gone"))
+}
+
+/// A Direct3D device on `adapter`, with what `flags` ask beyond BGRA.
+pub fn device_on(adapter: &IDXGIAdapter1, flags: D3D11_CREATE_DEVICE_FLAG) -> anyhow::Result<ID3D11Device> {
+    let mut device = None;
+    // SAFETY: a COM call with an out-parameter that lives for it.
+    unsafe {
+        D3D11CreateDevice(
+            adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | flags,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?;
+    }
+    device.ok_or_else(|| anyhow::anyhow!("no Direct3D device"))
+}
+
+/// A picture the compositor made, on the GPU, for as long as the duplication holds its frame.
+pub struct Captured<'a> {
+    pub texture: &'a ID3D11Texture2D,
+    pub width: usize,
+    pub height: usize,
+    duplicator: &'a mut Duplicator,
+}
+
+/// A picture mapped for reading: BGRA rows `pitch` bytes apart.
 pub struct Picture<'a> {
     pub bgra: &'a [u8],
     pub pitch: usize,
@@ -128,51 +165,39 @@ pub struct Duplicator {
 
 pub enum Next<'a> {
     /// A new picture.
-    Picture(Picture<'a>),
+    Picture(Captured<'a>),
     /// Nothing changed on screen in the time given.
     Unchanged,
 }
 
 impl Duplicator {
-    /// Starts duplicating the monitor at `stage`. Fails while the secure desktop shows (UAC, the lock screen), which
-    /// no app may capture.
-    pub fn new(stage: Stage) -> anyhow::Result<Self> {
-        let (adapter, output, _) = outputs()?
-            .into_iter()
-            .find(|(_, _, description)| stage_of(description).left == stage.left && stage_of(description).top == stage.top)
-            .ok_or_else(|| anyhow::anyhow!("the session's monitor is gone"))?;
-        let mut device = None;
-        let mut context = None;
-        // SAFETY: COM calls with out-parameters that live for the call.
-        unsafe {
-            D3D11CreateDevice(
-                &adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
-        }
-        let device = device.ok_or_else(|| anyhow::anyhow!("no Direct3D device"))?;
-        let context = context.ok_or_else(|| anyhow::anyhow!("no Direct3D context"))?;
-        // SAFETY: as above.
-        let duplication = unsafe { output.cast::<IDXGIOutput1>()?.DuplicateOutput(&device)? };
+    /// Starts duplicating the monitor at `stage`, on `device` when its pictures stay on that. Fails while the secure
+    /// desktop shows (UAC, the lock screen), which no app may capture.
+    pub fn new(stage: Stage, device: Option<&ID3D11Device>) -> anyhow::Result<Self> {
+        let (adapter, output) = output_at(stage)?;
+        let device = match device {
+            Some(device) => device.clone(),
+            None => device_on(&adapter, D3D11_CREATE_DEVICE_FLAG(0))?,
+        };
+        // SAFETY: COM calls on live interfaces.
+        let (context, duplication) =
+            unsafe { (device.GetImmediateContext()?, output.cast::<IDXGIOutput1>()?.DuplicateOutput(&device)?) };
         Ok(Duplicator { device, context, duplication, staging: None, scale: stage.scale, pointer: None })
     }
 
-    /// Waits up to `timeout_ms` for the next picture and hands it to `use_picture` while it is mapped. A lost
+    /// Waits up to `timeout_ms` for the next picture and hands it to `use_picture` while its frame is held. A lost
     /// duplication, as when the mode changes or the secure desktop shows, is an error: make a new `Duplicator`.
-    pub fn next<R>(&mut self, timeout_ms: u32, use_picture: impl FnOnce(Next<'_>) -> R) -> anyhow::Result<R> {
+    pub fn next<R>(
+        &mut self,
+        timeout_ms: u32,
+        use_picture: impl FnOnce(Next<'_>) -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         // SAFETY: out-parameters live for the call.
         match unsafe { self.duplication.AcquireNextFrame(timeout_ms, &mut info, &mut resource) } {
             Ok(()) => {}
-            Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(use_picture(Next::Unchanged)),
+            Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return use_picture(Next::Unchanged),
             Err(error) if error.code() == DXGI_ERROR_ACCESS_LOST => anyhow::bail!("the duplication was lost"),
             Err(error) => return Err(error.into()),
         }
@@ -194,7 +219,7 @@ impl Duplicator {
                 Err(error) => log::warn!("The pointer's shape can't be read: {error}"),
             }
         }
-        let result = self.read(info, resource, use_picture);
+        let result = self.hand_over(info, resource, use_picture);
         // SAFETY: a frame was acquired above.
         unsafe {
             let _ = self.duplication.ReleaseFrame();
@@ -202,57 +227,69 @@ impl Duplicator {
         result
     }
 
-    fn read<R>(
+    fn hand_over<R>(
         &mut self,
         info: DXGI_OUTDUPL_FRAME_INFO,
         resource: Option<IDXGIResource>,
-        use_picture: impl FnOnce(Next<'_>) -> R,
+        use_picture: impl FnOnce(Next<'_>) -> anyhow::Result<R>,
     ) -> anyhow::Result<R> {
         // Nothing was presented: only the pointer moved, or this is the frame a duplication starts with, whose texture
         // is empty (black) until something on screen changes. A still screen's picture comes from `preview::grab`.
         if info.LastPresentTime == 0 {
-            return Ok(use_picture(Next::Unchanged));
+            return use_picture(Next::Unchanged);
         }
         let texture: ID3D11Texture2D = resource.ok_or_else(|| anyhow::anyhow!("a frame without a picture"))?.cast()?;
         let mut description = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: a COM call on a live interface.
+        unsafe { texture.GetDesc(&mut description) };
+        if description.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+            anyhow::bail!("the desktop is in {:?}, not 8-bit BGRA", description.Format);
+        }
+        use_picture(Next::Picture(Captured {
+            texture: &texture,
+            width: description.Width as usize,
+            height: description.Height as usize,
+            duplicator: self,
+        }))
+    }
+}
+
+impl Captured<'_> {
+    /// Copies the picture to memory and hands it to `use_picture` while it is mapped.
+    pub fn read<R>(self, use_picture: impl FnOnce(Picture<'_>) -> R) -> anyhow::Result<R> {
+        let (width, height) = (self.width, self.height);
+        let Duplicator { device, context, staging, .. } = self.duplicator;
         // SAFETY: COM calls on live interfaces; the mapped memory is read only between Map and Unmap.
         unsafe {
-            texture.GetDesc(&mut description);
-            if description.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-                anyhow::bail!("the desktop is in {:?}, not 8-bit BGRA", description.Format);
-            }
-            let staging = match &self.staging {
-                Some((staging, width, height)) if *width == description.Width && *height == description.Height => {
-                    staging.clone()
-                }
+            let staging = match staging {
+                Some((staging, w, h)) if (*w, *h) == (width as u32, height as u32) => staging.clone(),
                 _ => {
                     let wanted = D3D11_TEXTURE2D_DESC {
-                        Width: description.Width,
-                        Height: description.Height,
+                        Width: width as u32,
+                        Height: height as u32,
                         MipLevels: 1,
                         ArraySize: 1,
-                        Format: description.Format,
+                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                         SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                         Usage: D3D11_USAGE_STAGING,
                         BindFlags: 0,
                         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
                         MiscFlags: 0,
                     };
-                    let mut staging = None;
-                    self.device.CreateTexture2D(&wanted, None, Some(&mut staging))?;
-                    let staging = staging.ok_or_else(|| anyhow::anyhow!("no staging texture"))?;
-                    self.staging = Some((staging.clone(), description.Width, description.Height));
-                    staging
+                    let mut made = None;
+                    device.CreateTexture2D(&wanted, None, Some(&mut made))?;
+                    let made = made.ok_or_else(|| anyhow::anyhow!("no staging texture"))?;
+                    *staging = Some((made.clone(), width as u32, height as u32));
+                    made
                 }
             };
-            self.context.CopyResource(&staging, &texture);
+            context.CopyResource(&staging, self.texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             let pitch = mapped.RowPitch as usize;
-            let (width, height) = (description.Width as usize, description.Height as usize);
             let bgra = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * height);
-            let result = use_picture(Next::Picture(Picture { bgra, pitch, width, height }));
-            self.context.Unmap(&staging, 0);
+            let result = use_picture(Picture { bgra, pitch, width, height });
+            context.Unmap(&staging, 0);
             Ok(result)
         }
     }
@@ -356,15 +393,15 @@ mod tests {
         assert_eq!(still.len(), (stage.width * stage.height * 4) as usize);
         assert!(still.chunks(4).any(|pixel| pixel[..3] != [0, 0, 0]), "the screenshot isn't all black");
         // What the duplication does give within a second is the screen itself, never the empty opening frame.
-        let mut duplicator = Duplicator::new(stage).unwrap();
+        let mut duplicator = Duplicator::new(stage, None).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         while std::time::Instant::now() < deadline {
             let seen = duplicator
                 .next(100, |next| match next {
-                    Next::Picture(picture) => {
+                    Next::Picture(captured) => captured.read(|picture| {
                         Some((picture.width, picture.height, picture.bgra.chunks(4).any(|pixel| pixel[3] != 0)))
-                    }
-                    Next::Unchanged => None,
+                    }),
+                    Next::Unchanged => Ok(None),
                 })
                 .unwrap();
             if let Some((width, height, painted)) = seen {

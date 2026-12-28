@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.text.LineBreaker;
 import android.text.Layout;
 import android.text.StaticLayout;
@@ -36,6 +37,9 @@ final class Cover {
     /** SurfaceControl's flag for a layer only the device's own screen shows, which the SDK hides. */
     private static final int SKIP_SCREENSHOT = 0x40;
     private static final int BUILT_IN_DISPLAY = 0;
+    private static final int GRAY = 0xffb0b0b0;
+    /** Behind the icon. */
+    private static final int DISC = 0xff242426;
 
     private final Screen screen;
     private final PackageManager packages;
@@ -45,6 +49,7 @@ final class Cover {
     private Surface surface;
     /** How wide and high the words' layer is, 0 while there is none. */
     private int side;
+    /** The state and the seconds left that are drawn on it. */
     private String shown;
     private boolean broken;
 
@@ -62,20 +67,18 @@ final class Cover {
             return false;
         }
         try {
-            int[] size = screen.logicalSize();
+            int[] size = screen.size(Screen.BUILT_IN);
             int side = Math.min(size[0], size[1]) * 9 / 10;
             if (side != this.side) {
                 remove();
                 build(side);
             }
-            boolean waiting = state == WAITING;
-            String title = left > 0
-                    ? strings.getString(R.string.cover_holding, left)
-                    : strings.getString(waiting ? R.string.cover_waiting : R.string.cover_covered);
-            if (!title.equals(shown)) {
-                int held = waiting ? R.string.cover_waiting_detail : R.string.cover_covered_detail;
-                draw(title, strings.getString(left > 0 ? R.string.cover_holding_detail : held));
-                shown = title;
+            String showing = state + " " + left;
+            if (!showing.equals(shown)) {
+                Canvas canvas = surface.lockCanvas(null);
+                draw(canvas, state, left);
+                surface.unlockCanvasAndPost(canvas);
+                shown = showing;
             }
             center();
             new SurfaceControl.Transaction().setVisibility(words, true).apply();
@@ -91,7 +94,7 @@ final class Cover {
 
     /** Puts the words in the middle, also once the display turned. */
     void center() throws Exception {
-        int[] size = screen.logicalSize();
+        int[] size = screen.size(Screen.BUILT_IN);
         new SurfaceControl.Transaction().setPosition(words, (size[0] - side) / 2f, (size[1] - side) / 2f).apply();
     }
 
@@ -169,25 +172,64 @@ final class Cover {
         }
     }
 
-    private void draw(String title, String detail) {
-        float dp = Resources.getSystem().getDisplayMetrics().density;
-        StaticLayout top = lines(title, 20 * dp, Color.WHITE);
-        StaticLayout bottom = lines(detail, 15 * dp, 0xffb0b0b0);
-        float gap = 12 * dp;
-        Canvas canvas = surface.lockCanvas(null);
+    private void draw(Canvas canvas, int state, int left) throws Exception {
         canvas.drawColor(Color.BLACK);
-        canvas.translate(0, (side - top.getHeight() - gap - bottom.getHeight()) / 2);
-        top.draw(canvas);
-        canvas.translate(0, top.getHeight() + gap);
-        bottom.draw(canvas);
-        surface.unlockCanvasAndPost(canvas);
+        if (left > 0) {
+            page(canvas, R.drawable.cover_disconnect, strings.getString(R.string.cover_holding, left), R.string.cover_holding_release);
+            return;
+        }
+        if (state == WAITING) {
+            page(canvas, R.drawable.cover_waiting, strings.getString(R.string.cover_waiting), R.string.cover_waiting_touch);
+            return;
+        }
+        page(canvas, R.drawable.cover_shared, strings.getString(R.string.cover_covered),
+                R.string.cover_covered_hidden, R.string.cover_covered_disconnect);
     }
 
-    private StaticLayout lines(String text, float size, int color) {
+    /**
+     * What is going on, as an icon over a title, and below it what that means for someone at the device, a paragraph for
+     * each of {@code notes}. All of it is centered.
+     */
+    private void page(Canvas canvas, int icon, String title, int... notes) throws Exception {
+        float dp = screen.density(Screen.BUILT_IN);
+        // Lines across a whole tablet are hard to read.
+        int width = (int) Math.min(side, 360 * dp);
+        float badge = 72 * dp;
+        float gap = 10 * dp;
+        StaticLayout heading = lines(title, 22 * dp, Color.WHITE, width);
+        StaticLayout[] texts = new StaticLayout[notes.length];
+        float height = badge + 24 * dp + heading.getHeight() + 20 * dp + gap * (notes.length - 1);
+        for (int i = 0; i < notes.length; i++) {
+            texts[i] = lines(strings.getString(notes[i]), 16 * dp, GRAY, width);
+            height += texts[i].getHeight();
+        }
+
+        // A large display size leaves fewer dp than the words need.
+        float fit = Math.min(1, side / height);
+        canvas.scale(fit, fit, side / 2f, side / 2f);
+        canvas.translate((side - width) / 2f, (side - height) / 2f);
+        Paint disc = new Paint(Paint.ANTI_ALIAS_FLAG);
+        disc.setColor(DISC);
+        canvas.drawCircle(width / 2f, badge / 2, badge / 2, disc);
+        Drawable glyph = strings.getDrawable(icon, null);
+        int inset = Math.round(18 * dp);
+        int left = Math.round((width - badge) / 2);
+        glyph.setBounds(left + inset, inset, left + Math.round(badge) - inset, Math.round(badge) - inset);
+        glyph.draw(canvas);
+        canvas.translate(0, badge + 24 * dp);
+        heading.draw(canvas);
+        canvas.translate(0, heading.getHeight() + 20 * dp);
+        for (StaticLayout text : texts) {
+            text.draw(canvas);
+            canvas.translate(0, text.getHeight() + gap);
+        }
+    }
+
+    private static StaticLayout lines(String text, float size, int color, int width) {
         TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         paint.setTextSize(size);
         paint.setColor(color);
-        return StaticLayout.Builder.obtain(text, 0, text.length(), paint, side)
+        return StaticLayout.Builder.obtain(text, 0, text.length(), paint, width)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
                 .setBreakStrategy(LineBreaker.BREAK_STRATEGY_BALANCED)
                 .build();

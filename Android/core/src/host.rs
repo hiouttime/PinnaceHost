@@ -4,8 +4,9 @@ use pinnace_core::wire::UpdateStage;
 use pinnace_ffi::{Listener, UpdateRequest};
 use pinnace_host_common::agents::{AgentHub, DefaultAgentPlatform};
 use pinnace_host_common::{Connections, Trust};
+use pinnace_protocol::codec::HostUser;
 
-use crate::platform::Platform;
+use crate::platform::{Owner, Platform};
 use crate::remote::Reach;
 use crate::session;
 use crate::stage::Stage;
@@ -47,6 +48,11 @@ impl Host {
             stage,
             agents,
         })
+    }
+
+    /// Whose password a client is asked for, as it is told.
+    pub fn user(&self, owner: Owner) -> HostUser {
+        HostUser { name: owner.name, picture: None, computer_name: self.computer_name.clone(), pattern: owner.pattern }
     }
 
     pub async fn serve(self: Arc<Self>, listener: Arc<Listener>) -> anyhow::Result<()> {

@@ -2,6 +2,7 @@
 //! Supports standard WebPKI roots as well as Tailscale custom DERP `CertName: "sha256-raw:<hex>"` self-signed pins.
 
 use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -13,12 +14,16 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
 use url::Url;
 
 use super::Error;
+use crate::transport::{Exit, exits, fastest, note_fastest, resolve_a_direct};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long the way out known to be the fastest has to itself before all are tried again.
+const HEAD_START: Duration = Duration::from_secs(3);
 const MAX_HTTP_HEADER_LEN: usize = 16 * 1024;
 const MAX_HTTP_BODY_LEN: usize = 1024 * 1024;
 
@@ -124,13 +129,81 @@ impl ServerCertVerifier for CustomVerifier {
     }
 }
 
+/// Connects over the way out that gets through first (`transport::exits`), which is tried alone from then on: the
+/// Cloudflare mailbox is read every few seconds, each time over a connection of its own. Through means past the TLS
+/// handshake, as a tunnel or a router's proxy may accept any connection itself, long before the server does. Without
+/// TLS nothing shows who answered, so the system's route is taken.
 pub async fn dial_stream(
     connect_host: &str,
     port: u16,
     tls_server_name: Option<&str>,
     verify: CertVerify,
 ) -> Result<BoxStream, Error> {
-    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((connect_host, port)))
+    let Some(sni) = tls_server_name else {
+        return dial_by(&Exit::System, connect_host, port, None, verify).await;
+    };
+    // A name is looked up for IPv4 on every way out but the system's.
+    let exits = exits(connect_host.parse::<IpAddr>().is_ok_and(|ip| ip.is_ipv6()));
+    dial_over(exits, connect_host, port, sni, verify).await
+}
+
+async fn dial_over(
+    exits: Vec<Exit>,
+    connect_host: &str,
+    port: u16,
+    sni: &str,
+    verify: CertVerify,
+) -> Result<BoxStream, Error> {
+    let server = (connect_host.to_owned(), port);
+    if let Some(exit) = fastest(&server) {
+        let dial = dial_by(&exit, connect_host, port, Some(sni), verify.clone());
+        if let Ok(Ok(stream)) = tokio::time::timeout(HEAD_START, dial).await {
+            return Ok(stream);
+        }
+    }
+    let mut dialling: JoinSet<_> = exits
+        .into_iter()
+        .map(|exit| {
+            let (host, sni, verify) = (connect_host.to_owned(), sni.to_owned(), verify.clone());
+            async move { (dial_by(&exit, &host, port, Some(&sni), verify).await, exit) }
+        })
+        .collect();
+    let mut failure = Error::Protocol(format!("no way out to {connect_host}:{port}"));
+    while let Some(Ok((dialled, exit))) = dialling.join_next().await {
+        match dialled {
+            Ok(stream) => {
+                log::info!("{connect_host}:{port} is reached over {exit}");
+                note_fastest(server, exit);
+                return Ok(stream);
+            }
+            Err(err) => failure = err,
+        }
+    }
+    Err(failure)
+}
+
+/// Connects over `exit`, whose own way the name is looked up as well.
+async fn dial_by(
+    exit: &Exit,
+    connect_host: &str,
+    port: u16,
+    tls_server_name: Option<&str>,
+    verify: CertVerify,
+) -> Result<BoxStream, Error> {
+    let connect = async {
+        if *exit == Exit::System {
+            return TcpStream::connect((connect_host, port)).await;
+        }
+        let ip = match connect_host.parse() {
+            Ok(ip) => ip,
+            Err(_) => resolve_a_direct(connect_host, exit)
+                .await
+                .map(IpAddr::V4)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no address for {connect_host}")))?,
+        };
+        exit.tcp(SocketAddr::new(ip, port)).await
+    };
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, connect)
         .await
         .map_err(|_| Error::Io(io::Error::new(io::ErrorKind::TimedOut, format!("connect {connect_host}:{port} timed out"))))??;
     let _ = tcp.set_nodelay(true);
@@ -315,4 +388,77 @@ fn decode_chunked(mut raw: &[u8]) -> Result<Vec<u8>, Error> {
         raw.advance(chunk_len + 2);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::pki_types::PrivateKeyDer;
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    use super::*;
+    use crate::identity::Identity;
+
+    /// All ways out are tried at once, so one that is silent or cut off costs nothing. The one that got through is the
+    /// only one tried the next time.
+    #[tokio::test]
+    async fn the_first_way_out_to_shake_hands_is_taken_and_then_tried_alone() {
+        let acceptor = acceptor();
+        for silent in [true, false] {
+            let server = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = server.local_addr().unwrap().port();
+            let acceptor = acceptor.clone();
+            let served = tokio::spawn(async move {
+                let (first, _) = server.accept().await.unwrap();
+                let _held = silent.then_some(first);
+                for _ in 0..2 {
+                    let (next, _) = server.accept().await.unwrap();
+                    acceptor.accept(next).await.unwrap().write_all(b"through").await.unwrap();
+                }
+                tokio::time::timeout(Duration::from_millis(200), server.accept()).await.is_err()
+            });
+            for _ in 0..2 {
+                let exits = vec![network(|_, _| Ok(())), Exit::System];
+                let mut stream =
+                    dial_over(exits, "127.0.0.1", port, "host.test", CertVerify::Insecure).await.unwrap();
+                let mut said = [0u8; 7];
+                stream.read_exact(&mut said).await.unwrap();
+                assert_eq!(&said, b"through", "silent: {silent}");
+            }
+            assert!(served.await.unwrap(), "the second time only one way out was tried");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_fastest_way_out_gives_way_to_the_others_once_it_no_longer_answers() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = ("127.0.0.1".to_owned(), port);
+        note_fastest(server.clone(), network(|_, _| Ok(())));
+        let acceptor = acceptor();
+        tokio::spawn(async move {
+            let (_silent, _) = listener.accept().await.unwrap();
+            let (next, _) = listener.accept().await.unwrap();
+            let _up = acceptor.accept(next).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        dial_over(vec![Exit::System], "127.0.0.1", port, "host.test", CertVerify::Insecure).await.unwrap();
+        assert_eq!(fastest(&server), Some(Exit::System));
+    }
+
+    fn acceptor() -> TlsAcceptor {
+        let identity = Identity::generate().unwrap();
+        let key = PrivateKeyDer::try_from(identity.private_key_der().to_vec()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(crate::tls::webpki_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![identity.certificate().clone()], key)
+            .unwrap();
+        TlsAcceptor::from(Arc::new(config))
+    }
+
+    fn network(tie: crate::transport::Tie) -> Exit {
+        Exit::Network(crate::transport::Network { handle: 7, link: "wlan0".to_owned(), tie })
+    }
 }

@@ -95,6 +95,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var sendsAudio: Bool
   /// The newest captured frame not yet encoded, held back while the network catches up.
   private var pending: CVPixelBuffer?
+  /// When `pending` came from the capture, or nil for a picture sent again, which waited for nothing.
+  private var captured: ContinuousClock.Instant?
   /// The last frame encoded, encoded again a few times once the screen stops changing, each pass sharper than the
   /// one before at the same bitrate.
   private var last: (frame: CVPixelBuffer, time: ContinuousClock.Instant, passes: Int)?
@@ -130,6 +132,14 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     /// The phone's last report: its queue delay in milliseconds, and the link's speed if a frame showed it.
     var delay: Int?
     var link: Int?
+    /// How long each picture took, in milliseconds, at each stage it went through.
+    var took: [Stage: [Double]] = [:]
+  }
+
+  /// Where a picture's time on the Mac goes.
+  private enum Stage: String, CaseIterable {
+    /// From the display showing it to the capture handing it over, from there to the encoder, and through the encoder.
+    case capture, wait, encode
   }
   /// Retries a held frame, encodes a still screen's sharper passes and writes the log, every 8 ms (100 ms when capped
   /// to a few frames a second) while any of them has work; suspended, `isTicking` false, while the screen stays still,
@@ -424,6 +434,10 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       // Frames that only say nothing changed carry no picture.
       guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue, let frame = sample.imageBuffer
       else { return }
+      if let shown = attachments?.first?[.displayTime] as? UInt64 {
+        let late = CMClockGetTime(CMClockGetHostTimeClock()) - CMClockMakeHostTimeFromSystemUnits(shown)
+        second.took[.capture, default: []].append(late.seconds * 1000)
+      }
       // ScreenCaptureKit labels its 4:2:0 sRGB frames BT.709, and the encoder would convert them by that label to the
       // sRGB it declares; unlabelled, every frame is encoded as it is.
       CVBufferRemoveAttachment(frame, kCVImageBufferTransferFunctionKey)
@@ -443,6 +457,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private func offer(_ frame: CVPixelBuffer) {
     if pending != nil { second.skipped[held, default: 0] += 1 }
     pending = frame
+    captured = .now
     encodePending()
     wake()
   }
@@ -478,6 +493,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
           "skipped \(skipped.isEmpty ? "none" : skipped.joined(separator: ", "))",
           "backlog up to \(second.backlog >> 10) KB",
           "delay \(second.delay.map { "\($0) ms" } ?? "not reported"), link \(second.link.map { "\($0 / 1000) kbps" } ?? "not shown")",
+          "p50/p95 ms: \(Stage.allCases.compactMap { stage in second.took[stage].map { "\(stage.rawValue) \(Self.spread($0))" } }.joined(separator: ", "))",
         ].joined(separator: "; ")
         log.notice("\(line, privacy: .public)")
       }
@@ -496,6 +512,12 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     guard pending == nil, (last?.passes ?? passes) >= passes, second.frames == 0, second.skipped.isEmpty else { return }
     isTicking = false
     timer?.suspend()
+  }
+
+  /// The median and the 95th percentile of `times`, which holds at least one, as the log shows them: `4.1/9.8`.
+  private static func spread(_ times: [Double]) -> String {
+    let sorted = times.sorted()
+    return String(format: "%.1f/%.1f", sorted[(sorted.count - 1) / 2], sorted[(sorted.count - 1) * 95 / 100])
   }
 
   private func wake() {
@@ -530,6 +552,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       return
     }
     pending = nil
+    if let captured { second.took[.wait, default: []].append((now - captured) / .milliseconds(1)) }
+    captured = nil
     lastEncode = now
     if last?.frame !== frame { last = (frame, .now, 0) }
     let picture = if let device { frames.upright(frame, from: device.orientation, size: quality.size) } else { frame }
@@ -542,11 +566,13 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     needsKeyframe = false
     encoding += 1
     let pts = CMClockGetTime(CMClockGetHostTimeClock())
+    let entered = ContinuousClock.now
     VTCompressionSessionEncodeFrame(
       encoder, imageBuffer: picture, presentationTimeStamp: pts,
       duration: .invalid, frameProperties: keyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil,
       infoFlagsOut: nil
     ) { [weak self] status, _, sample in
+      let took = (ContinuousClock.now - entered) / .milliseconds(1)
       let packet = sample.flatMap(VideoPacket.init(encoded:))
       // The encoder drops a frame, without an error, when it can't fit the bitrate.
       let dropped = status == noErr && sample == nil
@@ -576,6 +602,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
         packet.sequence = sequence
         sequence &+= 1
         second.frames += 1
+        second.took[.encode, default: []].append(took)
         if packet.keyframe { second.keyframes += 1 }
         let encoded = packet.encode()
         sent.bytes += encoded.count

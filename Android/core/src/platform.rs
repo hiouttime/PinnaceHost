@@ -4,14 +4,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use pinnace_protocol::codec::{CgRect, Failure, LauncherContents, TextInputState, VideoCodec, WireRect};
+use pinnace_protocol::codec::{CgRect, Failure, LauncherContents, MenuBar, TextInputState, VideoCodec, WireRect};
 use pinnace_protocol::trust::LoginPassword;
 use pinnace_host_common::{Cover, Packets};
+use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use crate::video;
+use crate::{networks, video};
 
 // Commands, which the child does in order.
 const START: u8 = 0x01;
@@ -26,7 +27,7 @@ const TEXT: u8 = 0x09;
 const LEAVE: u8 = 0x0A;
 const UNLOCK: u8 = 0x0B;
 const AUDIO: u8 = 0x0C;
-const ORIENT: u8 = 0x0D;
+const FIT: u8 = 0x0D;
 const CLIPBOARD: u8 = 0x0E;
 const KEEP: u8 = 0x0F;
 const SLEEP: u8 = 0x10;
@@ -45,6 +46,10 @@ const FAILED: u8 = 0x15;
 const TEXT_INPUT: u8 = 0x16;
 const SOUND: u8 = 0x17;
 const COPIED: u8 = 0x18;
+const FRONT: u8 = 0x1E;
+const PROMPT: u8 = 0x1F;
+const VIBRATING: u8 = 0x2B;
+const NETWORKS: u8 = 0x30;
 
 // Asks, each with a u32 id that its `REPLY` comes back with; an empty reply says the ask failed.
 const VERIFY: u8 = 0x20;
@@ -55,6 +60,13 @@ const THUMBNAIL: u8 = 0x24;
 const OPEN: u8 = 0x25;
 const SHOW: u8 = 0x26;
 const CLOSE: u8 = 0x27;
+const APP_INFO: u8 = 0x28;
+const ANSWER_PROMPT: u8 = 0x29;
+const VIBRATIONS: u8 = 0x2A;
+const OWNER: u8 = 0x2C;
+const SHORTCUTS: u8 = 0x2D;
+const OPEN_SHORTCUT: u8 = 0x2E;
+const SETTLED: u8 = 0x2F;
 
 // How an open went, the first byte of its reply; the rest says more.
 const OPENED: u8 = 0;
@@ -71,10 +83,28 @@ pub struct Picture {
     pub packed: Vec<u8>,
 }
 
+/// The size pictures are encoded at.
 #[derive(Clone, Copy)]
 pub struct Size {
     pub width: u32,
     pub height: u32,
+    /// Against the display's own size: 1 for every pixel of it.
+    pub scale: f64,
+}
+
+impl Size {
+    /// The pictures' size at `percent` of this one, as the child's `Screen.start` makes them.
+    pub fn at(self, percent: u8) -> Self {
+        if percent == 100 {
+            return self;
+        }
+        let side = |side: u32| (side * u32::from(percent) / 100) & !7;
+        Size {
+            width: side(self.width),
+            height: side(self.height),
+            scale: self.scale * f64::from(percent) / 100.0,
+        }
+    }
 }
 
 /// The editor with focus, as Pinnace's input method tells it. `focuses` counts each new focus, so a session tells
@@ -85,13 +115,66 @@ pub struct TextInput {
     pub state: Option<TextInputState>,
 }
 
+/// Whose screen-lock credential unlocks the device.
+#[derive(Clone, Default)]
+pub struct Owner {
+    /// The name in the device's settings, or the system's own word for the owner where none is set.
+    pub name: String,
+    /// Whether the credential is a pattern.
+    pub pattern: bool,
+}
+
+impl Owner {
+    fn read(body: &[u8]) -> Option<Self> {
+        let [pattern, name @ ..] = body else { return None };
+        Some(Self { name: String::from_utf8_lossy(name).into_owned(), pattern: *pattern != 0 })
+    }
+}
+
+/// The prompt an app has up for the device's owner, while it is one the screen-lock credential answers.
+#[derive(Clone)]
+pub struct Prompt {
+    /// What it says.
+    pub text: String,
+    /// Whether that credential is a pattern.
+    pub pattern: bool,
+}
+
+/// A shortcut of an app, such as a camera's selfie, as the device's launcher shows it when the app's icon is held.
+#[derive(Deserialize)]
+pub struct Shortcut {
+    /// What opens it.
+    pub id: String,
+    pub title: String,
+    /// A PNG in base64, unless it has none.
+    pub icon: Option<String>,
+}
+
+/// What the device shows an operating phone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fit {
+    /// Its own display, as its owner has it.
+    Own,
+    /// Its own display, cut to a view this wide to 1 high.
+    Shape(f32),
+    /// A display beside its own, laid out as a tablet's: the view in points, and its pixels to a point.
+    Tablet { width: f32, height: f32, scale: f32 },
+}
+
 /// The Java child that owns the screen, the encoder, input injection, the lock screen, the sound, the clipboard and the
 /// apps. The child runs as the shell user; messages go over its stdin and stdout, each `[u32 BE length][u8 kind][body]`.
 pub struct Platform {
     commands: mpsc::UnboundedSender<Vec<u8>>,
     display: watch::Sender<Option<Size>>,
     locked: watch::Sender<bool>,
+    /// As they were when the device last locked or unlocked.
+    owner: Mutex<Owner>,
     text_input: watch::Sender<TextInput>,
+    /// The app in front, by its number and name, neither with the home screen there.
+    front: watch::Sender<MenuBar>,
+    prompt: watch::Sender<Option<Prompt>>,
+    /// Whether the device's motor runs.
+    vibrating: watch::Sender<bool>,
     pictures: broadcast::Sender<Arc<Picture>>,
     /// Opus packets of the device's sound, while a phone hears it.
     sounds: broadcast::Sender<Vec<u8>>,
@@ -129,7 +212,11 @@ impl Platform {
             commands,
             display: watch::channel(None).0,
             locked: watch::channel(false).0,
+            owner: Mutex::default(),
             text_input: watch::channel(TextInput::default()).0,
+            front: watch::channel(MenuBar { pid: 0, app_name: None, titles: vec![] }).0,
+            prompt: watch::channel(None).0,
+            vibrating: watch::channel(false).0,
             pictures: broadcast::channel(PICTURES_BUFFERED).0,
             sounds: broadcast::channel(SOUNDS_BUFFERED).0,
             packets: Mutex::default(),
@@ -153,6 +240,11 @@ impl Platform {
         *self.locked.borrow()
     }
 
+    /// Whose credential unlocks the device, while it is locked.
+    pub fn locked_by(&self) -> Option<Owner> {
+        self.locked().then(|| lock(&self.owner).clone())
+    }
+
     pub fn subscribe_locked(&self) -> watch::Receiver<bool> {
         self.locked.subscribe()
     }
@@ -163,6 +255,28 @@ impl Platform {
 
     pub fn subscribe_text_input(&self) -> watch::Receiver<TextInput> {
         self.text_input.subscribe()
+    }
+
+    /// The app in front as clients hear of it: a menu bar without menus, which Android's apps have none of.
+    pub fn front(&self) -> MenuBar {
+        self.front.borrow().clone()
+    }
+
+    pub fn subscribe_front(&self) -> watch::Receiver<MenuBar> {
+        self.front.subscribe()
+    }
+
+    pub fn prompt(&self) -> Option<Prompt> {
+        self.prompt.borrow().clone()
+    }
+
+    pub fn subscribe_prompt(&self) -> watch::Receiver<Option<Prompt>> {
+        self.prompt.subscribe()
+    }
+
+    /// Marked as changed each time the motor starts or stops, also when it has done both since.
+    pub fn subscribe_vibrating(&self) -> watch::Receiver<bool> {
+        self.vibrating.subscribe()
     }
 
     pub fn subscribe_display(&self) -> watch::Receiver<Option<Size>> {
@@ -186,11 +300,12 @@ impl Platform {
         self.hevc.load(Ordering::Relaxed)
     }
 
-    pub fn start_stream(&self, codec: VideoCodec, bitrate: u32, fps: u32) {
-        let mut body = Vec::with_capacity(9);
+    pub fn start_stream(&self, codec: VideoCodec, bitrate: u32, fps: u32, percent: u8) {
+        let mut body = Vec::with_capacity(10);
         body.push(u8::from(codec == VideoCodec::Hevc));
         body.extend(bitrate.to_be_bytes());
         body.extend(fps.to_be_bytes());
+        body.push(percent);
         self.send(START, &body);
     }
 
@@ -267,10 +382,19 @@ impl Platform {
         self.send(AUDIO, &[u8::from(on)]);
     }
 
-    /// Turns the device's display wide or tall, as the operating phone shows it. Each new size comes as the display
-    /// does; the device's own rotation comes back when the stream stops.
-    pub fn orient(&self, wide: bool) {
-        self.send(ORIENT, &[u8::from(wide)]);
+    /// Shows the operating phone the display it asked for. Each new size comes as the display does; the device has
+    /// its own display alone again, at its own resolution and rotation, when the stream stops.
+    pub fn fit(&self, fit: Fit) {
+        match fit {
+            Fit::Own => self.send(FIT, &[]),
+            Fit::Shape(aspect) => self.send(FIT, &aspect.to_be_bytes()),
+            Fit::Tablet { width, height, scale } => self.send(FIT, &[width, height, scale].map(f32::to_be_bytes).concat()),
+        }
+    }
+
+    /// Waits until the display is as `fit` asked last, `display` has its size, and the apps there are drawn for it.
+    pub async fn settled(&self) {
+        self.ask(SETTLED, &[]).await;
     }
 
     /// Keeps the device awake while phones are there, or lets it sleep again, and covers its own screen as `cover` says:
@@ -310,7 +434,19 @@ impl Platform {
         self.ask(VERIFY, password.as_bytes()).await.is_some_and(|reply| reply == [1])
     }
 
-    /// A JPEG of the screen as it is now, without a stream running; empty when none came.
+    /// Whose credential unlocks the device now: they can change it, and their name, at any time.
+    pub async fn owner(&self) -> Owner {
+        let owner = self.ask(OWNER, &[]).await.and_then(|reply| Owner::read(&reply));
+        owner.unwrap_or_else(|| lock(&self.owner).clone())
+    }
+
+    /// Enters the screen-lock credential into the prompt that is up: whether that closed it.
+    pub async fn answer_prompt(&self, password: &str) -> bool {
+        self.ask(ANSWER_PROMPT, password.as_bytes()).await.is_some_and(|reply| reply == [1])
+    }
+
+    /// A JPEG of the screen as it is now, without a stream running, or of a locked device's wallpaper; empty when none
+    /// came.
     pub async fn preview(&self) -> Vec<u8> {
         self.ask(PREVIEW, &[]).await.unwrap_or_default()
     }
@@ -333,24 +469,40 @@ impl Platform {
 
     /// Opens the app at `path`, a launcher activity, as the device's launcher does; done once its window is up.
     pub async fn open(&self, path: &str) -> Result<(), Failure> {
-        let reply = self.ask(OPEN, path.as_bytes()).await.unwrap_or_default();
-        let detail = String::from_utf8_lossy(reply.get(1..).unwrap_or_default()).into_owned();
-        match reply.first() {
-            Some(&OPENED) => Ok(()),
-            Some(&NOT_INSTALLED) => Err(Failure::AppNotInstalled { app: detail }),
-            _ => Err(Failure::OpenFailed { detail }),
-        }
+        opened(self.ask(OPEN, path.as_bytes()).await)
     }
 
-    /// Brings task `task` forward: false when it is gone.
-    pub async fn show(&self, task: u32) -> bool {
-        self.ask(SHOW, &task.to_be_bytes()).await.is_some_and(|reply| reply == [1])
+    /// The shortcuts of app `pid`, a `MenuBar`'s: `None` when it isn't in front any more, or they can't be read.
+    pub async fn shortcuts(&self, pid: i32) -> Option<Vec<Shortcut>> {
+        let json = self.ask(SHORTCUTS, &pid.to_be_bytes()).await?;
+        serde_json::from_slice(&json).inspect_err(|error| log::warn!("Unreadable shortcuts: {error}")).ok()
+    }
+
+    /// Opens the shortcut with `id`, as the device's launcher does.
+    pub async fn open_shortcut(&self, id: &str) -> Result<(), Failure> {
+        opened(self.ask(OPEN_SHORTCUT, id.as_bytes()).await)
+    }
+
+    /// Opens the system's page about the app in front.
+    pub async fn app_info(&self) -> Result<(), Failure> {
+        opened(self.ask(APP_INFO, &[]).await)
+    }
+
+    /// Brings task `task` forward; done once its window is up.
+    pub async fn show(&self, task: u32) -> Result<(), Failure> {
+        let came = self.ask(SHOW, &task.to_be_bytes()).await.is_some_and(|reply| reply == [1]);
+        came.then_some(()).ok_or(Failure::WindowGone {})
     }
 
     /// Closes task `task`, or the one in front without one, as swiping it away does: whether it is gone.
     pub async fn close(&self, task: Option<u32>) -> bool {
         let body = task.map_or_else(Vec::new, |task| task.to_be_bytes().to_vec());
         self.ask(CLOSE, &body).await.is_some_and(|reply| reply == [1])
+    }
+
+    /// What the system's vibrator service writes about the vibration that runs and the last ones, for `vibration` to read.
+    pub async fn vibrations(&self) -> Option<String> {
+        Some(String::from_utf8_lossy(&self.ask(VIBRATIONS, &[]).await?).into_owned())
     }
 
     /// Asks the child, which replies when it can while it goes on with commands: `None` when the ask failed, or the
@@ -376,7 +528,8 @@ impl Platform {
     fn handle(&self, kind: u8, body: &[u8]) -> Option<()> {
         match kind {
             DISPLAY => {
-                let size = Size { width: u32_at(body, 0)?, height: u32_at(body, 4)? };
+                let scale = f64::from(*body.get(9)?) / 100.0;
+                let size = Size { width: u32_at(body, 0)?, height: u32_at(body, 4)?, scale };
                 self.hevc.store(*body.get(8)? != 0, Ordering::Relaxed);
                 self.display.send_replace(Some(size));
             }
@@ -386,7 +539,9 @@ impl Platform {
                 self.pictures.send(Arc::new(Picture { keyframe: *keyframe != 0, packed: video::pack(codec, annexb) })).ok();
             }
             LOCK => {
-                self.locked.send_replace(*body.first()? != 0);
+                let [locked, owner @ ..] = body else { return None };
+                *lock(&self.owner) = Owner::read(owner)?;
+                self.locked.send_replace(*locked != 0);
             }
             REPLY => {
                 let waiter = lock(&self.asking).as_mut()?.remove(&u32_at(body, 0)?)?;
@@ -403,6 +558,27 @@ impl Platform {
             }
             COPIED => {
                 self.copied.send(String::from_utf8_lossy(body).into_owned()).ok();
+            }
+            FRONT => {
+                let name = String::from_utf8_lossy(body.get(4..)?).into_owned();
+                let app_name = (!name.is_empty()).then_some(name);
+                self.front.send_replace(MenuBar { pid: u32_at(body, 0)? as i32, app_name, titles: vec![] });
+            }
+            PROMPT => {
+                let [up, pattern, text @ ..] = body else { return None };
+                self.prompt.send_replace((*up != 0).then(|| Prompt {
+                    text: String::from_utf8_lossy(text).into_owned(),
+                    pattern: *pattern != 0,
+                }));
+            }
+            VIBRATING => {
+                self.vibrating.send_replace(*body.first()? != 0);
+            }
+            NETWORKS => {
+                let networks = networks::read(body)?;
+                let links: Vec<_> = networks.iter().map(|network| network.link.as_str()).collect();
+                log::info!("Physical networks: {links:?}");
+                pinnace_core::transport::set_networks(networks);
             }
             FAILED => log::warn!("Platform failed: {}", String::from_utf8_lossy(body)),
             TEXT_INPUT => {
@@ -475,6 +651,17 @@ async fn wait_for_exit(platform: Arc<Platform>, mut child: Child) {
     std::process::exit(1);
 }
 
+/// How an open went, from its reply.
+fn opened(reply: Option<Vec<u8>>) -> Result<(), Failure> {
+    let reply = reply.unwrap_or_default();
+    let detail = String::from_utf8_lossy(reply.get(1..).unwrap_or_default()).into_owned();
+    match reply.first() {
+        Some(&OPENED) => Ok(()),
+        Some(&NOT_INSTALLED) => Err(Failure::AppNotInstalled { app: detail }),
+        _ => Err(Failure::OpenFailed { detail }),
+    }
+}
+
 /// `values` as big-endian f32s, then `last`.
 fn floats_then(values: &[f32], last: u8) -> Vec<u8> {
     let mut body: Vec<u8> = values.iter().flat_map(|value| value.to_be_bytes()).collect();
@@ -493,6 +680,6 @@ fn rect_at(body: &[u8], at: usize) -> Option<CgRect> {
     Some(CgRect(WireRect { x: float(0)?, y: float(4)?, width: float(8)?, height: float(12)? }))
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

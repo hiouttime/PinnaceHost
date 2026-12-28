@@ -11,6 +11,7 @@ import android.os.Process;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.List;
 
 /**
  * A context that is the shell package, for the framework classes that want one: the sound's recorder, the clipboard and
@@ -19,6 +20,8 @@ import java.lang.reflect.Method;
  */
 final class ShellContext extends ContextWrapper {
     static final String PACKAGE = "com.android.shell";
+    private static final List<String> ASK_AS_SHELL = List.of(Context.CLIPBOARD_SERVICE, Context.ACTIVITY_SERVICE,
+            Context.LAUNCHER_APPS_SERVICE, Context.CONNECTIVITY_SERVICE, Context.WALLPAPER_SERVICE);
 
     private ShellContext(Context system) {
         super(system);
@@ -73,13 +76,13 @@ final class ShellContext extends ContextWrapper {
     }
 
     /**
-     * The system context makes the clipboard's and the activity manager's with itself, so they would ask in the
-     * system's name; they ask in the shell's instead.
+     * The system context makes the clipboard's, the activity manager's, the launchers', the networks' and the
+     * wallpapers' with itself, so they would ask in the system's name; they ask in the shell's instead.
      */
     @Override
     public Object getSystemService(String name) {
         Object service = super.getSystemService(name);
-        if (service != null && (Context.CLIPBOARD_SERVICE.equals(name) || Context.ACTIVITY_SERVICE.equals(name))) {
+        if (service != null && ASK_AS_SHELL.contains(name)) {
             try {
                 set(service.getClass(), service, "mContext", this);
             } catch (ReflectiveOperationException error) {

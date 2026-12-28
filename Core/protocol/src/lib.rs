@@ -11,3 +11,4 @@ pub mod codec;
 pub mod nat;
 pub mod rate;
 pub mod trust;
+pub mod video;

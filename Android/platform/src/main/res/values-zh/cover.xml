@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="cover_covered">这台设备正在由其他设备远程使用</string>
-    <string name="cover_covered_detail">屏幕内容已隐藏，断开连接后恢复。\n要立即断开，请按住音量键或电源键 3 秒。</string>
+    <string name="cover_covered_hidden">屏幕内容已隐藏，断开连接后恢复。</string>
+    <string name="cover_covered_disconnect">若要强制断开，请按住音量键或电源键。</string>
     <string name="cover_holding">继续按住 %1$d 秒以断开连接</string>
-    <string name="cover_holding_detail">松开则保持连接。</string>
+    <string name="cover_holding_release">松开则保持连接。</string>
     <string name="cover_waiting">正在等待设备重新连接</string>
-    <string name="cover_waiting_detail">触摸屏幕或按任意键，即可使用这台设备。</string>
+    <string name="cover_waiting_touch">触摸屏幕或按任意键，即可使用这台设备。</string>
 </resources>

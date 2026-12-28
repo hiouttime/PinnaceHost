@@ -9,6 +9,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::task::JoinHandle;
 
+use super::exits::Exit;
 use super::stream::accept_stream;
 use super::{Accepted, Carrier, Connection, Error, Inbound, Listener, PathKind, Paths, Port, Reply, UpdateStream, stream};
 use crate::identity::Identity;
@@ -18,7 +19,7 @@ use crate::wire::{self, BOTTLE, Channel, Frame, MAX_ADMISSION_CONTROL, Peer, SES
 /// Connects to a host over QUIC only, with its UDP address as the one way to it.
 async fn connect_quic(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
     let paths = Paths::new(config)?;
-    paths.add_udp(address, "address".into(), PathKind::Direct, false).await?;
+    paths.add_udp(address, "address".into(), PathKind::Direct, Exit::System, false).await?;
     paths.connect().await
 }
 
@@ -49,7 +50,7 @@ async fn relay(host: SocketAddr) -> (SocketAddr, JoinHandle<()>) {
 
 /// Connects to a host over TCP only.
 async fn connect_tcp(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
-    stream::tcp_handshake(address, config).await?.finish().await
+    stream::tcp_handshake(address, Exit::System, config).await?.finish().await
 }
 
 /// Connects to a host over `io`, any byte stream to it.
@@ -488,7 +489,7 @@ async fn a_better_way_confirmed_later_takes_the_connection_over() {
     let address = listener.local_addr();
     let (relayed, relaying) = relay(address).await;
     let paths = Paths::new(client_side(&client, &host)).unwrap();
-    paths.add_udp(relayed, "relay".into(), PathKind::Relayed, false).await.unwrap();
+    paths.add_udp(relayed, "relay".into(), PathKind::Relayed, Exit::System, false).await.unwrap();
 
     let (accepted, connected) = tokio::join!(listener.accept(), paths.connect());
     let (mut accepted, mut connected) = (accepted.unwrap(), connected.unwrap());
@@ -497,7 +498,7 @@ async fn a_better_way_confirmed_later_takes_the_connection_over() {
     connected.send(control(b"relayed")).await.unwrap();
     assert_eq!(accepted.recv().await.unwrap(), control(b"relayed"));
 
-    let direct = paths.add_udp(address, "direct".into(), PathKind::Direct, false).await.unwrap();
+    let direct = paths.add_udp(address, "direct".into(), PathKind::Direct, Exit::System, false).await.unwrap();
     assert!(paths.probed(direct).await);
     connected.send(control(b"direct")).await.unwrap();
     assert_eq!(accepted.recv().await.unwrap(), control(b"direct"));
@@ -521,8 +522,8 @@ async fn a_way_that_stops_answering_gives_way_to_the_next_best() {
     let (near, nearing) = relay(address).await;
     let (far, _faring) = relay(address).await;
     let paths = Paths::new(client_side(&client, &host)).unwrap();
-    let near = paths.add_udp(near, "near".into(), PathKind::Direct, true).await.unwrap();
-    let far = paths.add_udp(far, "far".into(), PathKind::Relayed, false).await.unwrap();
+    let near = paths.add_udp(near, "near".into(), PathKind::Direct, Exit::System, true).await.unwrap();
+    let far = paths.add_udp(far, "far".into(), PathKind::Relayed, Exit::System, false).await.unwrap();
 
     let (accepted, connected) = tokio::join!(listener.accept(), paths.connect());
     let (mut accepted, mut connected) = (accepted.unwrap(), connected.unwrap());
@@ -549,7 +550,7 @@ async fn a_way_left_behind_is_confirmed_anew_before_a_connection_goes_by_it() {
     let address = listener.local_addr();
     let (near, nearing) = relay(address).await;
     let paths = Paths::new(client_side(&client, &host)).unwrap();
-    paths.add_udp(near, "near".into(), PathKind::Direct, true).await.unwrap();
+    paths.add_udp(near, "near".into(), PathKind::Direct, Exit::System, true).await.unwrap();
     let (accepted, connected) = tokio::join!(listener.accept(), paths.connect());
     let (mut accepted, connected) = (accepted.unwrap(), connected.unwrap());
     connected.send(control(b"near")).await.unwrap();
@@ -558,21 +559,22 @@ async fn a_way_left_behind_is_confirmed_anew_before_a_connection_goes_by_it() {
 
     // The client moves to a network the way can't be reached from, with no connection open to notice.
     nearing.abort();
-    tokio::time::sleep(Duration::from_millis(3200)).await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
     assert_eq!(paths.best(), Some(PathKind::Direct));
     paths.refresh();
     assert_eq!(paths.best(), None);
 
-    paths.add_udp(address, "far".into(), PathKind::Relayed, false).await.unwrap();
+    paths.add_udp(address, "far".into(), PathKind::Relayed, Exit::System, false).await.unwrap();
     let (accepted, connected) = tokio::join!(listener.accept(), paths.connect());
     let (mut accepted, connected) = (accepted.unwrap(), connected.unwrap());
     assert_eq!(paths.active().unwrap().label, "far");
     connected.send(control(b"far")).await.unwrap();
     assert_eq!(accepted.recv().await.unwrap(), control(b"far"));
 
-    // A change of network takes every way for unconfirmed, the one in use too, which goes on carrying the session.
-    paths.renew();
+    // A change of network takes every way out. A session goes on over one found after.
+    paths.clear();
     assert_eq!(paths.best(), None);
+    paths.add_udp(address, "again".into(), PathKind::Relayed, Exit::System, false).await.unwrap();
     connected.send(control(b"still")).await.unwrap();
     assert_eq!(accepted.recv().await.unwrap(), control(b"still"));
 }
@@ -584,7 +586,7 @@ async fn sessions_to_one_host_share_its_ways_and_move_together() {
     let address = listener.local_addr();
     let (relayed, _relaying) = relay(address).await;
     let paths = Paths::new(client_side(&client, &host)).unwrap();
-    paths.add_udp(relayed, "relay".into(), PathKind::Relayed, false).await.unwrap();
+    paths.add_udp(relayed, "relay".into(), PathKind::Relayed, Exit::System, false).await.unwrap();
 
     let (accepted, stream) = tokio::join!(listener.accept(), paths.connect());
     let (mut accepted, stream) = (accepted.unwrap(), stream.unwrap());
@@ -592,7 +594,7 @@ async fn sessions_to_one_host_share_its_ways_and_move_together() {
     let (mut also_accepted, feed) = (also_accepted.unwrap(), feed.unwrap());
     assert_eq!((stream.path_kind(), feed.path_kind()), (PathKind::Relayed, PathKind::Relayed));
 
-    let direct = paths.add_udp(address, "direct".into(), PathKind::Direct, false).await.unwrap();
+    let direct = paths.add_udp(address, "direct".into(), PathKind::Direct, Exit::System, false).await.unwrap();
     assert!(paths.probed(direct).await);
     stream.send(control(b"stream")).await.unwrap();
     feed.send(control(b"feed")).await.unwrap();
@@ -668,7 +670,7 @@ async fn quic_update_stream_delivers_the_last_stage_after_the_host_drops_the_req
     let (host, client) = host_and_client();
     let mut listener = Listener::bind(loopback(), host_config(&host, AcceptedKeys::Any)).await.unwrap();
     let paths = Paths::new(client_side(&client, &host)).unwrap();
-    paths.add_udp(listener.local_addr(), "address".into(), PathKind::Direct, false).await.unwrap();
+    paths.add_udp(listener.local_addr(), "address".into(), PathKind::Direct, Exit::System, false).await.unwrap();
     let mut updates = listener.take_updates().unwrap();
     let (request, stream) = tokio::join!(updates.recv(), paths.update());
     let (request, mut stream) = (request.unwrap(), stream.unwrap());

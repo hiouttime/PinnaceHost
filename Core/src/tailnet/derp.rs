@@ -12,9 +12,10 @@ use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use super::Error;
+use super::{Error, null_as_empty};
 use super::keys::{PrivateKey, nacl_box_open, nacl_box_seal};
 use super::tls_http::{CertVerify, dial_stream, http1_upgrade};
+use crate::transport::link::changes;
 
 const DERP_MAGIC: &[u8; 8] = b"DERP\xf0\x9f\x94\x91";
 const FRAME_SERVER_KEY: u8 = 0x01;
@@ -34,7 +35,7 @@ const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(130);
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct DerpMap {
-    #[serde(rename = "Regions", default)]
+    #[serde(rename = "Regions", default, deserialize_with = "null_as_empty")]
     pub regions: BTreeMap<u16, DerpRegion>,
 }
 
@@ -54,7 +55,7 @@ pub struct DerpRegion {
     pub region_code: String,
     #[serde(rename = "Avoid", default)]
     pub avoid: bool,
-    #[serde(rename = "Nodes", default)]
+    #[serde(rename = "Nodes", default, deserialize_with = "null_as_empty")]
     pub nodes: Vec<DerpNode>,
 }
 
@@ -244,6 +245,7 @@ async fn run_io<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let mut changes = changes();
     let (mut rd, mut wr) = tokio::io::split(stream);
     let writer = tokio::spawn(async move {
         let mut frame_buf = Vec::with_capacity(2048);
@@ -270,7 +272,11 @@ async fn run_io<S>(
     });
 
     let ended = loop {
-        let (ft, payload) = match tokio::time::timeout(READ_IDLE_TIMEOUT, read_frame(&mut rd, &mut rx_buf)).await {
+        let read = tokio::select! {
+            read = tokio::time::timeout(READ_IDLE_TIMEOUT, read_frame(&mut rd, &mut rx_buf)) => read,
+            _ = changes.changed() => break "the network changed".to_owned(),
+        };
+        let (ft, payload) = match read {
             Ok(Ok(frame)) => frame,
             Ok(Err(err)) => break err.to_string(),
             Err(_) => break format!("nothing heard for {} s", READ_IDLE_TIMEOUT.as_secs()),

@@ -282,9 +282,11 @@ fn address_of(relay: &RelayClient) -> Option<SavedAddress> {
 }
 
 /// Ignores what a check doesn't use: pictures, sound, samples, the tunnel and files. The check reads only the control replies.
-struct Silent;
+pub(super) struct Silent;
 
 impl RelayListener for Silent {
+    fn codecs(&self, _video: crate::codec::VideoCodec, _audio: crate::codec::AudioCodec) {}
+    fn hdr(&self, _hdr: bool) {}
     fn video(&self, _payload: Vec<u8>) {}
     fn audio(&self, _payload: Vec<u8>, _lost: u32) {}
     fn ready(&self) {}

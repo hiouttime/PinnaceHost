@@ -2,11 +2,13 @@ mod adb;
 mod control;
 mod host;
 mod local;
+mod networks;
 mod platform;
 mod remote;
 mod session;
 mod stage;
 mod vault;
+mod vibration;
 mod video;
 
 use std::path::PathBuf;

@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt::{self, Debug, Formatter};
 use std::io::{self, IoSliceMut};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::task::{Context, Poll};
@@ -21,7 +21,8 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
-use super::link::reach_neighbour;
+use super::exits::{Exit, exits};
+use super::link::{is_public, reach_neighbour};
 use super::{
     Connection, Error, HANDSHAKE_TIMEOUT, Inbound, InboundQueue, PORT, PathKind, PathUpdater, QUIC_HEAD_START,
     UpdateStream, Writable, echo, echoed, endpoint_config, quic, stream,
@@ -30,7 +31,7 @@ use super::{
 /// A confirmed way the client went on sending over for this long without a datagram back is taken for broken: the
 /// next best carries the connections, and the way is confirmed anew. In a session the host answers within a quarter
 /// second, as every report is acknowledged.
-const STALE: Duration = Duration::from_secs(3);
+const STALE: Duration = Duration::from_secs(2);
 /// How long a way's handshake may take: a Tailnet peer behind DERP starts with a WireGuard handshake of its own.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Ways that cost traffic while open close once no connection has run over the paths for this long: an ICE pair's
@@ -142,8 +143,9 @@ impl Paths {
         Ok(Paths(shared))
     }
 
-    /// Adds a saved address, which `connect` also tries over TCP. It stays when the host doesn't answer at it, to be
-    /// confirmed again later. Added again, it is confirmed anew unless it is.
+    /// Adds a saved address, which `connect` also tries over TCP: one way over each way out that may lead there. They
+    /// stay when the host doesn't answer over them, to be confirmed again later. Added again, they are confirmed anew
+    /// unless they are.
     pub async fn add_address(&self, remote: SocketAddr, label: String) -> Result<(), Error> {
         {
             let mut st = self.0.mux.lock();
@@ -151,8 +153,11 @@ impl Paths {
                 st.addresses.push((remote, label.clone()));
             }
         }
-        self.add_udp(remote, label, PathKind::Direct, true).await?;
-        Ok(())
+        let mut added = Vec::new();
+        for exit in exits_to(remote) {
+            added.push(self.add_udp(remote, label.clone(), PathKind::Direct, exit, true).await.map(drop));
+        }
+        added.into_iter().reduce(Result::or).unwrap_or(Ok(()))
     }
 
     /// Takes out the saved addresses whose host and port, as they were added, are none of `kept`, as when the person
@@ -162,21 +167,29 @@ impl Paths {
         let gone: Vec<u16> = {
             let mut st = self.0.mux.lock();
             st.addresses.retain(|(address, host)| kept.iter().any(|(kept, port)| kept == host && *port == address.port()));
-            let remaining: Vec<String> = st.addresses.iter().map(|(address, _)| address.to_string()).collect();
-            st.legs.iter().filter(|leg| leg.saved && !remaining.contains(&leg.key)).map(|leg| leg.id).collect()
+            let remaining: Vec<String> = st.addresses.iter().map(|(address, _)| format!("{address} over ")).collect();
+            let gone = |leg: &&Leg| leg.saved && !remaining.iter().any(|address| leg.key.starts_with(address));
+            st.legs.iter().filter(gone).map(|leg| leg.id).collect()
         };
         gone.into_iter().for_each(|id| self.0.mux.remove(id));
     }
 
-    /// Adds a UDP address as a way of `kind`.
-    pub(crate) async fn add_udp(&self, remote: SocketAddr, label: String, kind: PathKind, saved: bool) -> Result<u16, Error> {
-        let key = remote.to_string();
+    /// Adds a UDP address, reached over `exit`, as a way of `kind`.
+    pub(crate) async fn add_udp(
+        &self,
+        remote: SocketAddr,
+        label: String,
+        kind: PathKind,
+        exit: Exit,
+        saved: bool,
+    ) -> Result<u16, Error> {
+        let key = format!("{remote} over {exit}");
         if let Some(id) = self.again(&key) {
             return Ok(id);
         }
-        let socket = bind(remote).await.inspect_err(|error| log::warn!("no socket toward {label}: {error}"))?;
-        let way = Arc::new(Udp { remote, kind, socket: RwLock::new(Arc::new(socket)) });
-        Ok(self.add(key, label, way, saved))
+        let socket =
+            bind(remote, &exit).await.inspect_err(|error| log::warn!("no socket toward {label} over {exit}: {error}"))?;
+        Ok(self.add(key, label, Arc::new(Udp::new(remote, kind, exit, socket)), saved))
     }
 
     /// Adds a way and starts confirming it. `key` tells the way from every other, so `again` finds it. A way that
@@ -260,10 +273,16 @@ impl Paths {
         self.0.recheck("refreshed", |leg| !leg.answers());
     }
 
-    /// Confirms every way anew, as when the client's network changed: where it is now, none is known to be in reach.
-    /// The connections stay on the way they go by until one is confirmed.
-    pub fn renew(&self) {
-        self.0.recheck("the network changed", |_| true);
+    /// Takes out every way, as when the client's network changed: none is known to lead to the host from where it is
+    /// now. The saved addresses stay for TCP.
+    pub fn clear(&self) {
+        let (legs, first) = {
+            let mut st = self.0.mux.lock();
+            (std::mem::take(&mut st.legs), st.first.take())
+        };
+        // Outside the lock: a way may close sockets and agents as it goes, and the handshake its connection.
+        drop((legs, first));
+        self.0.mux.changed.send_modify(|count| *count += 1);
     }
 
     /// The best kind among the confirmed ways.
@@ -353,12 +372,14 @@ impl Paths {
         }
     }
 
-    /// The first TCP handshake to finish at a saved address; never, when none does.
+    /// The first TCP handshake to finish at a saved address, over any way out; never, when none does.
     async fn tcp_handshake(&self) -> stream::Handshake<TcpStream> {
         let addresses: BTreeSet<SocketAddr> = self.0.mux.lock().addresses.iter().map(|(address, _)| *address).collect();
         let mut attempts = JoinSet::new();
         for address in addresses {
-            attempts.spawn(stream::tcp_handshake(address, self.0.config.clone()));
+            for exit in exits_to(address) {
+                attempts.spawn(stream::tcp_handshake(address, exit, self.0.config.clone()));
+            }
         }
         while let Some(attempt) = attempts.join_next().await {
             if let Ok(Ok(handshake)) = attempt {
@@ -761,21 +782,31 @@ impl AsyncUdpSocket for Mux {
     }
 }
 
+/// The ways out that may lead to a saved address: every one to a host on the internet, and the system's alone to one on
+/// a network of the client's own or of a VPN's, which only the system knows the way to.
+fn exits_to(remote: SocketAddr) -> Vec<Exit> {
+    if is_public(remote.ip()) { exits(remote.is_ipv6()) } else { vec![Exit::System] }
+}
+
 /// A UDP address as a way: a socket of its own, so the host tells the ways apart by where their datagrams come from.
 struct Udp {
     remote: SocketAddr,
     kind: PathKind,
+    exit: Exit,
     socket: RwLock<Arc<UdpSocket>>,
 }
 
-async fn bind(remote: SocketAddr) -> io::Result<UdpSocket> {
-    let local: IpAddr = if remote.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
-    let socket = UdpSocket::bind((local, 0)).await?;
+async fn bind(remote: SocketAddr, exit: &Exit) -> io::Result<UdpSocket> {
+    let socket = exit.udp(remote.is_ipv6()).await?;
     reach_neighbour(&socket, remote.ip());
     Ok(socket)
 }
 
 impl Udp {
+    fn new(remote: SocketAddr, kind: PathKind, exit: Exit, socket: UdpSocket) -> Self {
+        Udp { remote, kind, exit, socket: RwLock::new(Arc::new(socket)) }
+    }
+
     fn socket(&self) -> Arc<UdpSocket> {
         Arc::clone(&self.socket.read().unwrap_or_else(PoisonError::into_inner))
     }
@@ -797,7 +828,7 @@ impl Way for Udp {
                     Err(error) => {
                         log::warn!("the socket to {} failed ({error}); replacing it", self.remote);
                         tokio::time::sleep(Duration::from_secs(1)).await;
-                        if let Ok(fresh) = bind(self.remote).await {
+                        if let Ok(fresh) = bind(self.remote, &self.exit).await {
                             *self.socket.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(fresh);
                         }
                     }
@@ -849,7 +880,7 @@ mod tests {
             let st = paths.0.mux.lock();
             (st.addresses.clone(), st.legs.iter().filter(|leg| leg.saved).map(|leg| leg.key.clone()).collect::<Vec<_>>())
         };
-        assert_eq!(saved(&paths), (vec![(a, "10.0.0.2".to_owned())], vec![a.to_string()]));
+        assert_eq!(saved(&paths), (vec![(a, "10.0.0.2".to_owned())], vec![format!("{a} over the system's route")]));
 
         paths.keep_addresses(&[]);
         assert_eq!(saved(&paths), (vec![], vec![]));

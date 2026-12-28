@@ -838,7 +838,7 @@ mod tests {
 
     fn worker() -> Worker {
         let stage = Stage { left: -1920, top: 0, width: 1920, height: 1080, scale: 1.0 };
-        let user = HostUser { name: "me".into(), picture: None, computer_name: "PC".into() };
+        let user = HostUser { name: "me".into(), picture: None, computer_name: "PC".into(), pattern: false };
         Worker {
             stage,
             mode: DisplayMode::Windowed,

@@ -100,12 +100,10 @@ struct Inner {
 
 struct State {
     sources: PathSources,
-    /// The look nearby under way; `None` once it has ended.
+    /// The last look nearby.
     near: Option<JoinHandle<()>>,
-    /// The look from afar under way; `None` once it has ended.
+    /// The last look from afar.
     afar: Option<JoinHandle<()>>,
-    /// Counts the looks from afar, so one that was stopped doesn't clear away the one begun after it.
-    afar_run: u64,
     /// The connections that want ways from afar looked for.
     holders: u32,
     stage: Option<(AfarStage, Vec<String>)>,
@@ -168,7 +166,6 @@ impl HostPaths {
                 sources,
                 near: None,
                 afar: None,
-                afar_run: 0,
                 holders: 0,
                 stage: None,
                 reached: HashMap::new(),
@@ -297,7 +294,7 @@ impl HostPaths {
             progress.stage(UpdateStage::Restarting);
             tokio::time::sleep(Duration::from_millis(1600)).await;
             for _ in 0..5 {
-                self.0.network_changed();
+                self.0.look_anew();
                 if self.reach(2000).await.is_some() {
                     break;
                 }
@@ -311,10 +308,10 @@ impl HostPaths {
 
 /// What the relay and the diagnosis read of the paths, and the looks they ask for.
 impl HostPaths {
-    /// The phone's network changed: from where it is now no way is known to reach the host, so every one is confirmed
-    /// anew, the one in use carrying the connections meanwhile, and the host is looked for again.
+    /// The phone's network changed: no way is known to reach the host from here, so it is looked for anew.
     pub(super) fn network_changed(&self) {
-        self.0.network_changed();
+        pinnace_core::transport::network_changed();
+        self.0.look_anew();
     }
 
     /// How far each attempt of the last look from afar came. One that isn't there wasn't made: no mailbox knew the host,
@@ -371,35 +368,40 @@ impl Inner {
 
     fn is_searching(&self) -> bool {
         let state = self.state();
-        state.near.is_some() || state.afar.is_some()
+        under_way(&state.near) || under_way(&state.afar)
     }
 
     /// Looks for the host at its addresses and on the Tailnet, and from afar too when `from_afar`. A look already under way is
     /// left to finish.
     fn search(self: &Arc<Self>, from_afar: bool) {
+        self.look(&mut self.state(), from_afar);
+    }
+
+    fn look(self: &Arc<Self>, state: &mut State, from_afar: bool) {
         let _entered = RUNTIME.enter();
-        let mut state = self.state();
         let sources = state.sources.clone();
-        if state.near.is_none() {
+        if !under_way(&state.near) {
             log::info!("{}: looking nearby at {} addresses", self.name, sources.addresses.len());
             // `refresh` lets a way that carried nothing lately count again once the host answers over it.
             self.group.refresh();
             state.near = Some(tokio::spawn(look_near(self.clone(), sources.clone())));
         }
-        if !from_afar || state.afar.is_some() {
+        if !from_afar || under_way(&state.afar) {
             return;
         }
         log::info!("{}: looking from afar", self.name);
-        state.afar_run += 1;
         state.reached.clear();
-        let run = state.afar_run;
-        state.afar = Some(tokio::spawn(look_afar(self.clone(), sources, run)));
+        state.afar = Some(tokio::spawn(look_afar(self.clone(), sources)));
     }
 
-    fn network_changed(self: &Arc<Self>) {
-        self.group.network_changed();
-        let from_afar = self.state().holders > 0;
-        self.search(from_afar);
+    /// Takes out every way there is and looks for the host again. The looks begun before get nowhere, so they stop.
+    fn look_anew(self: &Arc<Self>) {
+        let mut state = self.state();
+        [&state.near, &state.afar].into_iter().flatten().for_each(JoinHandle::abort);
+        (state.near, state.afar, state.stage) = (None, None, None);
+        self.group.clear();
+        let from_afar = state.holders > 0;
+        self.look(&mut state, from_afar);
     }
 
     /// Waits until a way answers, or fails once every look has ended without one. Asked in half-second turns, so the end
@@ -426,17 +428,18 @@ impl Inner {
         Ok(())
     }
 
-    fn record_stage(&self, run: u64, attempt: PathChoice, stage: AfarStage, channels: Vec<String>) {
+    fn record_stage(&self, attempt: PathChoice, stage: AfarStage, channels: Vec<String>) {
         let mut state = self.state();
-        if state.afar_run != run {
-            return;
-        }
         state.reached.insert(attempt, stage);
         // Two attempts tell their stages at once; the card says the furthest.
         if state.stage.as_ref().is_none_or(|(current, _)| stage >= *current) {
             state.stage = Some((stage, channels));
         }
     }
+}
+
+fn under_way(look: &Option<JoinHandle<()>>) -> bool {
+    look.as_ref().is_some_and(|look| !look.is_finished())
 }
 
 /// Looks at the host's saved addresses (for the automatic choice) and on the Tailnet, then settles.
@@ -461,11 +464,10 @@ async fn look_near(inner: Arc<Inner>, sources: PathSources) {
     }
     looks.join_all().await;
     inner.group.settled().await;
-    inner.state().near = None;
 }
 
 /// Looks for the host from afar: the mailboxes are asked for its ways in, and the first answer's path is joined.
-async fn look_afar(inner: Arc<Inner>, sources: PathSources, run: u64) {
+async fn look_afar(inner: Arc<Inner>, sources: PathSources) {
     tokio::time::sleep(AFAR_AFTER).await;
     let best = rank(inner.group.best());
     // A hole is punched until something as good as one answers; a relay is asked for only while nothing answers at all.
@@ -477,16 +479,12 @@ async fn look_afar(inner: Arc<Inner>, sources: PathSources, run: u64) {
     if let Some(host_key) = host_key {
         let stage_inner = inner.clone();
         let on_stage: OnStage =
-            Arc::new(move |attempt, stage, channels| stage_inner.record_stage(run, attempt, stage, channels));
+            Arc::new(move |attempt, stage, channels| stage_inner.record_stage(attempt, stage, channels));
         let known =
             afar::join(inner.group.clone(), host_key, &inner.client_key, &sources.mailboxes, &attempts, on_stage).await;
         inner.state().unknown_afar = !known;
     }
-    let mut state = inner.state();
-    if state.afar_run == run {
-        state.afar = None;
-        state.stage = None;
-    }
+    inner.state().stage = None;
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! The GPU's own video encoder, through Media Foundation: NVENC, Quick Sync or AMF behind a hardware MFT, fed NV12 from
-//! memory, writing H.264 or HEVC in Annex B, which this turns into the length-prefixed units of a video packet with a
-//! keyframe's parameter sets first (section 7).
+//! the GPU itself (`gpu`) or from memory, writing H.264 or HEVC in Annex B, which this turns into the length-prefixed
+//! units of a video packet with a keyframe's parameter sets first (section 7).
 //!
 //! Hardware MFTs are asynchronous: each asks for a picture (`METransformNeedInput`) and says when one is encoded
 //! (`METransformHaveOutput`) through its events. The stream encodes one picture at a time, so `encode` hands one over
@@ -10,29 +10,31 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use pinnace_protocol::codec::VideoCodec;
-use windows::Win32::Foundation::VARIANT_TRUE;
+use windows::Win32::Foundation::{LUID, VARIANT_TRUE};
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
     CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVEncVideoInputColorNominalRange,
     CODECAPI_AVEncVideoInputColorPrimaries, CODECAPI_AVEncVideoInputColorTransferFunction,
     CODECAPI_AVEncVideoInputColorTransferMatrix, CODECAPI_AVEncVideoOutputColorNominalRange,
     CODECAPI_AVEncVideoOutputColorPrimaries, CODECAPI_AVEncVideoOutputColorTransferFunction,
-    CODECAPI_AVEncVideoOutputColorTransferMatrix, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
-    IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, METransformHaveOutput, METransformNeedInput,
+    CODECAPI_AVEncVideoOutputColorTransferMatrix, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate, IMFAttributes,
+    IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFTransform, METransformHaveOutput, METransformNeedInput,
     MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE,
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER,
     MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
-    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateMediaType,
-    MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_LITE,
-    MFSampleExtension_CleanPoint, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    MFCreateAttributes, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_LITE, MFSampleExtension_CleanPoint, MFStartup,
+    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
-    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709,
-    eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_LowDelayVBR, eAVEncH264VProfile_High,
-    eAVEncH265VProfile_Main_420_8, eAVEncVideoColorPrimaries_BT709, eAVEncVideoColorTransferFunction_22,
-    eAVEncVideoColorTransferMatrix_BT709,
+    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnum2, MFVideoFormat_H264, MFVideoFormat_HEVC,
+    MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+    MFVideoTransferMatrix_BT709, eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_LowDelayVBR,
+    eAVEncH264VProfile_High, eAVEncH265VProfile_Main_420_8, eAVEncVideoColorPrimaries_BT709,
+    eAVEncVideoColorTransferFunction_22, eAVEncVideoColorTransferMatrix_BT709,
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -41,6 +43,7 @@ use windows::Win32::System::Variant::{VARIANT, VARIANT_0_0, VT_BOOL, VT_UI4};
 use windows::core::{GUID, Interface, PWSTR};
 
 use crate::encode::{Encoded, Yuv420};
+use crate::gpu::Converter;
 
 /// How long a picture may take to come out of the encoder before the encoder counts as stuck.
 const STALL: Duration = Duration::from_secs(2);
@@ -71,7 +74,7 @@ impl Drop for Com {
     }
 }
 
-fn start_media_foundation() -> windows::core::Result<()> {
+pub fn start_media_foundation() -> windows::core::Result<()> {
     static START: Once = Once::new();
     static mut RESULT: Option<windows::core::HRESULT> = None;
     // SAFETY: MFStartup runs once for the process and is never shut down, as the host streams until it ends; RESULT
@@ -132,23 +135,37 @@ fn vendor_of(activate: &IMFActivate) -> Option<u32> {
     u32::from_str_radix(vendor.strip_prefix("VEN_")?, 16).ok()
 }
 
-/// The hardware encoders for `codec` that take NV12, best first, each with its name: those of the GPU that drives the
-/// primary monitor, then the rest in Media Foundation's order. Pictures reach the encoder through memory, so any GPU's
-/// does, but on a PC with two (a laptop's own and its discrete one) Media Foundation may well put the lesser first.
-fn hardware_encoders(codec: VideoCodec) -> windows::core::Result<Vec<(IMFActivate, String)>> {
+/// The hardware encoders for `codec` that take NV12, best first, each with its name. Pictures on a GPU take that one's:
+/// `adapter`. Through memory any GPU's does, so then they are those of the GPU that drives the primary monitor, and the
+/// rest in Media Foundation's order: on a PC with two (a laptop's own and its discrete one) it may well put the lesser
+/// first.
+fn hardware_encoders(codec: VideoCodec, adapter: Option<LUID>) -> windows::core::Result<Vec<(IMFActivate, String)>> {
     start_media_foundation()?;
+    let mut attributes: Option<IMFAttributes> = None;
+    if let Some(luid) = adapter {
+        // SAFETY: COM calls with an out-parameter that lives for them.
+        unsafe { MFCreateAttributes(&mut attributes, 1)? };
+        if let Some(attributes) = &attributes {
+            let mut bytes = [0u8; 8];
+            bytes[..4].copy_from_slice(&luid.LowPart.to_ne_bytes());
+            bytes[4..].copy_from_slice(&luid.HighPart.to_ne_bytes());
+            // SAFETY: a COM call on a live interface.
+            unsafe { attributes.SetBlob(&MFT_ENUM_ADAPTER_LUID, &bytes)? };
+        }
+    }
     let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
     let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: subtype(codec) };
     let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
-    // SAFETY: MFTEnumEx hands back an array of `count` activates allocated with CoTaskMemAlloc; each is taken out of
+    // SAFETY: MFTEnum2 hands back an array of `count` activates allocated with CoTaskMemAlloc; each is taken out of
     // it (and so released once dropped) before the array itself is freed.
     unsafe {
-        MFTEnumEx(
+        MFTEnum2(
             MFT_CATEGORY_VIDEO_ENCODER,
             MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
             Some(&input),
             Some(&output),
+            attributes.as_ref(),
             &mut activates,
             &mut count,
         )?;
@@ -162,7 +179,7 @@ fn hardware_encoders(codec: VideoCodec) -> windows::core::Result<Vec<(IMFActivat
         if !activates.is_null() {
             CoTaskMemFree(Some(activates as *const _));
         }
-        if let Some(primary) = primary_vendor() {
+        if adapter.is_none() && let Some(primary) = primary_vendor() {
             // A stable sort: the order otherwise stays.
             found.sort_by_key(|(activate, _)| vendor_of(activate) != Some(primary));
         }
@@ -265,16 +282,24 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// The first of the GPU's encoders for `codec` that starts, for `width` × `height` NV12 pictures.
-    pub fn open(codec: VideoCodec, width: usize, height: usize, bitrate: u32, fps: u32) -> anyhow::Result<Self> {
+    /// The first of the GPU's encoders for `codec` that starts, for `width` × `height` NV12 pictures: `gpu`'s, on its
+    /// device, or else from memory.
+    pub fn open(
+        codec: VideoCodec,
+        width: usize,
+        height: usize,
+        bitrate: u32,
+        fps: u32,
+        gpu: Option<&Converter>,
+    ) -> anyhow::Result<Self> {
         let com = Com::new();
-        let candidates = hardware_encoders(codec)?;
+        let candidates = hardware_encoders(codec, gpu.map(Converter::adapter))?;
         if candidates.is_empty() {
             anyhow::bail!("no hardware {codec:?} encoder");
         }
         let mut failures = Vec::new();
         for (activate, name) in candidates {
-            match Self::start(&activate, codec, width, height, bitrate, fps) {
+            match Self::start(&activate, codec, width, height, bitrate, fps, gpu) {
                 Ok((transform, events, codec_api)) => {
                     return Ok(Encoder {
                         transform,
@@ -308,6 +333,7 @@ impl Encoder {
         height: usize,
         bitrate: u32,
         fps: u32,
+        gpu: Option<&Converter>,
     ) -> anyhow::Result<(IMFTransform, IMFMediaEventGenerator, ICodecAPI)> {
         // SAFETY: COM calls on interfaces that live for them.
         unsafe {
@@ -316,6 +342,10 @@ impl Encoder {
             // A hardware MFT is asynchronous, and stays locked until its caller says it knows.
             attributes.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
             let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
+            if let Some(gpu) = gpu {
+                anyhow::ensure!(attributes.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) != 0, "takes no Direct3D textures");
+                transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.manager().as_raw() as usize)?;
+            }
             let codec_api: ICodecAPI = transform.cast()?;
             // Low delay first; an encoder without it gets constant bitrate. Neither is required: the bitrate still
             // holds on average.
@@ -420,6 +450,34 @@ impl Encoder {
             self.width,
             self.height
         );
+        let bytes = picture.bytes();
+        // SAFETY: the buffer is locked while written and holds `bytes.len()` bytes.
+        let buffer = unsafe {
+            let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
+            let mut data = std::ptr::null_mut();
+            buffer.Lock(&mut data, None, None)?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(bytes.len() as u32)?;
+            buffer
+        };
+        self.encode_buffer(&buffer, keyframe)
+    }
+
+    /// Encodes `picture`, an NV12 texture of the encoder's size on the device it was opened with, as a keyframe when
+    /// `keyframe`.
+    pub fn encode_texture(&mut self, picture: &ID3D11Texture2D, keyframe: bool) -> anyhow::Result<Option<Encoded>> {
+        // SAFETY: COM calls on live interfaces; the buffer holds the texture for as long as it lives.
+        let buffer = unsafe {
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, picture, 0, false)?;
+            // It starts out as empty, whatever the texture holds.
+            buffer.SetCurrentLength(buffer.GetMaxLength()?)?;
+            buffer
+        };
+        self.encode_buffer(&buffer, keyframe)
+    }
+
+    fn encode_buffer(&mut self, buffer: &IMFMediaBuffer, keyframe: bool) -> anyhow::Result<Option<Encoded>> {
         let deadline = Instant::now() + STALL;
         while self.need_input == 0 {
             if self.next_event(deadline)? {
@@ -428,7 +486,14 @@ impl Encoder {
                 let _ = self.collect()?;
             }
         }
-        let sample = self.sample(picture)?;
+        // SAFETY: COM calls on live interfaces.
+        let sample = unsafe {
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(buffer)?;
+            sample.SetSampleTime(self.started.elapsed().as_nanos() as i64 / 100)?;
+            sample.SetSampleDuration(self.frame_duration)?;
+            sample
+        };
         if keyframe {
             // SAFETY: a COM call on a live interface, the variant living for it.
             unsafe { self.codec_api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_u32(1))? };
@@ -443,25 +508,6 @@ impl Encoder {
                     return Ok(Some(encoded));
                 }
             }
-        }
-    }
-
-    fn sample(&self, picture: &Yuv420) -> anyhow::Result<IMFSample> {
-        let bytes = picture.bytes();
-        // SAFETY: the buffer is locked while written and holds `bytes.len()` bytes.
-        unsafe {
-            let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
-            let mut data = std::ptr::null_mut();
-            buffer.Lock(&mut data, None, None)?;
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
-            buffer.Unlock()?;
-            buffer.SetCurrentLength(bytes.len() as u32)?;
-            let sample = MFCreateSample()?;
-            sample.AddBuffer(&buffer)?;
-            let time = self.started.elapsed().as_nanos() as i64 / 100;
-            sample.SetSampleTime(time)?;
-            sample.SetSampleDuration(self.frame_duration)?;
-            Ok(sample)
         }
     }
 
@@ -647,7 +693,7 @@ pub fn packetize(
 /// names its codec whether the encoder really works here. The encoder's name when it does.
 pub fn probe(codec: VideoCodec) -> anyhow::Result<String> {
     let (width, height) = (640, 360);
-    let mut encoder = Encoder::open(codec, width, height, 2_000_000, 30)?;
+    let mut encoder = Encoder::open(codec, width, height, 2_000_000, 30, None)?;
     let picture = Yuv420::nv12(width, height);
     let encoded = encoder.encode(&picture, true)?.ok_or_else(|| anyhow::anyhow!("the test picture didn't come out"))?;
     let units = crate::encode::units(&encoded.units).ok_or_else(|| anyhow::anyhow!("the test picture doesn't parse"))?;
@@ -717,7 +763,7 @@ mod tests {
             let name = probe(codec).unwrap();
             println!("{codec:?}: {name}");
             let (width, height) = (1920, 1080);
-            let mut encoder = Encoder::open(codec, width, height, 8_000_000, 60).unwrap();
+            let mut encoder = Encoder::open(codec, width, height, 8_000_000, 60, None).unwrap();
             let mut picture = Yuv420::nv12(width, height);
             let bgra: Vec<u8> = (0..width * height).flat_map(|i| [(i % 251) as u8, (i % 241) as u8, 90, 255]).collect();
             picture.fill(&crate::capture::Picture { bgra: &bgra, pitch: width * 4, width, height });

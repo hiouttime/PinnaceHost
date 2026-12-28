@@ -22,6 +22,8 @@ rand = "0.9.5"
 # Neither quinn nor rustls logs: once the app's log sink sets the log level to trace for ICE, every quinn event and span
 # of every packet would go through the logger too.
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+# For one type quinn leaves out of its own exports, which a congestion controller has to name (`transport/loss.rs`).
+quinn-proto = { version = "0.11.19", default-features = false }
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
 ring = "0.17.14"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
@@ -48,13 +50,17 @@ nix = { version = "0.26.4", default-features = false, features = ["net", "resour
 [target.'cfg(windows)'.dependencies]
 # The network adapters: nix's getifaddrs is Unix only.
 if-addrs = "0.15"
+# Their rate and kind, which if-addrs leaves out.
+ipconfig = { version = "0.3.5", default-features = false }
 
 [workspace]
 members = ["bindgen", "protocol", "host", "ffi"]
 
 [patch.crates-io]
 # nix 0.26 uses libc::sockaddr_ctl on iOS, which libc only defines on macOS; see vendor/nix. The patch changes Apple
-# targets only, so libc stays current everywhere else. Drop it once webrtc-util moves to a newer nix (0.17.3 needs 0.26.4).
+# targets only, so libc stays current everywhere else. webrtc-util 0.17.3 needs 0.26.4. It also tells an interface's
+# rate and kind (`baudrate` and `functional_type` in ifaddrs.rs), and sets what a socket carries (`NetServiceType` in
+# sockopt.rs), which no nix does and the crate can't without unsafe.
 nix = { path = "vendor/nix" }
 # webrtc-ice drops a STUN send not done within 100 ms, which cancels a relayed send's TURN permission request halfway,
 # so a relayed pair never gets a check out; see vendor/webrtc-ice/src/agent/agent_internal.rs, send_stun. It also pairs

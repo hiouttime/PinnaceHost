@@ -47,7 +47,8 @@ uniffi::custom_type!(CgRect, WireRect, { lower: |rect| rect.0, try_lift: |rect| 
 pub enum ControlRequest {
     /// Pairing and login password authentication (`Host/Protocol/v1.md`, section 6).
     Admission(AdmissionRequest),
-    /// Asks for a small picture of the host's screen as it is now, answered with a `preview` blob.
+    /// Asks for a small picture of the host's screen as it is now, or of a locked Android device's wallpaper, answered
+    /// with a `preview` blob.
     FetchPreview {},
     /// Starts the session. Every session shows the same display, made at the size of the first one's client; `role`
     /// says whether this one operates the host or watches.
@@ -177,6 +178,9 @@ pub enum StageRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<u32>,
     },
+    /// Opens the device's own page about the app in front. Only an Android host has one; the others ignore it. Answered
+    /// with `actionFailed` only when it fails.
+    AppInfo {},
 }
 
 /// Menu bar and Dock menu commands (`ControlRequest.menu`). Top-level menu bar titles are pushed automatically by the
@@ -187,7 +191,8 @@ pub enum StageRequest {
 pub enum MenuRequest {
     /// Reads the items of `source`, answered with `ControlResponse.menu`.
     Fetch { source: MenuSource },
-    /// Clicks the item at index path `item` of `source`. Answered with `actionFailed` only when it fails.
+    /// Clicks the item at index path `item` of `source`; an Android host opens the shortcut it last listed there.
+    /// Answered with `actionFailed` only when it fails.
     Press { source: MenuSource, item: Vec<Integer> },
 }
 
@@ -285,7 +290,8 @@ pub enum ThreadAction {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(deny_unknown_fields)]
 pub enum MenuSource {
-    /// Top-level menu `index` of the menu bar of app `pid`, a `MenuBar`'s.
+    /// Top-level menu `index` of the menu bar of app `pid`, a `MenuBar`'s. An Android app has none: there `index` is 0,
+    /// and the menu is the app's shortcuts, which the device's own launcher shows when its icon is held.
     Bar { pid: i32, index: Integer },
     /// The menu of the Dock tile of the app at `path`, a `DockApp`'s, as a right-click opens it. The Mac shows it for
     /// about half a second as it is read.
@@ -353,6 +359,10 @@ pub enum ControlResponse {
         #[cfg_attr(feature = "uniffi", uniffi(default = None))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+        /// Whether the password that answers it is a pattern, as `HostUser.pattern` says.
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pattern: bool,
     },
     /// `unlock` didn't type its password, so the screen or prompt remains as it was.
     UnlockFailed { reason: UnlockFailure },
@@ -375,6 +385,36 @@ pub enum ControlResponse {
         #[serde(with = "cbor::bytes")]
         message: Vec<u8>,
     },
+    /// How the host vibrates now, for the client to do the same in place of what it does, or nil to stop.
+    Vibration {
+        #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<VibrationPattern>,
+    },
+}
+
+/// A vibration from its beginning, its steps one after another.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[serde(deny_unknown_fields)]
+pub struct VibrationPattern {
+    pub steps: Vec<VibrationStep>,
+    /// The step it goes on from after the last, over and over until the host says otherwise; nil to end there.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_from: Option<u32>,
+}
+
+/// Intensities go from 0 to 1, the strongest the motor does, and sharpness from 0, a dull thud, to 1, a crisp tick.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(deny_unknown_fields)]
+pub enum VibrationStep {
+    /// A single tap, which takes no time: the next step begins with it.
+    Tap { intensity: f64, sharpness: f64 },
+    /// A steady vibration, its intensity going evenly `from` one `to` the other.
+    Buzz { milliseconds: u32, from: f64, to: f64, sharpness: f64 },
+    Pause { milliseconds: u32 },
 }
 
 /// Pairing and authentication responses sent by the host during admission (`Host/Protocol/v1.md`, section 6).
@@ -832,10 +872,11 @@ pub struct PortholeView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DisplayMode {
-    /// A stage below the menu bar that the window shown fills.
+    /// A stage below the menu bar that the window shown fills. On Android, a display that fits the client's view.
     Windowed,
     /// A Mac desktop of `display`'s size: the stream shows all of it, the menu bar too, and a window brought to it
-    /// keeps its own size rather than filling it. The host's own displays are covered.
+    /// keeps its own size rather than filling it. The host's own displays are covered. On Android, the device's own
+    /// display as it is.
     FullScreen,
     /// The same desktop, the host's own displays left in view, as an extended display's are.
     Extended,
@@ -849,6 +890,14 @@ pub enum DisplayMode {
 pub struct DisplaySize {
     pub width: Integer,
     pub height: Integer,
+}
+
+impl DisplaySize {
+    /// Whether it is as large as a tablet's screen: from 600 points on the short side, as Android tells them. An Android
+    /// host shows its apps laid out for one from there on, and a client offers More Content.
+    pub fn is_large(&self) -> bool {
+        self.width.0.min(self.height.0) >= 600
+    }
 }
 
 /// A device's `_remotepairing._tcp` advert as it announces it on its own network (`bridgeDevice`).
@@ -893,10 +942,16 @@ pub struct HostUser {
     pub picture: Option<Vec<u8>>,
     /// The host's name, as `HostInfo.computerName`, so the client can say whose password it asks for before `hello`.
     pub computer_name: String,
+    /// Whether the password is a pattern drawn over three rows of three dots. It is sent as the dots' digits in the
+    /// order they are drawn, 1 to 9 from the top left, row by row.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pattern: bool,
 }
 
-/// The frontmost Mac app's menu bar: only the top-level titles. A menu's items are fetched when the phone opens it, so
-/// enabled states and checkmarks are as fresh as on the Mac.
+/// The frontmost app's menu bar: only the top-level titles. A menu's items are fetched when the phone opens it, so
+/// enabled states and checkmarks are as fresh as on the Mac. On an Android host, whose apps have none, it says which
+/// app is in front.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(deny_unknown_fields)]
@@ -905,7 +960,7 @@ pub struct MenuBar {
     pub pid: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_name: Option<String>,
-    /// Top-level menus in order, starting with the Apple menu ("Apple") and the app menu.
+    /// Top-level menus in order, starting with the Apple menu ("Apple") and the app menu; empty on an Android host.
     pub titles: Vec<String>,
 }
 
@@ -930,6 +985,10 @@ pub struct MenuItem {
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submenu: Option<Vec<MenuItem>>,
+    /// A PNG shown before the title, if it has one: only an Android app's shortcuts do.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "cbor::optional_bytes")]
+    pub icon: Option<Vec<u8>>,
 }
 
 /// What the phone's launcher shows: the Mac's open windows, the apps in its Dock, then every app that can be opened.
@@ -941,7 +1000,7 @@ pub struct LauncherContents {
     /// Front to back.
     pub windows: Vec<LauncherWindow>,
     /// In the Dock's order: the apps kept there, running or not, then those only running. Empty when the Dock can't be
-    /// read.
+    /// read. An Android host, which has no Dock, gives the apps `windows` are of, each once and running.
     pub dock: Vec<DockApp>,
     /// Sorted by name.
     pub apps: Vec<LauncherApp>,
@@ -1558,7 +1617,7 @@ mod tests {
     }
 
     fn user() -> HostUser {
-        HostUser { name: "Ada".into(), picture: Some(vec![0xFF, 0xD8, 0xFF]), computer_name: "Studio".into() }
+        HostUser { name: "Ada".into(), picture: Some(vec![0xFF, 0xD8, 0xFF]), computer_name: "Studio".into(), pattern: false }
     }
 
     fn agent_item() -> AgentItem {
@@ -1759,6 +1818,7 @@ mod tests {
             ControlRequest::Stage(StageRequest::ShowWindow { id: 42 }),
             ControlRequest::Stage(StageRequest::CloseWindow { id: Some(42) }),
             ControlRequest::Stage(StageRequest::CloseWindow { id: None }),
+            ControlRequest::Stage(StageRequest::AppInfo {}),
             ControlRequest::Menu(MenuRequest::Fetch { source: MenuSource::Bar { pid: 501, index: Integer(2) } }),
             ControlRequest::Menu(MenuRequest::Fetch {
                 source: MenuSource::Dock { path: "/Applications/Safari.app".into() },
@@ -1928,13 +1988,28 @@ mod tests {
                     is_enabled: true,
                     mark: Some("✓".into()),
                     shortcut: Some("⌥⌘N".into()),
-                    submenu: Some(vec![MenuItem { title: String::new(), is_enabled: false, mark: None, shortcut: None, submenu: None }]),
+                    submenu: Some(vec![MenuItem {
+                        title: String::new(),
+                        is_enabled: false,
+                        mark: None,
+                        shortcut: None,
+                        submenu: None,
+                        icon: None,
+                    }]),
+                    icon: None,
                 }],
                 failure: None,
             },
             ControlResponse::Menu {
                 source: MenuSource::Dock { path: "/Applications/Safari.app".into() },
-                items: vec![MenuItem { title: "Quit".into(), is_enabled: true, mark: None, shortcut: None, submenu: None }],
+                items: vec![MenuItem {
+                    title: "Quit".into(),
+                    is_enabled: true,
+                    mark: None,
+                    shortcut: None,
+                    submenu: None,
+                    icon: Some(vec![1, 2, 3]),
+                }],
                 failure: None,
             },
             ControlResponse::Menu {
@@ -1968,9 +2043,11 @@ mod tests {
             },
             ControlResponse::TextInput { state: None, focused: false },
             ControlResponse::ScreenLock { user: Some(HostUser { picture: None, ..user() }) },
+            ControlResponse::ScreenLock { user: Some(HostUser { pattern: true, ..user() }) },
             ControlResponse::ScreenLock { user: None },
-            ControlResponse::AuthPrompt { text: Some("“Safari”正在尝试自动填充密码。".into()) },
-            ControlResponse::AuthPrompt { text: None },
+            ControlResponse::AuthPrompt { text: Some("“Safari”正在尝试自动填充密码。".into()), pattern: false },
+            ControlResponse::AuthPrompt { text: Some("Wallet".into()), pattern: true },
+            ControlResponse::AuthPrompt { text: None, pattern: false },
             ControlResponse::UnlockFailed { reason: UnlockFailure::WrongPassword },
             ControlResponse::UnlockFailed { reason: UnlockFailure::TooManyAttempts },
             ControlResponse::UnlockFailed { reason: UnlockFailure::PromptGone },
@@ -2044,6 +2121,17 @@ mod tests {
                 failure: Failure::RequestGone {},
             }),
             ControlResponse::Porthole { id: "simulators".into(), message: vec![0xA1, 0x00, 0xA0] },
+            ControlResponse::Vibration {
+                pattern: Some(VibrationPattern {
+                    steps: vec![
+                        VibrationStep::Tap { intensity: 0.7, sharpness: 1.0 },
+                        VibrationStep::Pause { milliseconds: 60 },
+                        VibrationStep::Buzz { milliseconds: 300, from: 0.0, to: 0.5, sharpness: 0.25 },
+                    ],
+                    repeat_from: Some(1),
+                }),
+            },
+            ControlResponse::Vibration { pattern: None },
         ]
     }
 

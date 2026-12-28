@@ -1,13 +1,15 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use pinnace_core::wire::Channel;
 use pinnace_protocol::codec::{
     AdmissionRequest, AdmissionResponse, AudioCodec, AuthenticationFailure, Blob, ControlRequest, ControlResponse,
-    Controller, DisplaySize, Failure, HostFeature, HostInfo, HostPlatform, HostUser, InputEvent, Integer,
-    LauncherContents, SessionOptions, SessionPhase, SessionRole, StageRequest, StageWindow, UnlockFailure,
+    Controller, DisplayMode, DisplayRequest, DisplaySize, Failure, HostFeature, HostInfo, HostPlatform, HostUser, InputEvent, Integer,
+    LauncherContents, MenuItem, MenuRequest, MenuSource, SessionOptions, SessionPhase, SessionRole, StageRequest, StageWindow, UnlockFailure,
     UnlockTarget, VideoHeader, decode_input, decode_receiver_report, decode_request,
 };
 use pinnace_protocol::rate::RateControl;
@@ -32,8 +34,9 @@ use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use crate::host::Host;
-use crate::platform::{Picture, Platform, Size, TextInput};
+use crate::platform::{Fit, Picture, Platform, Size, TextInput, lock};
 use crate::stage::{Rate, Told, Viewer};
+use crate::vibration::Player;
 
 const VIDEO_QUEUE: usize = 2;
 /// 100 ms of sound.
@@ -51,6 +54,11 @@ const KEYFRAME_WAIT: Duration = Duration::from_secs(1);
 /// The most text that goes between the clipboards either way, as on the other hosts.
 const MAX_PASTEBOARD: usize = 128 << 10;
 
+/// How long a new size of a phone's view stays before the device follows it: a window sends each one it is dragged through.
+const SETTLING: Duration = Duration::from_millis(250);
+/// How soon a vibration is looked at again: one the system had yet to write down is found, and the end of one that went on.
+const VIBRATION_LOOK: Duration = Duration::from_millis(250);
+
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 enum Event {
@@ -60,6 +68,8 @@ enum Event {
     SendFailed,
     /// What the stage tells this session.
     Told(Told),
+    /// The display has this size now, after the quality that says so of the video.
+    Resized(Size),
 }
 
 /// How the pictures to one phone go.
@@ -102,11 +112,17 @@ struct Session {
     picture: Option<JoinHandle<()>>,
     /// Sends the device's sound while this session's phone hears it.
     sound: Option<JoinHandle<()>>,
+    /// Sends how the device vibrates while this session's phone operates it.
+    vibration: Option<JoinHandle<()>>,
     /// Whether this session's phone takes Opus, the only sound this host sends.
     opus: bool,
-    /// Whether this session's phone shows the display wide or tall, which the device turns to while it operates.
-    wide: Option<bool>,
+    /// What fits this session's phone's view, which the device shows while the phone operates it.
+    fit: Option<Fit>,
+    /// When the device takes a new `fit`, unless the phone sends another by then.
+    fits_at: Option<tokio::time::Instant>,
     fetching_launcher: Arc<AtomicBool>,
+    /// The ids of the shortcuts this session's phone was last sent for each app, by its `pid`; it opens them by index.
+    shortcuts: Arc<Mutex<HashMap<i32, Vec<String>>>>,
     told_text_input: TextInput,
 }
 
@@ -127,6 +143,8 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
     let mut pairing = host.trust.subscribe_open();
     let mut locked = host.platform.subscribe_locked();
     let mut text_input = host.platform.subscribe_text_input();
+    let mut front = host.platform.subscribe_front();
+    let mut prompt = host.platform.subscribe_prompt();
     let mut display = host.platform.subscribe_display();
     let mut copied = host.platform.subscribe_copied();
     let mut ticks = tokio::time::interval(Duration::from_secs(1));
@@ -151,9 +169,12 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
         events: events_tx,
         picture: None,
         sound: None,
+        vibration: None,
         opus: false,
-        wide: None,
+        fit: None,
+        fits_at: None,
         fetching_launcher: Arc::default(),
+        shortcuts: Arc::default(),
         told_text_input: TextInput::default(),
     };
     session.take(step);
@@ -172,8 +193,12 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
             }
             _ = locked.changed() => session.lock_changed(),
             _ = text_input.changed() => session.text_input_changed(*text_input.borrow_and_update()),
+            _ = front.changed() => session.front_changed(),
+            _ = prompt.changed() => session.prompt_changed(),
             _ = display.changed() => session.display_changed(*display.borrow_and_update()),
             Ok(text) = copied.recv() => session.copied(text),
+            () = tokio::time::sleep_until(session.fits_at.unwrap_or_else(tokio::time::Instant::now)),
+                if session.fits_at.is_some() => session.fit_display(),
             _ = ticks.tick() => session.check_deadlines(),
             _ = kill.changed() => session.stopped = true,
         }
@@ -216,11 +241,11 @@ async fn send_frames(
 }
 
 /// Sends each picture the platform encodes, from a keyframe on. Once as much is on its way as the link carries in time,
-/// the encoder waits until half of it has arrived (`Stage::crowded`), so what the phone sees stays current, and goes on
-/// at what the link carried meanwhile. Where that isn't enough, as for a phone that only watches, nothing is sent, a
-/// keyframe neither, until then; then one keyframe resyncs the phone. A keyframe asked for at once would be the largest
-/// picture on the longest queue, and each takes the place of the one before it, so on a slow link none would ever arrive
-/// whole.
+/// the encoder waits until half of it has arrived (`Stage::crowded`), so what the phone sees stays current, and goes on,
+/// at what the link carried if it fills up again right after. Where that isn't enough, as for a phone that only watches,
+/// nothing is sent, a keyframe neither, until then; then one keyframe resyncs the phone. A keyframe asked for at once
+/// would be the largest picture on the longest queue, and each takes the place of the one before it, so on a slow link
+/// none would ever arrive whole.
 async fn send_pictures(
     mut pictures: broadcast::Receiver<Arc<Picture>>,
     host: Arc<Host>,
@@ -343,6 +368,23 @@ async fn send_sounds(mut sounds: broadcast::Receiver<Vec<u8>>, audio: mpsc::Send
     }
 }
 
+/// Sends how the device vibrates, looking at each start and stop of its motor and for a while after.
+async fn send_vibrations(platform: Arc<Platform>, control: mpsc::UnboundedSender<Frame>) {
+    let mut vibrating = platform.subscribe_vibrating();
+    let mut player = Player::default();
+    loop {
+        let on = *vibrating.borrow_and_update();
+        let dump = platform.vibrations().await.unwrap_or_default();
+        if let Some(pattern) = player.look(&dump, on, Instant::now()) {
+            control.send(control_frame(ControlResponse::Vibration { pattern })).ok();
+        }
+        let again = tokio::time::timeout(VIBRATION_LOOK, vibrating.changed()).await;
+        if again.is_err() && !on && !player.is_playing() && vibrating.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 /// Sends the launcher, then the icon of each app in it the phone hasn't kept, then a picture of each window, so the
 /// list shows at once and fills in.
 async fn send_launcher(platform: &Platform, control: &mpsc::UnboundedSender<Frame>, cached_icons: Vec<String>) {
@@ -421,7 +463,7 @@ impl Session {
             ControlRequest::TakeControl {} => self.host.stage.take_control(self.id),
             ControlRequest::ResizeDisplay(request) => {
                 self.host.stage.show_as(self.id, request.mode);
-                self.resize(request.size);
+                self.resize(&request);
             }
             // One encoder serves every phone, at the operating one's rate; each hears the sound or not.
             ControlRequest::SetStream(options) => {
@@ -437,41 +479,42 @@ impl Session {
             ControlRequest::Stage(StageRequest::Launcher { cached_icons }) => self.fetch_launcher(cached_icons),
             ControlRequest::Stage(StageRequest::OpenApp { path }) if self.operating => {
                 let platform = Arc::clone(&self.host.platform);
-                self.reply_later(async move {
-                    let event = match platform.open(&path).await {
-                        Ok(()) => StageWindow::Shown {},
-                        Err(failure) => StageWindow::LaunchFailed { failure },
-                    };
-                    Some(control_frame(ControlResponse::StageWindow(event)))
-                });
+                self.reply_later(async move { Some(shown(platform.open(&path).await)) });
             }
             ControlRequest::Stage(StageRequest::ShowWindow { id }) if self.operating => {
                 let platform = Arc::clone(&self.host.platform);
-                self.reply_later(async move {
-                    let event = match platform.show(id).await {
-                        true => StageWindow::Shown {},
-                        false => StageWindow::LaunchFailed { failure: Failure::WindowGone {} },
-                    };
-                    Some(control_frame(ControlResponse::StageWindow(event)))
-                });
+                self.reply_later(async move { Some(shown(platform.show(id).await)) });
             }
             // A window closed by its id is answered with the launcher as it is without it.
             ControlRequest::Stage(StageRequest::CloseWindow { id }) if self.operating => {
                 let platform = Arc::clone(&self.host.platform);
                 self.reply_later(async move {
-                    let closed = platform.close(id).await;
-                    id?;
-                    if !closed {
+                    if !platform.close(id).await {
                         return Some(control_frame(ControlResponse::ActionFailed { failure: Failure::StillOpen {} }));
                     }
+                    id?;
                     Some(control_frame(ControlResponse::Launcher(platform.launcher().await?)))
                 });
             }
-            // An observing client's typing, unlocking, clipboard and windows are ignored until it takes control.
+            ControlRequest::Stage(StageRequest::AppInfo {}) if self.operating => {
+                let platform = Arc::clone(&self.host.platform);
+                self.reply_later(async move {
+                    let failure = platform.app_info().await.err()?;
+                    Some(control_frame(ControlResponse::ActionFailed { failure }))
+                });
+            }
+            ControlRequest::Menu(MenuRequest::Fetch { source: MenuSource::Bar { pid, index } }) => {
+                self.fetch_shortcuts(pid, index);
+            }
+            ControlRequest::Menu(MenuRequest::Press { source: MenuSource::Bar { pid, .. }, item }) if self.operating => {
+                self.open_shortcut(pid, &item);
+            }
+            // An observing client's typing, unlocking, clipboard, windows and shortcuts are ignored until it takes control.
             ControlRequest::Text(_)
             | ControlRequest::LeaveTextInput {}
             | ControlRequest::Unlock { .. }
             | ControlRequest::SetPasteboard { .. }
+            | ControlRequest::Menu(MenuRequest::Press { source: MenuSource::Bar { .. }, .. })
             | ControlRequest::Stage(_) => {}
             // A keyframe for one client is one for every client: they share the encoder.
             ControlRequest::RequestKeyframe {} => self.host.platform.keyframe(),
@@ -504,10 +547,11 @@ impl Session {
             Step::Send(response) => self.send_control(response, false),
             Step::AskPassword(confirmation) => {
                 self.send_control(confirmation, false);
-                self.send_control(
-                    ControlResponse::Admission(AdmissionResponse::PasswordRequired { user: self.user() }),
-                    false,
-                );
+                let host = Arc::clone(&self.host);
+                self.reply_later(async move {
+                    let user = host.user(host.platform.owner().await);
+                    Some(control_frame(ControlResponse::Admission(AdmissionResponse::PasswordRequired { user })))
+                });
             }
             Step::Check(checking) => {
                 let events = self.events.clone();
@@ -555,7 +599,7 @@ impl Session {
             .find(|device| device.key == self.peer)
             .map_or_else(|| "Another device".to_owned(), |device| device.shown_name().to_owned());
         self.opus = options.audio_codecs.contains(&AudioCodec::Opus);
-        self.wide = shape(options.display.size);
+        self.fit = fit(&options.display);
         // Subscribed before joining, so the keyframe a join asks for is among this session's pictures, and the sound
         // it starts among its sound.
         let pictures = self.host.platform.subscribe_pictures();
@@ -571,6 +615,7 @@ impl Session {
         else {
             return self.refuse(ControlResponse::SessionFailed { failure: Failure::UnsupportedCodecs {} });
         };
+        log::info!("Client {}'s pictures go by {:?}", self.id, self.connection.path_kind());
         self.connection.enter_session();
         self.session_ready = true;
         let audio_codec = if self.opus { AudioCodec::Opus } else { AudioCodec::AacEld };
@@ -578,6 +623,7 @@ impl Session {
         self.send_control(ready, false);
         self.controller_changed(joined.controller);
         self.send_control(ControlResponse::ScreenLock { user: self.lock_user() }, false);
+        self.send_control(ControlResponse::MenuBar(self.host.platform.front()), false);
         self.picture = Some(tokio::spawn(send_pictures(
             pictures,
             Arc::clone(&self.host),
@@ -589,8 +635,8 @@ impl Session {
         )));
     }
 
-    /// Tells the phone who operates the device now. One that starts operating turns the device to its shape and hears
-    /// where the text focus is; one that stops hears no more of it.
+    /// Tells the phone who operates the device now. One that starts operating gives the device its shape and hears
+    /// where the text focus is, of the prompt that is up and how the device vibrates; one that stops hears no more of them.
     fn controller_changed(&mut self, controller: Controller) {
         let operating = controller == Controller::You {};
         self.send_control(ControlResponse::Controller { controller, shows_window: false }, false);
@@ -598,30 +644,42 @@ impl Session {
             return;
         }
         self.operating = operating;
+        self.fits_at = None;
         self.told_text_input = TextInput::default();
+        if let Some(vibration) = self.vibration.take() {
+            vibration.abort();
+        }
         if !operating {
             self.host.platform.lift();
             return;
         }
-        if let Some(wide) = self.wide {
-            self.host.platform.orient(wide);
+        self.vibration = Some(tokio::spawn(send_vibrations(Arc::clone(&self.host.platform), self.control.clone())));
+        if let Some(fit) = self.fit {
+            self.host.platform.fit(fit);
         }
         self.text_input_changed(self.host.platform.text_input());
+        self.prompt_changed();
     }
 
-    /// Turns the device to the shape of the operating phone's display, after which every phone hears the new size with
-    /// `display`; already in that shape, the phone hears the size as it is. A watching phone's shape counts once it
-    /// operates.
-    fn resize(&mut self, size: DisplaySize) {
-        self.wide = shape(size).or(self.wide);
-        if !self.operating {
-            return;
+    /// Takes the new size of the phone's view, which the device follows once it has stayed for a moment. A watching
+    /// phone's counts once it operates.
+    fn resize(&mut self, request: &DisplayRequest) {
+        self.fit = fit(request).or(self.fit);
+        self.fits_at = self.operating.then(|| tokio::time::Instant::now() + SETTLING);
+    }
+
+    /// Has the device show what fits the operating phone's view. Every phone hears a new size as the display takes it;
+    /// the operating one hears the size again, changed or not, once the apps there are drawn for it.
+    fn fit_display(&mut self) {
+        self.fits_at = None;
+        if let Some(fit) = self.fit {
+            self.host.platform.fit(fit);
         }
-        let Some(current) = self.host.platform.display() else { return };
-        match self.wide {
-            Some(wide) if wide != (current.width > current.height) => self.host.platform.orient(wide),
-            _ => self.send_control(ControlResponse::Display(display_size(current)), false),
-        }
+        let platform = Arc::clone(&self.host.platform);
+        self.reply_later(async move {
+            platform.settled().await;
+            Some(control_frame(ControlResponse::Display(display_size(platform.display()?))))
+        });
     }
 
     /// Starts or stops sending the device's sound to this phone, which hears it only as Opus: whether it hears it now.
@@ -652,6 +710,49 @@ impl Session {
         });
     }
 
+    /// Sends the shortcuts of app `pid` as the items of its menu `index`.
+    fn fetch_shortcuts(&self, pid: i32, index: Integer) {
+        let (platform, sent) = (Arc::clone(&self.host.platform), Arc::clone(&self.shortcuts));
+        self.reply_later(async move {
+            let source = MenuSource::Bar { pid, index };
+            let Some(shortcuts) = platform.shortcuts(pid).await else {
+                let failure = Some(Failure::Changed {});
+                return Some(control_frame(ControlResponse::Menu { source, items: vec![], failure }));
+            };
+            lock(&sent).insert(pid, shortcuts.iter().map(|shortcut| shortcut.id.clone()).collect());
+            let items = shortcuts
+                .into_iter()
+                .map(|shortcut| MenuItem {
+                    title: shortcut.title,
+                    is_enabled: true,
+                    mark: None,
+                    shortcut: None,
+                    submenu: None,
+                    icon: shortcut.icon.and_then(|png| BASE64.decode(png).ok()),
+                })
+                .collect();
+            Some(control_frame(ControlResponse::Menu { source, items, failure: None }))
+        });
+    }
+
+    /// Opens the shortcut of app `pid` the phone was sent at `item`, whichever app is in front by now.
+    fn open_shortcut(&mut self, pid: i32, item: &[Integer]) {
+        let id = match item {
+            [Integer(index)] => usize::try_from(*index)
+                .ok()
+                .and_then(|index| lock(&self.shortcuts).get(&pid)?.get(index).cloned()),
+            _ => None,
+        };
+        let Some(id) = id else {
+            return self.send_control(ControlResponse::ActionFailed { failure: Failure::Changed {} }, false);
+        };
+        let platform = Arc::clone(&self.host.platform);
+        self.reply_later(async move {
+            let failure = platform.open_shortcut(&id).await.err()?;
+            Some(control_frame(ControlResponse::ActionFailed { failure }))
+        });
+    }
+
     /// Sends what `reply` comes to once it does, while the session goes on.
     fn reply_later(&self, reply: impl Future<Output = Option<Frame>> + Send + 'static) {
         let control = self.control.clone();
@@ -664,25 +765,31 @@ impl Session {
 
     fn unlock(&mut self, password: String, target: UnlockTarget) {
         match target {
-            UnlockTarget::Prompt => {
-                self.send_control(ControlResponse::UnlockFailed { reason: UnlockFailure::PromptGone }, false);
+            UnlockTarget::Prompt if self.host.platform.prompt().is_none() => {
+                return self.send_control(ControlResponse::UnlockFailed { reason: UnlockFailure::PromptGone }, false);
             }
             UnlockTarget::Screen if !self.host.platform.locked() => {
-                self.send_control(ControlResponse::ScreenLock { user: None }, false);
+                return self.send_control(ControlResponse::ScreenLock { user: None }, false);
             }
-            UnlockTarget::Screen => {
-                let (trust, platform) = (Arc::clone(&self.host.trust), Arc::clone(&self.host.platform));
-                let (events, peer) = (self.events.clone(), self.peer.clone());
-                tokio::spawn(async move {
-                    match trust.check_unlock(&peer, password).await {
-                        Ok(password) => platform.unlock(&password),
-                        Err(reason) => {
-                            events.send(Event::UnlockFailed(reason)).ok();
-                        }
-                    }
-                });
-            }
+            _ => {}
         }
+        let (trust, platform) = (Arc::clone(&self.host.trust), Arc::clone(&self.host.platform));
+        let (events, peer) = (self.events.clone(), self.peer.clone());
+        tokio::spawn(async move {
+            let failed = match (trust.check_unlock(&peer, password).await, target) {
+                (Err(reason), _) => Some(reason),
+                (Ok(password), UnlockTarget::Screen) => {
+                    platform.unlock(&password);
+                    None
+                }
+                (Ok(password), UnlockTarget::Prompt) => {
+                    (!platform.answer_prompt(&password).await).then_some(UnlockFailure::PromptGone)
+                }
+            };
+            if let Some(reason) = failed {
+                events.send(Event::UnlockFailed(reason)).ok();
+            }
+        });
     }
 
     fn handle_input(&mut self, payload: Vec<u8>) {
@@ -734,17 +841,24 @@ impl Session {
             Event::Failed(detail) => self.refuse(ControlResponse::SessionFailed { failure: Failure::Other { detail } }),
             Event::SendFailed => self.stopped = true,
             Event::Told(Told::Controller(controller)) => self.controller_changed(controller),
+            Event::Told(Told::Quality(quality)) => {
+                if self.phase() == SessionPhase::Session {
+                    self.send_control(ControlResponse::Quality(quality), false);
+                }
+            }
+            Event::Resized(size) => self.send_control(ControlResponse::Display(display_size(size)), false),
             Event::Told(Told::Ended) => self.refuse(ControlResponse::SessionFailed { failure: Failure::EndedAtHost {} }),
         }
     }
 
-    /// Tells the client the display's size after it turned, for which the platform starts the encoder again.
+    /// Tells the client the display's size after it changed, for which the platform starts the encoder again. The video's
+    /// goes first, by which the client knows the first picture of the new size.
     fn display_changed(&mut self, size: Option<Size>) {
         if let Some(size) = size
             && self.phase() == SessionPhase::Session
         {
             self.host.stage.restarted();
-            self.send_control(ControlResponse::Display(display_size(size)), false);
+            self.events.send(Event::Resized(size)).ok();
         }
     }
 
@@ -758,6 +872,22 @@ impl Session {
     fn lock_changed(&mut self) {
         if self.phase() == SessionPhase::Session {
             self.send_control(ControlResponse::ScreenLock { user: self.lock_user() }, false);
+        }
+    }
+
+    /// Tells the client which app came to the front, or that the home screen did.
+    fn front_changed(&mut self) {
+        if self.phase() == SessionPhase::Session {
+            self.send_control(ControlResponse::MenuBar(self.host.platform.front()), false);
+        }
+    }
+
+    /// Tells the operating client of the prompt it can answer, or that it is gone.
+    fn prompt_changed(&mut self) {
+        if self.phase() == SessionPhase::Session && self.operating {
+            let prompt = self.host.platform.prompt();
+            let pattern = prompt.as_ref().is_some_and(|prompt| prompt.pattern);
+            self.send_control(ControlResponse::AuthPrompt { text: prompt.map(|prompt| prompt.text), pattern }, false);
         }
     }
 
@@ -783,13 +913,8 @@ impl Session {
         }
     }
 
-    /// Whose password the host takes: the device's lock screen's, which has no user name of its own to show.
-    fn user(&self) -> HostUser {
-        HostUser { name: self.host.computer_name.clone(), picture: None, computer_name: self.host.computer_name.clone() }
-    }
-
     fn lock_user(&self) -> Option<HostUser> {
-        self.host.platform.locked().then(|| self.user())
+        self.host.platform.locked_by().map(|owner| self.host.user(owner))
     }
 
     fn refuse(&mut self, response: ControlResponse) {
@@ -816,7 +941,7 @@ impl Session {
         tokio::spawn(async move {
             agents.end_session(&session_id).await;
         });
-        for task in [self.picture.take(), self.sound.take()].into_iter().flatten() {
+        for task in [self.picture.take(), self.sound.take(), self.vibration.take()].into_iter().flatten() {
             task.abort();
         }
         if self.operating {
@@ -827,14 +952,26 @@ impl Session {
     }
 }
 
-/// Whether a display of `size` is wide, or tall; `None` near square, as a phone's stage can be with its keyboard up,
-/// which leaves the device as it is.
-fn shape(size: DisplaySize) -> Option<bool> {
-    let (width, height) = (size.width.0, size.height.0);
-    if width * 5 >= height * 6 {
-        return Some(true);
+/// What a phone is shown: the device's own display as it is, if it asked for that; else what fits its view, a tablet's
+/// display where there is room for one, or its shape for the device's own, no longer than leaves a phone's apps the width
+/// they are laid out for. `None` for a small one near square, which leaves the device as it is, as they have no layout
+/// for that.
+fn fit(request: &DisplayRequest) -> Option<Fit> {
+    if request.mode == DisplayMode::FullScreen {
+        return Some(Fit::Own);
     }
-    (height * 5 >= width * 6).then_some(false)
+    let (width, height) = (request.size.width.0 as f32, request.size.height.0 as f32);
+    if request.size.is_large() {
+        return Some(Fit::Tablet { width, height, scale: request.scale as f32 });
+    }
+    let aspect = width / height;
+    (aspect >= 1.2 || aspect <= 1.0 / 1.2).then_some(Fit::Shape(aspect.clamp(0.4, 2.5)))
+}
+
+/// How opening an app or a task went, told once it is on screen.
+fn shown(opened: Result<(), Failure>) -> Frame {
+    let event = opened.map_or_else(|failure| StageWindow::LaunchFailed { failure }, |()| StageWindow::Shown {});
+    control_frame(ControlResponse::StageWindow(event))
 }
 
 fn control_frame(response: ControlResponse) -> Frame {
@@ -847,4 +984,21 @@ fn blob_frame(blob: Blob) -> Frame {
 
 fn display_size(size: Size) -> DisplaySize {
     DisplaySize { width: Integer(i64::from(size.width)), height: Integer(i64::from(size.height)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_view_fits_a_tablets_display_the_devices_own_shape_or_nothing() {
+        let asked = |width: i64, height: i64, mode| {
+            fit(&DisplayRequest { size: DisplaySize { width: Integer(width), height: Integer(height) }, mode, scale: 3.0 })
+        };
+        assert_eq!(asked(393, 786, DisplayMode::Windowed), Some(Fit::Shape(0.5)));
+        assert_eq!(asked(620, 600, DisplayMode::Windowed), Some(Fit::Tablet { width: 620.0, height: 600.0, scale: 3.0 }));
+        assert_eq!(asked(500, 490, DisplayMode::Windowed), None);
+        assert_eq!(asked(620, 600, DisplayMode::FullScreen), Some(Fit::Own));
+        assert_eq!(asked(500, 490, DisplayMode::FullScreen), Some(Fit::Own));
+    }
 }

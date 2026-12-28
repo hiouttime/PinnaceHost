@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Bytes, BytesMut};
 use h2::RecvStream;
 use h2::client::SendRequest;
 use http::Request;
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 use url::Url;
 
-use super::{Error, Problem};
+use super::{Error, Problem, null_as_empty};
 use super::derp::{DerpMap, DerpRegion};
 use super::keys::{PrivateKey, TailnetState, format_prefixed_key, parse_prefixed_key};
 use super::noise::ClientHandshake;
@@ -169,35 +169,35 @@ pub struct WireMapResponse {
     pub derp_map: Option<DerpMap>,
     #[serde(rename = "Peers", default)]
     pub peers: Option<Vec<WireNode>>,
-    #[serde(rename = "PeersChanged", default)]
+    #[serde(rename = "PeersChanged", default, deserialize_with = "null_as_empty")]
     pub peers_changed: Vec<WireNode>,
-    #[serde(rename = "PeersRemoved", default)]
+    #[serde(rename = "PeersRemoved", default, deserialize_with = "null_as_empty")]
     pub peers_removed: Vec<i64>,
-    #[serde(rename = "PeersChangedPatch", default)]
+    #[serde(rename = "PeersChangedPatch", default, deserialize_with = "null_as_empty")]
     pub peers_changed_patch: Vec<WirePeerChange>,
-    #[serde(rename = "OnlineChange", default)]
+    #[serde(rename = "OnlineChange", default, deserialize_with = "null_as_empty")]
     pub online_change: BTreeMap<i64, bool>,
     #[serde(rename = "PacketFilter", default)]
     pub packet_filter: Option<Vec<WireFilterRule>>,
     #[serde(rename = "Domain", default)]
     pub domain: String,
-    #[serde(rename = "UserProfiles", default)]
+    #[serde(rename = "UserProfiles", default, deserialize_with = "null_as_empty")]
     pub user_profiles: Vec<WireUserProfile>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct WireFilterRule {
-    #[serde(rename = "SrcIPs", default)]
+    #[serde(rename = "SrcIPs", default, deserialize_with = "null_as_empty")]
     pub src_ips: Vec<String>,
-    #[serde(rename = "CapGrant", default)]
+    #[serde(rename = "CapGrant", default, deserialize_with = "null_as_empty")]
     pub cap_grant: Vec<WireCapGrant>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct WireCapGrant {
-    #[serde(rename = "Dsts", default)]
+    #[serde(rename = "Dsts", default, deserialize_with = "null_as_empty")]
     pub dsts: Vec<String>,
-    #[serde(rename = "CapMap", default)]
+    #[serde(rename = "CapMap", default, deserialize_with = "null_as_empty")]
     pub cap_map: BTreeMap<String, serde_json::Value>,
 }
 
@@ -237,9 +237,9 @@ pub struct WireNode {
     pub key: String,
     #[serde(rename = "DiscoKey", default)]
     pub disco_key: String,
-    #[serde(rename = "Addresses", default)]
+    #[serde(rename = "Addresses", default, deserialize_with = "null_as_empty")]
     pub addresses: Vec<String>,
-    #[serde(rename = "Endpoints", default)]
+    #[serde(rename = "Endpoints", default, deserialize_with = "null_as_empty")]
     pub endpoints: Vec<String>,
     #[serde(rename = "HomeDERP", default)]
     home_derp: u16,
@@ -256,6 +256,13 @@ pub struct WireNode {
 }
 
 impl WireNode {
+    /// Whether this node, as our own, must sign in again. For a node it no longer takes, Tailscale's control server sends
+    /// no error: the map comes with no peers or DERP map, and a self node whose addresses are `null` (2026-12, worked out
+    /// from where reading it failed).
+    pub fn lapsed(&self) -> bool {
+        self.expired || self.addresses.is_empty()
+    }
+
     /// The home DERP region. Tailscale's control server still sends it only in the legacy
     /// `"DERP": "127.3.3.40:<region>"` (seen 2026-12 at capability 121), so that is read when `HomeDERP` is missing, as
     /// Tailscale's `upgradeNode` does.
@@ -848,7 +855,7 @@ impl ControlSession {
         let Some(ref self_node) = wire.node else {
             return Ok(None);
         };
-        if self_node.expired || self_node.machine_authorized == Some(false) || self_node.addresses.is_empty() {
+        if self_node.lapsed() || self_node.machine_authorized == Some(false) {
             return Ok(None);
         }
         let mut snap = NetMapSnapshot::default();
@@ -930,6 +937,7 @@ impl MapStream {
             .map_err(|_| Error::Protocol("Tailscale map stream watchdog timed out".into()))?
     }
 
+    /// Takes a message out of the buffer only once all of it is in, so a read dropped midway goes on from there.
     async fn read_one(&mut self) -> Result<WireMapResponse, Error> {
         while self.buf.len() < 4 {
             self.fill().await?;
@@ -938,12 +946,11 @@ impl MapStream {
         if msg_len > MAX_MAP_MSG_LEN {
             return Err(Error::Protocol(format!("MapResponse length {msg_len} exceeds max")));
         }
-        self.buf.advance(4);
-        while self.buf.len() < msg_len {
+        while self.buf.len() < 4 + msg_len {
             self.fill().await?;
         }
-        let raw = self.buf.split_to(msg_len);
-        serde_json::from_slice(&raw).map_err(|e| Error::Protocol(format!("MapResponse JSON decode failed: {e}")))
+        let raw = self.buf.split_to(4 + msg_len);
+        serde_json::from_slice(&raw[4..]).map_err(|e| Error::Protocol(format!("MapResponse JSON decode failed: {e}")))
     }
 
     async fn fill(&mut self) -> Result<(), Error> {
@@ -956,5 +963,32 @@ impl MapStream {
         let _ = self.rx.flow_control().release_capacity(chunk.len());
         self.buf.extend_from_slice(&chunk);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The control loop drops a read midway whenever it has something to advertise.
+    #[tokio::test]
+    async fn a_map_read_dropped_midway_goes_on_where_it_stopped() {
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let (client, server) = tokio::join!(h2::client::handshake(near), h2::server::handshake(far));
+        let ((mut requests, connection), mut server) = (client.unwrap(), server.unwrap());
+        tokio::spawn(connection);
+        let request = Request::get("https://control.test/machine/map").body(()).unwrap();
+        let (response, _) = requests.send_request(request, true).unwrap();
+        let (_, mut respond) = server.accept().await.unwrap().unwrap();
+        let mut body = respond.send_response(http::Response::new(()), false).unwrap();
+        tokio::spawn(async move { while server.accept().await.is_some() {} });
+        let mut stream = MapStream { rx: response.await.unwrap().into_body(), buf: BytesMut::new() };
+
+        let json = br#"{"KeepAlive":true}"#;
+        let mut message = Bytes::from([&(json.len() as u32).to_le_bytes(), &json[..]].concat());
+        body.send_data(message.split_to(9), false).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(100), stream.next()).await.is_err());
+        body.send_data(message, false).unwrap();
+        assert!(stream.next().await.unwrap().keep_alive);
     }
 }

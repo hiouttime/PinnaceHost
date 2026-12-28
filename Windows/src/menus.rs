@@ -253,10 +253,10 @@ fn classic_items(window: HWND, menu: HMENU, index: usize, depth: usize) -> Vec<M
     (0..count(menu))
         .map(|position| {
             let Some(info) = classic_info(menu, position) else {
-                return MenuItem { title: String::new(), is_enabled: false, mark: None, shortcut: None, submenu: None };
+                return MenuItem { title: String::new(), is_enabled: false, mark: None, shortcut: None, submenu: None, icon: None };
             };
             if info.fType.0 & MFT_SEPARATOR.0 != 0 {
-                return MenuItem { title: String::new(), is_enabled: false, mark: None, shortcut: None, submenu: None };
+                return MenuItem { title: String::new(), is_enabled: false, mark: None, shortcut: None, submenu: None, icon: None };
             }
             let (title, shortcut) = classic_text(menu, position);
             let mark = (info.fState.0 & MFS_CHECKED.0 != 0)
@@ -264,7 +264,7 @@ fn classic_items(window: HWND, menu: HMENU, index: usize, depth: usize) -> Vec<M
             let submenu = (!info.hSubMenu.is_invalid()).then(|| {
                 if depth < MAX_DEPTH { classic_items(window, info.hSubMenu, position, depth + 1) } else { vec![] }
             });
-            MenuItem { title, is_enabled: info.fState.0 & MFS_DISABLED.0 == 0, mark, shortcut, submenu }
+            MenuItem { title, is_enabled: info.fState.0 & MFS_DISABLED.0 == 0, mark, shortcut, submenu, icon: None }
         })
         .collect()
 }
@@ -428,7 +428,7 @@ fn drawn_items(
         .iter()
         .map(|element| {
             if control_type(element) == UIA_SeparatorControlTypeId {
-                return MenuItem { title: String::new(), is_enabled: false, mark: None, shortcut: None, submenu: None };
+                return MenuItem { title: String::new(), is_enabled: false, mark: None, shortcut: None, submenu: None, icon: None };
             }
             // SAFETY: COM calls on this thread's apartment.
             let (is_enabled, accelerator) = unsafe {
@@ -447,7 +447,7 @@ fn drawn_items(
                 close(element);
                 items
             });
-            MenuItem { title: name(element), is_enabled, mark: mark(element), shortcut: mac_shortcut(&accelerator), submenu }
+            MenuItem { title: name(element), is_enabled, mark: mark(element), shortcut: mac_shortcut(&accelerator), submenu, icon: None }
         })
         .collect()
 }

@@ -1,11 +1,13 @@
 //! Section 2: the carriers. Either carrier gives the same `Connection`: send frames by channel, receive frames. The
 //! connection answers pings itself, sends one after 15 idle seconds, and reports the peer dead after 45 seconds
-//! without anything from it; in the `session` phase the times are 2 and 6 seconds.
+//! without anything from it; in the `session` phase the times are 1 and 4 seconds.
 
+mod exits;
 mod ice;
 #[cfg(target_os = "android")]
 mod lan;
 pub(crate) mod link;
+mod loss;
 mod paths;
 mod port;
 mod quic;
@@ -34,8 +36,11 @@ use crate::wire::{
     SESSION_PING_AFTER, UPDATE_PREAMBLE, UpdateStage,
 };
 
+pub use exits::{Network, Tie, set_networks};
+pub(crate) use exits::{Exit, exits, fastest, note_fastest};
 pub use ice::{IceAgent, IceServer, Mapping};
-pub(crate) use ice::binding_response;
+pub use link::network_changed;
+pub(crate) use ice::{binding_response, resolve_a_direct};
 pub use paths::{Active, Paths};
 pub(crate) use paths::{RoundTrips, Sink, Way, clearly_faster};
 pub(crate) use port::{Port, Reply};
@@ -817,6 +822,7 @@ fn endpoint_config() -> quinn::EndpointConfig {
 /// open to IPv4 too.
 fn dual_stack(address: SocketAddr, kind: socket2::Type) -> io::Result<socket2::Socket> {
     let socket = socket2::Socket::new(socket2::Domain::for_address(address), kind, None)?;
+    link::mark_screen_sharing(&socket);
     if address.is_ipv6() {
         socket.set_only_v6(false)?;
     }

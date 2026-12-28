@@ -810,7 +810,7 @@ impl PathGroup {
     }
 
     /// Adds the saved address `host` (a name or an address) and `port`, every address a name has. It stays in the
-    /// group when the host doesn't answer there, and is tried again by `network_changed` or by adding it again.
+    /// group when the host doesn't answer there, and is tried again by adding it again.
     pub async fn add_address(&self, host: String, port: u16) -> Result<(), PinnaceError> {
         on_runtime(async {
             let resolved = tokio::net::lookup_host((host.as_str(), port)).await.map_err(|error| {
@@ -877,11 +877,10 @@ impl PathGroup {
         self.paths.keep_addresses(&kept);
     }
 
-    /// Confirms every way anew, as when the phone's network changed. The connections stay on the way they go by until
-    /// one is confirmed.
-    pub(crate) fn network_changed(&self) {
+    /// Takes out every way, as when the phone's network changed.
+    pub(crate) fn clear(&self) {
         let _entered = RUNTIME.enter();
-        self.paths.renew();
+        self.paths.clear();
     }
 
     /// Whether a host answered at a saved address with a key that is none of the group's.

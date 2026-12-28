@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use super::control::{ControlSession, EndpointType, NetMapSnapshot};
+use super::control::{ControlSession, EndpointType, NetMapSnapshot, WireNode};
 use super::derp::DerpRegion;
 use super::peer::PeerSlot;
 use super::{Error, PROBE_COOLDOWN, Problem, TailnetNode, TailnetStatus, peers_from_overlay};
+use crate::transport::link::changes;
 
 impl TailnetNode {
     pub(super) async fn run_control_loop(self: Arc<Self>) {
@@ -20,6 +21,10 @@ impl TailnetNode {
             let session_res = self.run_single_control_session(&mut closed).await;
             if *closed.borrow() {
                 return;
+            }
+            // A session that brought a netmap worked: the waits start over.
+            if self.status_tx.borrow().connected {
+                backoff = Duration::from_secs(1);
             }
             if let Err(err) = session_res {
                 log::warn!("Tailnet control session ended: {err}");
@@ -53,6 +58,7 @@ impl TailnetNode {
             )
         };
 
+        let mut changes = changes();
         let control = ControlSession::connect(&persisted.control_url, &machine_key).await?;
         let mut stream = control.open_map_stream(&persisted, &node_pub, &disco_pub).await?;
         let mut netmap = NetMapSnapshot::default();
@@ -61,10 +67,11 @@ impl TailnetNode {
         loop {
             tokio::select! {
                 _ = closed.changed() => if *closed.borrow() { return Ok(()) },
+                _ = changes.changed() => return Ok(()),
                 () = self.map_update_notify.notified(), if !first => self.advertise(&control).await,
                 next_msg = stream.next() => {
                     let msg = next_msg?;
-                    if msg.node.as_ref().is_some_and(|n| n.expired) {
+                    if msg.node.as_ref().is_some_and(WireNode::lapsed) {
                         return Err(Error::Auth(Problem::KeyExpired));
                     }
                     let is_keep_alive = msg.keep_alive;
@@ -123,6 +130,7 @@ impl TailnetNode {
         if pref != 0 && pref != prev_pref && !st.derp_map.regions.get(&prev_pref).is_some_and(DerpRegion::homeable) {
             log::info!("Tailnet home DERP: {pref}, from the map until the regions are measured");
             st.preferred_derp = pref;
+            st.home_measured = false;
         }
         st.relay_candidates = relay_candidates;
 

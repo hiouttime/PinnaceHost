@@ -17,6 +17,7 @@ use rustls::pki_types::CertificateDer;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinSet;
 
+use super::loss::{self, Counted};
 use super::{
     Accepted, Carrier, Connection, Error, Handoff, Link, Port, Preamble, QUEUE, READ_AHEAD, Received, Sender, Tasks,
     UpdateRequest, UpdateStream, client_preamble, client_update_preamble, host_preamble, read_frames, take_in,
@@ -144,7 +145,7 @@ const DATAGRAM_BUFFER: usize = 4 * 1024;
 fn build_transport(peer: Peer) -> Arc<TransportConfig> {
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(DEAD_AFTER.as_millis() as u32))));
-    transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
+    transport.congestion_controller_factory(Arc::new(Counted(Arc::new(BbrConfig::default()))));
     transport.send_fairness(false);
     transport.send_window(SEND_WINDOW);
     transport.datagram_send_buffer_size(DATAGRAM_BUFFER);
@@ -229,12 +230,16 @@ fn start(
     };
     let sender = Sender::new(super::Route::Quic(route), link.clone());
     let (frames, frames_receiver) = mpsc::channel(QUEUE);
-    let handles = vec![
+    let mut handles = vec![
         tokio::spawn(read_control(recv, sender.clone(), frames.clone(), connection.clone())),
         tokio::spawn(write_pongs(sender.clone(), pongs)),
         tokio::spawn(read_datagrams(connection.clone(), frames.clone(), link.clone())),
         tokio::spawn(read_videos(connection.clone(), frames, link)),
     ];
+    // The host's end sends the screen, which is what losses hurt.
+    if peer == Peer::Client {
+        handles.push(tokio::spawn(loss::tell(connection.clone())));
+    }
     let tasks = Tasks { handles, quic: Some(connection) };
     super::connection(Carrier::Quic, key, address, sender, frames_receiver, tasks)
 }

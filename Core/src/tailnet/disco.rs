@@ -13,7 +13,7 @@ use super::probe::{
     self, GENEVE_PROTO_DISCO, GENEVE_PROTO_WG, GenevePacket, ProbeMessage, RelayBindCommon, RelayEndpoint,
     source_probe_key, wrap_geneve,
 };
-use super::{MAX_PEER_ENDPOINTS, PROBE_BACKOFF_MAX, PROBE_COOLDOWN, TailnetNode};
+use super::{MAX_PEER_ENDPOINTS, PROBE_BACKOFF_MAX, PROBE_COOLDOWN, TailnetNode, UDP_LANES};
 
 const RELAY_ALLOC_COOLDOWN: Duration = Duration::from_secs(5);
 const MAX_RELAY_CANDIDATES_PER_PROBE: usize = 2;
@@ -340,7 +340,11 @@ impl TailnetNode {
                     if let Some(slot) = st.peers.get_mut(&nk) {
                         slot.ponged(tx_id, flow);
                     }
-                    if !src.ip().is_unspecified() && remember_mapping(&mut st.mapped, src) {
+                    // Another way out may be a tunnel, which gives every flow a mapping of its own.
+                    if !src.ip().is_unspecified()
+                        && flow.lane < UDP_LANES[usize::from(flow.addr.is_ipv6())]
+                        && remember_mapping(&mut st.mapped, src)
+                    {
                         self.map_update_notify.notify_one();
                     }
                 }

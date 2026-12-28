@@ -395,6 +395,8 @@ impl Session {
             ControlRequest::Stage(StageRequest::OpenApp { path }) => self.tell_desk(desk::Request::OpenApp(path)),
             ControlRequest::Stage(StageRequest::ShowWindow { id }) => self.tell_desk(desk::Request::ShowWindow(id)),
             ControlRequest::Stage(StageRequest::CloseWindow { id }) => self.tell_desk(desk::Request::CloseWindow(id)),
+            // An Android device's page about an app, which Windows has none of (section 5.3).
+            ControlRequest::Stage(StageRequest::AppInfo {}) => {}
             ControlRequest::Menu(MenuRequest::Fetch { source: MenuSource::Bar { pid, index } }) => {
                 self.tell_desk(desk::Request::FetchMenu { pid, index: index.0.max(0) as usize })
             }
@@ -509,7 +511,7 @@ impl Session {
     fn user(&self) -> HostUser {
         // The system service's host serves whoever is signed in at the console, which changes as people sign in and out.
         let name = if crate::system::is_agent() { crate::system::user_name() } else { self.host.user_name.clone() };
-        HostUser { name, picture: None, computer_name: self.host.computer_name.clone() }
+        HostUser { name, picture: None, computer_name: self.host.computer_name.clone(), pattern: false }
     }
 
     /// Checks `password` as the login password, then types it into the lock screen. The screen unlocking is the answer,

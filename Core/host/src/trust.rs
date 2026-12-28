@@ -125,10 +125,13 @@ impl Trust {
     /// Checks `unlock`'s password for a device already let in; see `PairingGate::check_unlock`. Hands the password
     /// back once it is right, to be typed.
     pub async fn check_unlock(&self, key: &str, password: String) -> Result<String, UnlockFailure> {
-        match self.gate.check_unlock(key.to_owned(), password.clone()).await {
-            Some(failure) => Err(failure),
-            None => Ok(password),
+        log::info!("Asked to unlock; checking the password");
+        if let Some(failure) = self.gate.check_unlock(key.to_owned(), password.clone()).await {
+            log::info!("Not unlocking: {failure:?}");
+            return Err(failure);
         }
+        log::info!("The password is right; unlocking");
+        Ok(password)
     }
 
     /// A client asks to type a code; the host names it. Returns why not, or `None`.

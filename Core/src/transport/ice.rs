@@ -32,7 +32,8 @@ use webrtc_ice::state::ConnectionState;
 use webrtc_ice::url::Url;
 use webrtc_util::Conn;
 
-use super::link::{bind_address, bind_interface, bypass_interface, is_fake_ip, is_usable_ip, physical_addresses};
+use super::exits::{Exit, exits};
+use super::link::{bind_interface, is_fake_ip, is_usable_ip, mark_screen_sharing, physical_addresses};
 use super::{Connection, Error, Inbound, PathKind, Paths, Port, Reply, Sink, Way};
 use crate::interfaces;
 
@@ -46,10 +47,12 @@ const ANSWER_SLACK: Duration = Duration::from_secs(5);
 const GATHER_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Binding requests to a STUN server that hasn't answered go out again at these offsets from the first.
 const STUN_RESENDS: [Duration; 3] = [Duration::ZERO, Duration::from_millis(250), Duration::from_millis(600)];
-/// Two answers classify the NAT at once; with one answer, wait at most `STUN_SETTLE` for a second.
+/// Two answers classify the NAT at once; with one answer, wait at most `STUN_SETTLE` for a second, and with one way out
+/// mapped, as long for the others.
 const STUN_SETTLE: Duration = Duration::from_millis(400);
 const STUN_DEADLINE: Duration = Duration::from_millis(1200);
-/// Public resolvers queried over the physical link when the system resolver hands back a Fake-IP (`198.18.0.0/15`).
+/// Public resolvers queried over a way out itself when the system resolver hands back a Fake-IP (`198.18.0.0/15`), or
+/// can't get out.
 const DIRECT_DNS: [SocketAddr; 2] = [
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(223, 5, 5, 5), 53)),
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 53)),
@@ -103,8 +106,9 @@ pub struct IceAgent {
     /// Relay candidates arriving from TURN allocations, only when `has_local_relay`.
     gathered: Option<mpsc::UnboundedReceiver<Option<String>>>,
     mapping: Mapping,
-    /// Physical IPv4 interface index to bind unbound sockets to when a `utun` tunnel claims the default route.
-    bypass: Option<u32>,
+    /// The way out the first server-reflexive candidate was mapped over, which `mapping` is of: the sprayed sockets
+    /// take it too.
+    exit: Exit,
     has_local_relay: bool,
     /// Set once both ends have relay candidates (`add_pair` pairs relay only with relay).
     can_relay: AtomicBool,
@@ -148,19 +152,15 @@ impl IceAgent {
             None
         };
         let interfaces = physical_addresses(include_loopback);
-        let tunnel = if include_loopback { None } else { bypass_interface(false) };
-        if let Some(index) = tunnel {
-            log::info!("default route runs through a tunnel; binding STUN and punch sockets to interface #{index}");
-        }
         let hosts = gather_hosts(&agent.agent, &interfaces).await?;
-        let (mapping, mut initial, bypass) = map_nat(&agent.agent, &stun, include_loopback, tunnel).await?;
+        let (mapping, mut initial, exit) = map_nat(&agent.agent, &stun, include_loopback).await?;
         initial.extend(hosts);
         Ok(IceAgent {
             agent,
             initial,
             gathered,
             mapping,
-            bypass,
+            exit,
             has_local_relay,
             can_relay: AtomicBool::new(false),
         })
@@ -247,8 +247,8 @@ impl IceAgent {
     }
 
     /// The controlled side: waits for the pair the controlling side selects, then answers the client's datagrams over
-    /// it through `port`, until ICE fails or closes, or the listener that `listening` feeds does. A client lets go of
-    /// a pair it has no use for, and ICE on this side then fails. Gives the selected pair.
+    /// it through `port`, until ICE fails or closes, or the listener that `listening` feeds does. A client lets go of a
+    /// pair it has no use for, and ICE on this side then fails. Gives the selected pair.
     pub(super) async fn answer(
         self,
         remote_ufrag: String,
@@ -297,10 +297,7 @@ impl IceAgent {
     async fn spray(&self) -> Result<(), Error> {
         raise_open_files();
         for _ in 0..SPRAY_SOCKETS {
-            let socket = UdpSocket::bind((bind_address(false, self.bypass), 0)).await?;
-            if let Some(index) = self.bypass {
-                let _ = bind_interface(&socket, index, false);
-            }
+            let socket = self.exit.udp(false).await?;
             let port = socket.local_addr()?.port();
             let candidate: Arc<dyn Candidate + Send + Sync> = Arc::new(
                 CandidatePeerReflexiveConfig {
@@ -349,18 +346,29 @@ fn server_url(server: &IceServer) -> Result<Url, webrtc_ice::Error> {
 }
 
 /// Binds one UDP socket per `(interface, ip)` and scopes non-loopback sockets to their own interface, so checks from a
-/// physical host candidate leave on that physical wire even when a tunnel claims `0.0.0.0/1`. On Android only those to
-/// the link's own subnet do: the internet is left to the VPN.
+/// physical host candidate leave on that physical wire even when a tunnel claims `0.0.0.0/1`. On Android an IPv4 one
+/// reaches the link's own subnet alone, as past it a NAT makes it a server-reflexive one (see `map_nat`), and an IPv6
+/// one takes the network that runs over its link.
 async fn gather_hosts(agent: &Agent, interfaces: &[(String, IpAddr)]) -> Result<Vec<String>, Error> {
+    let exits = exits(true);
     let mut hosts = Vec::with_capacity(interfaces.len());
     for (name, ip) in interfaces {
         let Ok(socket) = UdpSocket::bind(SocketAddr::new(*ip, 0)).await else { continue };
+        mark_screen_sharing(&socket);
         if !ip.is_loopback()
             && let Some(index) = interfaces::index_of(name)
         {
             let _ = bind_interface(&socket, index, ip.is_ipv6());
             #[cfg(target_os = "android")]
             super::link::keep_to_subnet(&socket, name, *ip);
+            if ip.is_ipv6()
+                && let Some(Err(error)) = exits.iter().find_map(|exit| match exit {
+                    Exit::Network(network) if network.link == *name => Some(network.hold(&socket)),
+                    _ => None,
+                })
+            {
+                log::warn!("an IPv6 candidate can't be put on {name}: {error}");
+            }
         }
         let port = socket.local_addr()?.port();
         let candidate: Arc<dyn Candidate + Send + Sync> = Arc::new(
@@ -386,90 +394,117 @@ async fn gather_hosts(agent: &Agent, interfaces: &[(String, IpAddr)]) -> Result<
     Ok(hosts)
 }
 
-/// Maps the NAT with `servers` from `REFLEXIVE_SOCKETS` sockets, and makes each socket answered a server-reflexive
-/// candidate on its first answer's mapping, in the order bound. None answered leaves nothing to punch with. The first
-/// socket answered classifies the NAT, as any two sockets are mapped apart. Asks over the physical link `tunnel` names
-/// first; when nothing answers there (a full-tunnel VPN may be the only way out), asks along the default route instead.
-/// Also returns the link the mappings were found on, for the punch sockets.
+/// Maps the NAT with `servers` from `REFLEXIVE_SOCKETS` sockets on each way out, and makes each socket answered a
+/// server-reflexive candidate on its first answer's mapping, those of the exit to punch from first (see `map_exits`).
+/// None answered leaves nothing to punch with. That exit's first socket classifies the NAT, as any two sockets are
+/// mapped apart. Also returns the exit, for the punch sockets.
 async fn map_nat(
     agent: &Agent,
     servers: &[&IceServer],
     include_loopback: bool,
-    tunnel: Option<u32>,
-) -> Result<(Mapping, Vec<String>, Option<u32>), Error> {
-    let addresses = stun_addresses(servers, include_loopback, tunnel).await;
-    let bound = map_sockets(&addresses, tunnel).await?;
-    let (bypass, mapped) = if tunnel.is_some() && bound.is_empty() && !addresses.is_empty() {
-        log::info!("no STUN server answered over the physical link; asking through the tunnel");
-        (None, map_sockets(&addresses, None).await?)
-    } else {
-        (tunnel, bound)
+) -> Result<(Mapping, Vec<String>, Exit), Error> {
+    let exits = |v6| if include_loopback { vec![Exit::System] } else { exits(v6) };
+    let addresses = stun_addresses(servers, include_loopback, &exits(false)).await;
+    let exits = exits(addresses.first().is_some_and(SocketAddr::is_ipv6));
+    let mapped = map_exits(&addresses, &exits).await;
+    let (mapping, exit) = match mapped.first() {
+        Some((exit, sockets)) => (mapping_of(sockets), exit.clone()),
+        None => (Mapping::Unknown, exits[0].clone()),
     };
-    let mapping = mapped.first().map_or(Mapping::Unknown, |(_, answers)| classify(answers));
-    log::info!(
-        "NAT {mapping:?}: {:?} from {} sockets and {} STUN servers",
-        mapped.iter().map(|(_, answers)| answers).collect::<Vec<_>>(),
-        mapped.len(),
-        addresses.len()
-    );
-    let mut reflexive = Vec::with_capacity(mapped.len());
-    for (socket, answers) in mapped {
-        let local = socket.local_addr()?;
-        let conn: Arc<dyn Conn + Send + Sync> = Arc::new(socket);
-        let candidate: Arc<dyn Candidate + Send + Sync> = Arc::new(
-            CandidateServerReflexiveConfig {
-                base_config: CandidateBaseConfig {
-                    candidate_id: String::new(),
-                    network: "udp".to_owned(),
-                    address: answers[0].ip().to_string(),
-                    port: answers[0].port(),
-                    component: COMPONENT,
-                    priority: 0,
-                    foundation: String::new(),
-                    conn: Some(conn),
-                    initialized_ch: None,
-                },
-                rel_addr: local.ip().to_string(),
-                rel_port: local.port(),
-            }
-            .new_candidate_server_reflexive()?,
+    let mut reflexive = Vec::new();
+    for (exit, sockets) in mapped {
+        log::info!(
+            "NAT {:?} over {exit}: {:?} from {} sockets and {} STUN servers",
+            mapping_of(&sockets),
+            sockets.iter().map(|(_, answers)| answers).collect::<Vec<_>>(),
+            sockets.len(),
+            addresses.len()
         );
-        agent.add_local_candidate(&candidate).await?;
-        reflexive.push(format!("candidate:{}", candidate.marshal()));
-    }
-    Ok((mapping, reflexive, bypass))
-}
-
-/// `map_ports` from `REFLEXIVE_SOCKETS` sockets at once: each socket answered, with its answers, in the order bound.
-async fn map_sockets(
-    addresses: &[SocketAddr],
-    bypass: Option<u32>,
-) -> Result<Vec<(UdpSocket, Vec<SocketAddr>)>, Error> {
-    let tasks: Vec<_> = (0..REFLEXIVE_SOCKETS)
-        .map(|_| {
-            let addresses = addresses.to_vec();
-            tokio::spawn(async move { map_ports(&addresses, bypass).await })
-        })
-        .collect();
-    let mut mapped = Vec::new();
-    for task in tasks {
-        if let Ok(result) = task.await
-            && let Some(answered) = result?
-        {
-            mapped.push(answered);
+        for (socket, answers) in sockets {
+            let local = socket.local_addr()?;
+            let conn: Arc<dyn Conn + Send + Sync> = Arc::new(socket);
+            let candidate: Arc<dyn Candidate + Send + Sync> = Arc::new(
+                CandidateServerReflexiveConfig {
+                    base_config: CandidateBaseConfig {
+                        candidate_id: String::new(),
+                        network: "udp".to_owned(),
+                        address: answers[0].ip().to_string(),
+                        port: answers[0].port(),
+                        component: COMPONENT,
+                        priority: 0,
+                        foundation: String::new(),
+                        conn: Some(conn),
+                        initialized_ch: None,
+                    },
+                    rel_addr: local.ip().to_string(),
+                    rel_port: local.port(),
+                }
+                .new_candidate_server_reflexive()?,
+            );
+            agent.add_local_candidate(&candidate).await?;
+            reflexive.push(format!("candidate:{}", candidate.marshal()));
         }
     }
-    Ok(mapped)
+    Ok((mapping, reflexive, exit))
+}
+
+/// A socket STUN servers answered, and the mappings they saw it at.
+type Mapped = (UdpSocket, Vec<SocketAddr>);
+
+/// `map_sockets` over every one of `exits` at once, leaving out those no server answered over in time. The one to punch
+/// from comes first: one with a NAT that maps independently, as a hole is punched easiest there, and of several alike
+/// the first that was answered.
+async fn map_exits(addresses: &[SocketAddr], exits: &[Exit]) -> Vec<(Exit, Vec<Mapped>)> {
+    let map = |exit: Exit| {
+        let addresses = addresses.to_vec();
+        async move { (map_sockets(&addresses, &exit).await, exit) }
+    };
+    let mut tasks: JoinSet<_> = exits.iter().cloned().map(map).collect();
+    let mut found = Vec::with_capacity(exits.len());
+    let mut deadline = Instant::now() + 2 * STUN_DEADLINE;
+    while let Ok(Some(Ok((sockets, exit)))) = tokio::time::timeout_at(deadline, tasks.join_next()).await {
+        if !sockets.is_empty() {
+            deadline = deadline.min(Instant::now() + STUN_SETTLE);
+            found.push((exit, sockets));
+        }
+    }
+    found.sort_by_key(|(_, sockets)| mapping_of(sockets) != Mapping::Independent);
+    found
+}
+
+/// `map_ports` from `REFLEXIVE_SOCKETS` sockets on `exit` at once: each socket answered, with its answers, in the order
+/// bound.
+async fn map_sockets(addresses: &[SocketAddr], exit: &Exit) -> Vec<Mapped> {
+    let Some(ipv6) = addresses.first().map(SocketAddr::is_ipv6) else { return Vec::new() };
+    let mut tasks = Vec::with_capacity(REFLEXIVE_SOCKETS);
+    for _ in 0..REFLEXIVE_SOCKETS {
+        let socket = match exit.udp(ipv6).await {
+            Ok(socket) => socket,
+            Err(error) => {
+                log::warn!("no socket to map the NAT with over {exit}: {error}");
+                break;
+            }
+        };
+        let addresses = addresses.to_vec();
+        tasks.push(tokio::spawn(async move { map_ports(socket, &addresses).await }));
+    }
+    let mut mapped = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        mapped.extend(task.await.ok().flatten());
+    }
+    mapped
 }
 
 /// Distinct `SocketAddr`s of one address family (IPv4 preferred, IPv6 on IPv6-only links) across `servers`, resolved
 /// concurrently; duplicates and Fake-IP answers are dropped. A name the system resolved to Fake-IPs only is asked of
-/// `DIRECT_DNS` over the physical link; any other name the system couldn't resolve is left unresolved.
-async fn stun_addresses(servers: &[&IceServer], include_loopback: bool, bypass: Option<u32>) -> Vec<SocketAddr> {
+/// `DIRECT_DNS` over `exits` in turn. One the system couldn't resolve is asked over those past its own route, and left
+/// unresolved where there are none.
+async fn stun_addresses(servers: &[&IceServer], include_loopback: bool, exits: &[Exit]) -> Vec<SocketAddr> {
     let allowed = move |ip: IpAddr| (include_loopback && ip.is_loopback()) || is_usable_ip(ip);
     let mut lookups = JoinSet::new();
     for (index, server) in servers.iter().enumerate() {
         let Ok(url) = Url::parse_url(&server.url) else { continue };
+        let exits = exits.to_vec();
         lookups.spawn(async move {
             if let Ok(ip) = url.host.parse::<IpAddr>() {
                 if !allowed(ip) {
@@ -491,8 +526,13 @@ async fn stun_addresses(servers: &[&IceServer], include_loopback: bool, bypass: 
                     }
                 }
             }
-            if v4.is_none() && fake {
-                v4 = resolve_a_direct(&url.host, bypass).await.map(|ip| SocketAddr::new(IpAddr::V4(ip), url.port));
+            if v4.is_none() && (fake || v6.is_none()) {
+                for exit in exits.iter().filter(|exit| fake || **exit != Exit::System) {
+                    v4 = resolve_a_direct(&url.host, exit).await.map(|ip| SocketAddr::new(IpAddr::V4(ip), url.port));
+                    if v4.is_some() {
+                        break;
+                    }
+                }
             }
             (index, v4, v6)
         });
@@ -513,14 +553,12 @@ async fn stun_addresses(servers: &[&IceServer], include_loopback: bool, bypass: 
     dedup(resolved.into_iter().filter_map(|(_, _, v6)| v6).collect())
 }
 
-/// Queries `DIRECT_DNS` straight over the physical link when `mDNSResponder` is poisoned by a local Fake-IP resolver.
-async fn resolve_a_direct(host: &str, bypass: Option<u32>) -> Option<Ipv4Addr> {
+/// Queries `DIRECT_DNS` straight over `exit`, for when `mDNSResponder` is poisoned by a local Fake-IP resolver, or the
+/// system's resolver doesn't know that way out.
+pub(crate) async fn resolve_a_direct(host: &str, exit: &Exit) -> Option<Ipv4Addr> {
     let id: u16 = rand::random();
     let query = build_dns_a_query(host, id)?;
-    let socket = UdpSocket::bind((bind_address(false, bypass), 0)).await.ok()?;
-    if let Some(index) = bypass {
-        bind_interface(&socket, index, false).ok()?;
-    }
+    let socket = exit.udp(false).await.ok()?;
     let mut sent = false;
     for resolver in DIRECT_DNS {
         sent |= socket.send_to(&query, resolver).await.is_ok();
@@ -610,22 +648,12 @@ fn parse_dns_a_response(packet: &[u8], expected_id: u16) -> Option<Ipv4Addr> {
     None
 }
 
-/// One socket sends a binding request to each address and reads the mapping each answer saw, in the order of the
-/// addresses. Stops as soon as two servers have answered, enough to classify the NAT. None when none answered.
-async fn map_ports(
-    addresses: &[SocketAddr],
-    bypass: Option<u32>,
-) -> Result<Option<(UdpSocket, Vec<SocketAddr>)>, Error> {
-    let Some(first) = addresses.first() else { return Ok(None) };
-    let ipv6 = first.is_ipv6();
-    let socket = UdpSocket::bind((bind_address(ipv6, if ipv6 { None } else { bypass }), 0)).await?;
-    if !ipv6
-        && let Some(index) = bypass
-    {
-        let _ = bind_interface(&socket, index, false);
-    }
-    let requests =
-        addresses.iter().map(|_| binding_request()).collect::<Result<Vec<_>, _>>().map_err(webrtc_ice::Error::from)?;
+/// `socket` sends a binding request to each address, all of its own family, and reads the mapping each answer saw, in
+/// the order of the addresses. Stops as soon as two servers have answered, enough to classify the NAT. None when none
+/// answered.
+async fn map_ports(socket: UdpSocket, addresses: &[SocketAddr]) -> Option<Mapped> {
+    let ipv6 = socket.local_addr().ok()?.is_ipv6();
+    let requests = addresses.iter().map(|_| binding_request()).collect::<Result<Vec<_>, _>>().ok()?;
     let mut mapped: Vec<Option<SocketAddr>> = vec![None; addresses.len()];
     let enough = 2.min(addresses.len());
     let start = Instant::now();
@@ -659,8 +687,8 @@ async fn map_ports(
         mapped[index] = Some(address);
         first_answer.get_or_insert_with(Instant::now);
     }
-    let found: Vec<SocketAddr> = mapped.into_iter().flatten().collect();
-    Ok((!found.is_empty()).then_some((socket, found)))
+    first_answer?;
+    Some((socket, mapped.into_iter().flatten().collect()))
 }
 
 /// A STUN binding request, with its transaction.
@@ -681,6 +709,11 @@ pub(crate) fn binding_response(packet: &[u8]) -> Option<(TransactionId, SocketAd
     let mut xor = XorMappedAddress::default();
     xor.get_from(&reply).ok()?;
     Some((reply.transaction_id, SocketAddr::new(xor.ip, xor.port)))
+}
+
+/// The NAT's, by the first socket answered.
+fn mapping_of(sockets: &[Mapped]) -> Mapping {
+    sockets.first().map_or(Mapping::Unknown, |(_, answers)| classify(answers))
 }
 
 /// Independent when every answer saw the same mapping, dependent when they differ; unknown with fewer than two answers.
@@ -867,6 +900,39 @@ mod tests {
         assert_eq!(classify(&[a]), Mapping::Unknown);
         assert_eq!(classify(&[a, a]), Mapping::Independent);
         assert_eq!(classify(&[a, b]), Mapping::Dependent);
+    }
+
+    /// A STUN server that sees every socket at its own address, plus `shift` ports.
+    async fn stun_server(shift: u16) -> SocketAddr {
+        use stun::message::BINDING_SUCCESS;
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = [0; 1500];
+            while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
+                let mut request = Message::new();
+                request.unmarshal_binary(&buffer[..length]).unwrap();
+                let seen = XorMappedAddress { ip: from.ip(), port: from.port().wrapping_add(shift) };
+                let mut reply = Message::new();
+                reply.build(&[Box::new(BINDING_SUCCESS), Box::new(request.transaction_id), Box::new(seen)]).unwrap();
+                let _ = socket.send_to(&reply.raw, from).await;
+            }
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn every_way_out_is_mapped_and_one_that_fails_costs_the_others_nothing() {
+        let network = |handle, tie| Exit::Network(super::super::Network { handle, link: format!("wlan{handle}"), tie });
+        let up = network(1, |_, _| Ok(()));
+        let gone = network(2, |_, _| Err(io::ErrorKind::NetworkUnreachable.into()));
+        let servers = [stun_server(0).await, stun_server(0).await];
+
+        let mapped = map_exits(&servers, &[Exit::System, gone.clone(), up.clone()]).await;
+        assert_eq!(mapped.len(), 2);
+        assert!([Exit::System, up].iter().all(|exit| mapped.iter().any(|(over, _)| over == exit)));
+        assert!(mapped.iter().all(|(_, sockets)| sockets.len() == REFLEXIVE_SOCKETS));
+        assert!(map_exits(&servers, &[gone]).await.is_empty());
     }
 
     #[test]

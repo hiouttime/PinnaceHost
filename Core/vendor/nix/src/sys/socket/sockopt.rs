@@ -505,6 +505,19 @@ sockopt_impl!(
     libc::SO_PEERCRED,
     super::UnixCredentials
 );
+/// Not in libc.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+const SO_NET_SERVICE_TYPE: c_int = 0x1116;
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+sockopt_impl!(
+    /// What the socket carries, one of the `NET_SERVICE_TYPE_*` of
+    /// `sys/socket.h`, which the system queues its packets by.
+    NetServiceType,
+    Both,
+    libc::SOL_SOCKET,
+    SO_NET_SERVICE_TYPE,
+    c_int
+);
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 #[cfg(feature = "net")]
 sockopt_impl!(

@@ -30,6 +30,10 @@ pub struct InterfaceAddress {
     pub broadcast: Option<SockaddrStorage>,
     /// Point-to-point destination address
     pub destination: Option<SockaddrStorage>,
+    /// The rate the link runs at now in bits per second, at most `u32::MAX`, on its link-level address alone; 0 when
+    /// the driver doesn't tell it. Not in upstream nix.
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    pub baudrate: u32,
 }
 
 cfg_if! {
@@ -80,6 +84,44 @@ unsafe fn workaround_xnu_bug(info: &libc::ifaddrs) -> Option<SockaddrStorage> {
     SockaddrStorage::from_raw(dst_sock_ptr, None)
 }
 
+/// `ifa_data` of a link-level address is a `struct if_data`, and of any other something else.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+unsafe fn link_baudrate(info: &libc::ifaddrs) -> u32 {
+    if info.ifa_addr.is_null()
+        || i32::from((*info.ifa_addr).sa_family) != libc::AF_LINK
+        || info.ifa_data.is_null()
+    {
+        return 0;
+    }
+    (*(info.ifa_data as *const libc::if_data)).ifi_baudrate
+}
+
+/// What the interface called `name` runs over, as an `IFRTYPE_FUNCTIONAL_*` of `<net/if.h>`: for a tunnel, what the
+/// link below it does. Not in upstream nix.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+pub fn functional_type(name: &str) -> Result<u32> {
+    // `_IOWR('i', 173, struct ifreq)` of `<sys/sockio.h>`, an `ifreq` being 32 bytes.
+    const SIOCGIFFUNCTIONALTYPE: libc::c_ulong = 0xc020_69ad;
+    #[repr(C, align(8))]
+    struct Request {
+        name: [u8; libc::IFNAMSIZ],
+        functional_type: u32,
+        rest: [u8; 12],
+    }
+    let mut request = Request { name: [0; libc::IFNAMSIZ], functional_type: 0, rest: [0; 12] };
+    if name.len() >= libc::IFNAMSIZ {
+        return Err(Errno::ENAMETOOLONG);
+    }
+    request.name[..name.len()].copy_from_slice(name.as_bytes());
+    unsafe {
+        let socket = Errno::result(libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0))?;
+        let answer = Errno::result(libc::ioctl(socket, SIOCGIFFUNCTIONALTYPE, &mut request));
+        libc::close(socket);
+        answer?;
+    }
+    Ok(request.functional_type)
+}
+
 impl InterfaceAddress {
     /// Create an `InterfaceAddress` from the libc struct.
     fn from_libc_ifaddrs(info: &libc::ifaddrs) -> InterfaceAddress {
@@ -97,6 +139,8 @@ impl InterfaceAddress {
             netmask,
             broadcast: None,
             destination: None,
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            baudrate: unsafe { link_baudrate(info) },
         };
 
         let ifu = get_ifu_from_sockaddr(info);

@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- What the device's own screen says while other devices use it (Cover.java). The seconds are HOLD's in local.rs. -->
+<!-- What the device's own screen says while other devices use it (Cover.java). -->
 <resources>
     <string name="cover_covered">This device is being used from another device</string>
-    <string name="cover_covered_detail">What is on its screen stays hidden until that device disconnects. To disconnect it now, hold a volume button or the power button for 3 seconds.</string>
+    <string name="cover_covered_hidden">The screen is hidden until the connection ends.</string>
+    <string name="cover_covered_disconnect">To force it to disconnect, hold a volume button or the power button.</string>
     <string name="cover_holding">Keep holding for %1$d s to disconnect</string>
-    <string name="cover_holding_detail">Let go to leave it connected.</string>
+    <string name="cover_holding_release">Let go to leave it connected.</string>
     <string name="cover_waiting">Waiting for the other device to come back</string>
-    <string name="cover_waiting_detail">Touch the screen or press any button to use this device now.</string>
+    <string name="cover_waiting_touch">Touch the screen or press any button to use this device now.</string>
 </resources>

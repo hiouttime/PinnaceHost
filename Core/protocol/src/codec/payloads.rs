@@ -72,7 +72,7 @@ const TOUCH: u8 = 0x05;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum InputEvent {
-    /// `buttons`: bit 0 left, bit 1 right, bit 2 middle.
+    /// `buttons`: bit 0 left, bit 1 right, bit 2 middle. A mouse's on an Android host, whose touchscreen takes `Touch`.
     Pointer { x: f64, y: f64, buttons: u8 },
     Scroll { x: f64, y: f64, dx: f64, dy: f64, phase: ScrollPhase },
     Magnify { x: f64, y: f64, amount: f64, phase: MagnifyPhase },

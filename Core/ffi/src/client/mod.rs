@@ -7,11 +7,14 @@ pub mod afar;
 pub mod check;
 pub mod conversations;
 pub mod diagnose;
+pub mod display;
 pub mod mailbox;
 pub mod paths;
+pub mod pattern;
 pub mod relay;
 pub mod schedule;
 pub mod session;
+pub mod traits;
 
 use std::net::IpAddr;
 

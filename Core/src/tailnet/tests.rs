@@ -22,7 +22,7 @@ use crate::wire::{Channel, Frame};
 
 /// A node whose netmap has come, homed on DERP region 900, with its data plane and no control loop.
 fn synthetic_node(state_json: &str, udp4: Option<Arc<UdpSocket>>) -> Arc<TailnetNode> {
-    let node = TailnetNode::new(TailnetState::from_json(state_json).unwrap(), vec![udp4], None).unwrap();
+    let node = TailnetNode::new(TailnetState::from_json(state_json).unwrap(), [vec![udp4], vec![None]]).unwrap();
     node.status_tx.send_modify(|status| status.connected = true);
     node.lock_overlay().preferred_derp = 900;
     node
@@ -716,6 +716,7 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
 #[tokio::test]
 async fn udp_lane_replaces_defunct_socket_and_backs_off_repeated_failures() {
     use super::overlay::UdpLane;
+    use crate::transport::Exit;
 
     let state = TailnetState::new(None, "iphone-client", "");
     let initial_udp = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
@@ -740,13 +741,45 @@ async fn udp_lane_replaces_defunct_socket_and_backs_off_repeated_failures() {
     assert!(lane.rebind_at.is_some());
 
     // Scheduled retry brings the socket back online once interfaces recover.
-    lane.retry_rebind(&node).await;
+    lane.rebind(&node, Some(Exit::System)).await;
     assert!(lane.sock.is_some());
     assert!(lane.rebind_at.is_none());
     assert!(node.udp_socket(false, 0).is_some());
 
     node.close();
     assert!(node.udp_socket(false, 0).is_none());
+}
+
+#[tokio::test]
+async fn a_lane_for_another_way_out_follows_the_ones_there_are() {
+    use super::overlay::UdpLane;
+    use crate::transport::{Exit, Network};
+
+    // The tie marks the socket with the network's handle, for the test to see which it is on.
+    let wifi = |handle| {
+        let tie = |socket: &socket2::Socket, handle| socket.set_ttl_v4(handle as u32);
+        Some(Exit::Network(Network { handle, link: "wlan0".to_owned(), tie }))
+    };
+    let lanes = [vec![None; UDP_LANES[0] + EXIT_LANES], vec![None]];
+    let node = TailnetNode::new(TailnetState::new(None, "phone", ""), lanes).unwrap();
+    let mut lane = UdpLane::new(false, UDP_LANES[0], None);
+
+    lane.rescope(&node, None).await;
+    assert_eq!((lane.sock.is_some(), node.lanes(false)), (false, 0), "no network, no socket");
+
+    lane.rescope(&node, wifi(41)).await;
+    let first = node.udp_socket(false, UDP_LANES[0]).expect("a network came");
+    assert_eq!((first.ttl().unwrap(), node.lanes(false)), (41, UDP_LANES[0] + 1));
+    lane.rescope(&node, wifi(41)).await;
+    assert!(Arc::ptr_eq(&first, lane.sock.as_ref().unwrap()), "the same network keeps its socket");
+
+    lane.rescope(&node, wifi(42)).await;
+    assert_eq!(node.udp_socket(false, UDP_LANES[0]).unwrap().ttl().unwrap(), 42);
+
+    lane.rescope(&node, None).await;
+    assert_eq!((lane.sock.is_some(), node.lanes(false)), (false, 0), "the network went");
+    assert!(lane.rebind_at.is_none(), "with no network there is nothing to try again");
+    node.close();
 }
 
 #[test]
@@ -770,3 +803,93 @@ fn home_derp_is_read_from_the_legacy_string_tailscale_still_sends() {
     assert_eq!([1, 3, 4].map(|id| snap.peers[&id].home_derp), [26, 900, 0]);
 }
 
+#[tokio::test]
+async fn an_android_peer_is_offered_as_a_host_and_an_iphone_is_not() {
+    use crate::tailnet::keys::format_prefixed_key;
+
+    let peer = |id: u8, os: &str, online: bool| {
+        serde_json::json!({
+            "ID": id, "User": 7, "Name": format!("peer-{id}.ts.net."), "Addresses": [format!("100.64.0.{id}/32")],
+            "Key": format_prefixed_key("nodekey", &[id; 32]), "Online": online, "Hostinfo": { "OS": os }
+        })
+    };
+    let mut snap = NetMapSnapshot::default();
+    snap.apply(
+        serde_json::from_value(serde_json::json!({
+            "Node": { "ID": 2, "User": 7, "Addresses": ["100.64.0.2/32"] },
+            "Peers": [peer(11, "android", true), peer(12, "iOS", true), peer(13, "android", false)]
+        }))
+        .unwrap(),
+    );
+    let node = synthetic_node(&TailnetState::new(None, "phone", "").to_json().unwrap(), None);
+    node.apply_netmap_snapshot(&snap);
+    assert_eq!(node.peers().into_iter().map(|peer| peer.ip).collect::<Vec<_>>(), ["100.64.0.11"]);
+}
+
+#[test]
+fn a_self_node_without_addresses_must_sign_in_again() {
+    use crate::tailnet::control::WireMapResponse;
+
+    let lapsed = |json: &str| serde_json::from_str::<WireMapResponse>(json).unwrap().node.unwrap().lapsed();
+    assert!(lapsed(r#"{ "Node": { "ID": 2, "Addresses": null } }"#));
+    assert!(lapsed(r#"{ "Node": { "ID": 2, "Addresses": ["100.64.0.20/32"], "Expired": true } }"#));
+    assert!(!lapsed(r#"{ "Node": { "ID": 2, "Addresses": ["100.64.0.20/32"] } }"#));
+}
+
+#[test]
+fn null_lists_in_a_map_response_read_as_empty_or_unchanged() {
+    use crate::tailnet::control::WireMapResponse;
+    use crate::tailnet::keys::format_prefixed_key;
+
+    let mut snap = NetMapSnapshot::default();
+    snap.apply(
+        serde_json::from_str(&format!(
+            r#"{{
+                "Peers": [{{ "ID": 1, "Key": "{}", "Addresses": ["100.64.0.10/32"], "Endpoints": ["192.0.2.1:41641"] }}],
+                "PacketFilter": [{{ "SrcIPs": ["*"], "CapGrant": [{{ "Dsts": ["*"], "CapMap": {{}} }}] }}]
+            }}"#,
+            format_prefixed_key("nodekey", &[1; 32])
+        ))
+        .unwrap(),
+    );
+
+    // `null` where a list or map may also be left out; for `Peers`, `PacketFilter` and a patch's `Endpoints` that means
+    // unchanged, not empty.
+    let wire: WireMapResponse = serde_json::from_str(
+        r#"{
+            "Node": { "ID": 2, "Addresses": null, "Endpoints": null },
+            "DERPMap": { "Regions": { "20": { "RegionID": 20, "Nodes": null } } },
+            "Peers": null,
+            "PeersChanged": null,
+            "PeersRemoved": null,
+            "PeersChangedPatch": [{ "NodeID": 1, "DERPRegion": 20, "Endpoints": null }],
+            "OnlineChange": null,
+            "PacketFilter": null,
+            "UserProfiles": null
+        }"#,
+    )
+    .unwrap();
+    assert!(wire.peers.is_none() && wire.packet_filter.is_none());
+    snap.apply(wire);
+    assert_eq!(snap.peers[&1].home_derp, 20);
+    assert_eq!(snap.peers[&1].endpoints, ["192.0.2.1:41641".parse().unwrap()]);
+    assert_eq!(snap.packet_filter.len(), 1);
+    assert!(snap.derp_map.regions[&20].nodes.is_empty());
+
+    let wire: WireMapResponse = serde_json::from_str(
+        r#"{
+            "DERPMap": { "Regions": null },
+            "PeersChangedPatch": null,
+            "PacketFilter": [
+                { "SrcIPs": null, "CapGrant": null },
+                { "SrcIPs": ["*"], "CapGrant": [{ "Dsts": null, "CapMap": null }] }
+            ]
+        }"#,
+    )
+    .unwrap();
+    assert!(wire.derp_map.as_ref().unwrap().regions.is_empty());
+    snap.apply(wire);
+    assert_eq!(snap.packet_filter.len(), 2);
+    assert!(snap.packet_filter[0].src_ips.is_empty() && snap.packet_filter[0].cap_grant.is_empty());
+    assert!(snap.packet_filter[1].cap_grant[0].dsts.is_empty() && snap.packet_filter[1].cap_grant[0].cap_map.is_empty());
+}

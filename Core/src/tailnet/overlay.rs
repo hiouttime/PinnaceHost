@@ -9,12 +9,12 @@ use bytes::Bytes;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
-use crate::transport::link::{bind_address, bind_interface, bound_interface, bypass_interface};
-use crate::transport::{Inbound, PORT, Port, Reply, Sink, binding_response};
+use crate::transport::link::changes;
+use crate::transport::{Exit, Inbound, PORT, Port, Reply, Sink, binding_response, exits};
 
 use super::derp::{self, DerpEvent, DerpHandle};
 use super::ip_udp::{DecodedIpPacket, decode_ip_packet, udp_packet_len, write_udp_packet};
-use super::TailnetNode;
+use super::{TailnetNode, UDP_LANES};
 use super::peer::{Flow, InboundPath, OutboundPath};
 use super::probe::{GENEVE_PROTO_WG, decode_geneve, encode_geneve_header, source_probe_key, wrap_geneve};
 use super::wireguard::{self, WgInputOutcome, initiation_sender_key, receiver_index_of_packet};
@@ -24,7 +24,7 @@ const DIRECT_REFRESH: Duration = Duration::from_secs(25);
 const RELAY_REFRESH: Duration = Duration::from_secs(10);
 const UDP_REBIND_COOLDOWN: Duration = Duration::from_secs(2);
 const UDP_REBIND_BACKOFF_MAX: Duration = Duration::from_secs(15);
-/// A tunnel taking or giving back the default route changes no LAN address, so the route is looked at this often.
+/// A tunnel taking or giving back the default route changes no LAN address, so the ways out are looked at this often.
 const ROUTE_POLL: Duration = Duration::from_secs(10);
 
 impl TailnetNode {
@@ -114,28 +114,24 @@ impl TailnetNode {
         Ok(())
     }
 
-    /// Binds a replacement for our socket `lane` of a family after iOS NECP (`ENOTCONN`), interface invalidation, or a
-    /// tunnel taking or giving back the default route, ending every peer's flows from the old one. The netcheck loop
-    /// then takes the LAN endpoints of the new socket and measures the DERP regions again, which refreshes the STUN
-    /// mapping, so direct Disco paths self-heal without spinning.
-    pub(super) async fn rebind_udp(&self, v6: bool, lane: usize) -> Option<Arc<UdpSocket>> {
-        if *self.closed.borrow() {
-            return None;
-        }
-        let sock = bind_udp(v6).await?;
-        self.set_udp_socket(v6, lane, Some(Arc::clone(&sock)));
+    /// Puts `sock` on our lane `lane` of a family after iOS NECP (`ENOTCONN`), interface invalidation, or a change of
+    /// the lane's way out, ending every peer's flows from the socket before it. The netcheck loop then takes the LAN
+    /// endpoints of the new socket and measures the DERP regions again, which refreshes the STUN mapping, so direct
+    /// Disco paths self-heal without spinning.
+    fn replace_udp(&self, v6: bool, lane: usize, sock: Option<Arc<UdpSocket>>) {
+        self.set_udp_socket(v6, lane, sock);
         for slot in self.lock_overlay().peers.values_mut() {
             slot.forget_lane(v6, lane);
         }
         self.netcheck_notify.notify_one();
-        Some(sock)
     }
 
-    /// Receives on our socket `lane` of a family, replacing it when it fails or the default route changes hands.
+    /// Receives on our socket `lane` of a family, replacing it when it fails or its way out changes.
     pub(super) async fn run_udp_lane(self: Arc<Self>, v6: bool, lane: usize) {
         let mut closed = self.closed.subscribe();
         let mut udp = UdpLane::new(v6, lane, self.udp_socket(v6, lane));
         let mut buf = vec![0u8; 65_536];
+        let mut changes = changes();
         let mut route_poll = tokio::time::interval_at(tokio::time::Instant::now() + ROUTE_POLL, ROUTE_POLL);
         loop {
             tokio::select! {
@@ -149,8 +145,9 @@ impl TailnetNode {
                         Err(err) => udp.handle_err(&self, err).await,
                     }
                 }
-                () = sleep_optional(udp.rebind_at), if udp.rebind_at.is_some() => udp.retry_rebind(&self).await,
-                _ = route_poll.tick() => udp.rescope(&self).await,
+                () = sleep_optional(udp.rebind_at), if udp.rebind_at.is_some() => udp.rebind(&self, lane_exit(v6, lane)).await,
+                _ = changes.changed() => udp.rescope(&self, lane_exit(v6, lane)).await,
+                _ = route_poll.tick() => udp.rescope(&self, lane_exit(v6, lane)).await,
             }
         }
     }
@@ -304,17 +301,32 @@ impl TailnetNode {
     }
 }
 
-/// An unspecified socket of one family, scoped to the physical link while a tunnel holds the default route, so STUN
-/// learns a mapping peers can reach and Disco punches through.
-pub(super) async fn bind_udp(v6: bool) -> Option<Arc<UdpSocket>> {
-    let bypass = bypass_interface(v6);
-    let sock = UdpSocket::bind((bind_address(v6, bypass), 0)).await.ok()?;
-    if let Some(index) = bypass {
-        bind_interface(&sock, index, v6).ok()?;
-        let family = if v6 { 6 } else { 4 };
-        log::info!("Tailnet UDPv{family}: a tunnel holds the default route; bound to interface #{index}");
+/// The way out for our lane `lane` of a family: the first there is, and for the lanes after `UDP_LANES` each of the
+/// others in turn, None while there is no other.
+fn lane_exit(v6: bool, lane: usize) -> Option<Exit> {
+    let mut exits = exits(v6);
+    let Some(beside) = lane.checked_sub(UDP_LANES[usize::from(v6)]) else { return Some(exits.swap_remove(0)) };
+    let others = &exits[1..];
+    others.get(beside % others.len().max(1)).cloned()
+}
+
+/// The socket a lane starts with. One that can't be bound is tried again by the lane's receiver.
+pub(super) async fn bind_lane(v6: bool, lane: usize) -> Option<Arc<UdpSocket>> {
+    bind_udp(v6, &lane_exit(v6, lane)?).await
+}
+
+async fn bind_udp(v6: bool, exit: &Exit) -> Option<Arc<UdpSocket>> {
+    let family = if v6 { 6 } else { 4 };
+    match exit.udp(v6).await {
+        Ok(sock) => {
+            log::info!("Tailnet UDPv{family}: bound to {exit}");
+            Some(Arc::new(sock))
+        }
+        Err(err) => {
+            log::warn!("Tailnet UDPv{family}: no socket over {exit}: {err}");
+            None
+        }
     }
-    Some(Arc::new(sock))
 }
 
 async fn recv_optional(sock: &Option<Arc<UdpSocket>>, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
@@ -337,6 +349,8 @@ pub(super) struct UdpLane {
     v6: bool,
     index: usize,
     pub(super) sock: Option<Arc<UdpSocket>>,
+    /// The way out `sock` was bound for.
+    exit: Option<Exit>,
     backoff: Duration,
     last_bind: Option<Instant>,
     pub(super) rebind_at: Option<tokio::time::Instant>,
@@ -347,6 +361,7 @@ impl UdpLane {
         Self {
             v6,
             index,
+            exit: sock.as_ref().and_then(|_| lane_exit(v6, index)),
             sock,
             backoff: Duration::from_secs(1),
             last_bind: None,
@@ -363,33 +378,35 @@ impl UdpLane {
         log::warn!("Tailnet UDPv{family} socket {} recv failed ({err}); replacing it", self.index);
         self.sock = None;
         node.set_udp_socket(self.v6, self.index, None);
-        if self.last_bind.is_some_and(|t| t.elapsed() < UDP_REBIND_COOLDOWN) || !self.rebind(node).await {
-            self.schedule_backoff();
+        if self.last_bind.is_some_and(|t| t.elapsed() < UDP_REBIND_COOLDOWN) {
+            return self.schedule_backoff();
+        }
+        self.rebind(node, lane_exit(self.v6, self.index)).await;
+    }
+
+    /// Binds afresh when `exit`, the way out the lane is to have now, is another than the socket was bound for: a
+    /// tunnel took or gave back the default route, or a link came, went or got another address.
+    pub(super) async fn rescope(&mut self, node: &TailnetNode, exit: Option<Exit>) {
+        if exit != self.exit {
+            self.rebind(node, exit).await;
         }
     }
 
-    /// Binds afresh when a tunnel took or gave back the default route since the socket was bound.
-    pub(super) async fn rescope(&mut self, node: &TailnetNode) {
-        let Some(sock) = &self.sock else { return };
-        if bound_interface(sock, self.v6) != bypass_interface(self.v6) {
-            self.rebind(node).await;
-        }
-    }
-
-    pub(super) async fn retry_rebind(&mut self, node: &TailnetNode) {
-        if !self.rebind(node).await {
-            self.schedule_backoff();
-        }
-    }
-
-    /// Puts a fresh socket on the lane; false when none could be bound. The backoff stays until a datagram arrives
+    /// Puts a fresh socket by `exit` on the lane, or none for no way out. The backoff stays until a datagram arrives
     /// (`note_ok`), so a socket that binds but fails at once keeps backing off.
-    async fn rebind(&mut self, node: &TailnetNode) -> bool {
-        let Some(fresh) = node.rebind_udp(self.v6, self.index).await else { return false };
-        self.sock = Some(fresh);
-        self.last_bind = Some(Instant::now());
+    pub(super) async fn rebind(&mut self, node: &TailnetNode, exit: Option<Exit>) {
         self.rebind_at = None;
-        true
+        self.sock = match &exit {
+            Some(exit) => bind_udp(self.v6, exit).await,
+            None => None,
+        };
+        if self.sock.is_some() {
+            self.last_bind = Some(Instant::now());
+        } else if exit.is_some() {
+            self.schedule_backoff();
+        }
+        self.exit = exit;
+        node.replace_udp(self.v6, self.index, self.sock.clone());
     }
 
     fn schedule_backoff(&mut self) {

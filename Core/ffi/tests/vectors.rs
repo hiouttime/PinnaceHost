@@ -75,6 +75,12 @@ fn every_case_has_a_vector() {
         ControlResponse::Agent(event) => Some(cbor::to_vec(event).unwrap()),
         _ => None,
     }));
+    assert_every_case::<VibrationStep>(responses.iter().flat_map(|response| match response {
+        ControlResponse::Vibration { pattern: Some(pattern) } => {
+            pattern.steps.iter().map(|step| cbor::to_vec(step).unwrap()).collect()
+        }
+        _ => vec![],
+    }));
     assert_every_case::<ThreadAction>(requests.iter().filter_map(|request| match request {
         ControlRequest::Agent(AgentCommand::Thread { action, .. }) => Some(cbor::to_vec(action).unwrap()),
         _ => None,
@@ -322,7 +328,7 @@ fn frames() -> Vec<(&'static str, Frame)> {
             features: vec![HostFeature::Launcher, HostFeature::MenuBar],
             agent_providers: vec![],
             controller: None,
-            locked: Some(HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into() }),
+            locked: Some(HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), pattern: false }),
             update: None,
             portholes: vec![],
         },
@@ -436,6 +442,7 @@ fn requests() -> Vec<ControlRequest> {
             ControlRequest::Stage(StageRequest::ShowWindow { id: 4242 }),
             ControlRequest::Stage(StageRequest::CloseWindow { id: Some(4242) }),
             ControlRequest::Stage(StageRequest::CloseWindow { id: None }),
+            ControlRequest::Stage(StageRequest::AppInfo {}),
             ControlRequest::Menu(MenuRequest::Fetch { source: bar.clone() }),
             ControlRequest::Menu(MenuRequest::Press { source: bar, item: path(&[3, 0]) }),
             ControlRequest::Menu(MenuRequest::Fetch { source: dock.clone() }),
@@ -516,7 +523,7 @@ fn thread_actions() -> Vec<ThreadAction> {
 }
 
 fn responses() -> Vec<ControlResponse> {
-    let ann = HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into() };
+    let ann = HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), pattern: false };
     let bar = MenuSource::Bar { pid: 501, index: Integer(2) };
     let dock = MenuSource::Dock { path: "/Applications/Safari.app".into() };
     let rect = |x, y, width, height| WireRect { x, y, width, height };
@@ -569,7 +576,15 @@ fn responses() -> Vec<ControlResponse> {
         },
         ControlResponse::Admission(AdmissionResponse::PairingRequired {}),
         ControlResponse::Admission(AdmissionResponse::PasswordRequired {
-            user: HostUser { name: "Ann".into(), picture: Some(vec![0xFF, 0xD8]), computer_name: "Studio".into() },
+            user: HostUser {
+                name: "Ann".into(),
+                picture: Some(vec![0xFF, 0xD8]),
+                computer_name: "Studio".into(),
+                pattern: false,
+            },
+        }),
+        ControlResponse::Admission(AdmissionResponse::PasswordRequired {
+            user: HostUser { name: "Pixel".into(), picture: None, computer_name: "Pixel".into(), pattern: true },
         }),
         ControlResponse::Admission(AdmissionResponse::PasswordRejected {}),
         ControlResponse::Admission(AdmissionResponse::EnterCode {}),
@@ -623,6 +638,11 @@ fn responses() -> Vec<ControlResponse> {
             failure: None,
         },
         ControlResponse::Menu { source: dock, items: vec![], failure: Some(Failure::NotInDock {}) },
+        ControlResponse::Menu {
+            source: MenuSource::Bar { pid: 10234, index: Integer(0) },
+            items: vec![MenuItem { icon: Some(vec![0x89, 0x50, 0x4E, 0x47]), ..menu_item("Selfie") }],
+            failure: None,
+        },
         ControlResponse::Launcher(LauncherContents {
             windows: vec![LauncherWindow {
                 id: 4242,
@@ -822,13 +842,34 @@ fn responses() -> Vec<ControlResponse> {
             id: None,
             failure: Failure::RequestGone {},
         }),
-        ControlResponse::AuthPrompt { text: Some("“Safari”正在尝试自动填充密码。".into()) },
-        ControlResponse::AuthPrompt { text: None },
+        ControlResponse::AuthPrompt { text: Some("“Safari”正在尝试自动填充密码。".into()), pattern: false },
+        ControlResponse::AuthPrompt { text: Some("Wallet".into()), pattern: true },
+        ControlResponse::AuthPrompt { text: None, pattern: false },
         ControlResponse::Pasteboard { text: "Copied on the Mac".into() },
         ControlResponse::Porthole {
             id: "simulators".into(),
             message: SimulatorsResponse::Saved { file: "iPhone 18 Pro.png".into() }.encode(),
         },
+        ControlResponse::Vibration {
+            pattern: Some(VibrationPattern {
+                steps: vec![
+                    VibrationStep::Tap { intensity: 0.75, sharpness: 1.0 },
+                    VibrationStep::Pause { milliseconds: 60 },
+                    VibrationStep::Buzz { milliseconds: 300, from: 0.0, to: 0.5, sharpness: 0.25 },
+                ],
+                repeat_from: None,
+            }),
+        },
+        ControlResponse::Vibration {
+            pattern: Some(VibrationPattern {
+                steps: vec![
+                    VibrationStep::Buzz { milliseconds: 1000, from: 1.0, to: 1.0, sharpness: 0.5 },
+                    VibrationStep::Pause { milliseconds: 1000 },
+                ],
+                repeat_from: Some(0),
+            }),
+        },
+        ControlResponse::Vibration { pattern: None },
     ])
     .collect()
 }
@@ -1225,7 +1266,7 @@ fn path(indices: &[i64]) -> Vec<Integer> {
 }
 
 fn menu_item(title: &str) -> MenuItem {
-    MenuItem { title: title.into(), is_enabled: true, mark: None, shortcut: None, submenu: None }
+    MenuItem { title: title.into(), is_enabled: true, mark: None, shortcut: None, submenu: None, icon: None }
 }
 
 fn item(id: &str, kind: ItemKind, state: ItemState, text: &str) -> AgentItem {

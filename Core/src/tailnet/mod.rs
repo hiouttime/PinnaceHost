@@ -28,6 +28,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
+use serde::{Deserialize, Deserializer};
 use tokio::net::UdpSocket;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -52,10 +53,14 @@ const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(15);
 const MAX_MAPPINGS: usize = 8;
 /// At most this many of a peer's endpoints are pinged, each from every socket of its family.
 const MAX_PEER_ENDPOINTS: usize = 16;
-/// The IPv4 sockets a node sends from. A router with several lines (multi-WAN) puts each flow on one of them by its
-/// addresses and ports, so flows from several sockets land on several lines; a peer times each flow and keeps the
-/// fastest (`peer::Flow`). IPv6 has one: it goes through no NAT, and an address keeps to the line of its prefix.
-const UDP4_LANES: usize = 4;
+/// The sockets a node sends from by its first way out (`transport::exits`), IPv4's and IPv6's. A router with several
+/// lines (multi-WAN) puts each flow on one of them by its addresses and ports, so flows from several sockets land on
+/// several lines; a peer times each flow and keeps the fastest (`peer::Flow`). IPv6 has one: it goes through no NAT,
+/// and an address keeps to the line of its prefix.
+const UDP_LANES: [usize; 2] = [4, 1];
+/// The sockets of each family after those, for the other ways out, which they take in turn. They stay empty while there
+/// is none.
+const EXIT_LANES: usize = 2;
 /// The first overlay port a client's way to a host sends from; each way open takes the next one free.
 const CLIENT_PORT: u16 = 41_588;
 
@@ -79,6 +84,12 @@ pub enum Error {
     Closed,
 }
 
+/// Reads a list or map of the control server, whose Go writes an empty one as `null` as readily as it leaves it out;
+/// `serde(default)` alone takes only the latter. Not for the lists where `null` means unchanged: those are `Option`s.
+fn null_as_empty<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(deserializer: D) -> Result<T, D::Error> {
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
 impl From<rustls::Error> for Error {
     fn from(err: rustls::Error) -> Self {
         Self::Tls(err.to_string())
@@ -91,7 +102,7 @@ impl From<rustls::Error> for Error {
 pub enum Problem {
     /// The node was removed in the admin console; signing in again makes a new one.
     NodeRemoved,
-    /// The node's key expired; signing in again renews it.
+    /// The node's key expired, or the control server no longer takes it; signing in again renews it.
     KeyExpired,
     /// The control server gave no link to sign in at.
     NoLoginLink,
@@ -141,6 +152,8 @@ struct OverlayState {
     persisted: TailnetState,
     self_user_id: i64,
     preferred_derp: u16,
+    /// Whether `netcheck` chose the home by its round trip, rather than the map's pick standing in.
+    home_measured: bool,
     derp_map: DerpMap,
     /// Our addresses on the physical networks, at the ports of our sockets.
     lan: Vec<SocketAddr>,
@@ -211,24 +224,22 @@ impl TailnetNode {
         persisted.node_key()?;
         persisted.machine_key()?;
         persisted.nl_public()?;
-        let mut udp4 = Vec::with_capacity(UDP4_LANES);
-        for _ in 0..UDP4_LANES {
-            udp4.push(overlay::bind_udp(false).await);
+        let mut udp = [Vec::new(), Vec::new()];
+        for v6 in [false, true] {
+            for lane in 0..UDP_LANES[usize::from(v6)] + EXIT_LANES {
+                udp[usize::from(v6)].push(overlay::bind_lane(v6, lane).await);
+            }
         }
-        let node = Self::new(persisted, udp4, overlay::bind_udp(true).await)?;
+        let node = Self::new(persisted, udp)?;
         node.refresh_lan();
         let control = Arc::clone(&node);
         node.lock_tasks().push(tokio::spawn(async move { control.run_control_loop().await }));
         Ok(node)
     }
 
-    /// A node of `persisted` on the given sockets, IPv4's by lane, with its data plane running. Its control loop is the
-    /// caller's to start.
-    fn new(
-        persisted: TailnetState,
-        udp4: Vec<Option<Arc<UdpSocket>>>,
-        udp6: Option<Arc<UdpSocket>>,
-    ) -> Result<Arc<Self>, Error> {
+    /// A node of `persisted` on the given sockets, IPv4's then IPv6's by lane, with its data plane running. Its control
+    /// loop is the caller's to start.
+    fn new(persisted: TailnetState, udp: [Vec<Option<Arc<UdpSocket>>>; 2]) -> Result<Arc<Self>, Error> {
         let status = TailnetStatus {
             connected: false,
             account: persisted.account_display(),
@@ -241,11 +252,12 @@ impl TailnetNode {
         let node = Arc::new(Self {
             node_key: persisted.node_key()?,
             disco_key: PrivateKey::generate(),
-            udp: [udp4.into_iter().map(RwLock::new).collect(), vec![RwLock::new(udp6)]],
+            udp: udp.map(|lanes| lanes.into_iter().map(RwLock::new).collect()),
             overlay: Mutex::new(OverlayState {
                 persisted,
                 self_user_id: 0,
                 preferred_derp: 0,
+                home_measured: false,
                 derp_map: DerpMap::default(),
                 lan: Vec::new(),
                 mapped: Vec::new(),
@@ -273,7 +285,7 @@ impl TailnetNode {
             tokio::spawn(async move { netcheck.run_netcheck_loop(stun_rx).await }),
         ]);
         for v6 in [false, true] {
-            for lane in 0..node.lanes(v6) {
+            for lane in 0..node.udp[usize::from(v6)].len() {
                 let receiver = Arc::clone(&node);
                 node.lock_tasks().push(tokio::spawn(async move { receiver.run_udp_lane(v6, lane).await }));
             }
@@ -297,7 +309,7 @@ impl TailnetNode {
         self.lock_overlay().persisted.to_json().unwrap_or_default()
     }
 
-    /// Candidate desktop peers currently online in the Tailnet (excluding mobile clients).
+    /// Peers in the Tailnet that could be hosts: those not known to be offline, without the iOS ones.
     pub fn peers(&self) -> Vec<TailnetPeer> {
         let st = self.lock_overlay();
         peers_from_overlay(&st)
@@ -351,9 +363,10 @@ impl TailnetNode {
         st.host = None;
     }
 
-    /// How many sockets of the family the node has.
+    /// How many lanes of the family there are to send from: up to the last that has a socket now.
     pub(super) fn lanes(&self, v6: bool) -> usize {
-        self.udp[usize::from(v6)].len()
+        let used = (0..self.udp[usize::from(v6)].len()).rev().find(|lane| self.udp_socket(v6, *lane).is_some());
+        used.map_or(0, |last| last + 1)
     }
 
     pub(super) fn udp_socket(&self, v6: bool, lane: usize) -> Option<Arc<UdpSocket>> {
@@ -404,9 +417,10 @@ fn peers_from_overlay(st: &OverlayState) -> Vec<TailnetPeer> {
     list
 }
 
-/// Whether a peer could be a host: not known to be offline, and not a phone.
+/// Whether a peer could be a host: not known to be offline, and not on iOS, which has no host. An Android device may be
+/// a host, a client or both, and its netmap entry doesn't say which.
 fn may_host(info: &PeerInfo) -> bool {
-    info.online != Some(false) && !info.os.eq_ignore_ascii_case("ios") && !info.os.eq_ignore_ascii_case("android")
+    info.online != Some(false) && !info.os.eq_ignore_ascii_case("ios")
 }
 
 fn is_pinnace_peer(info: &PeerInfo) -> bool {

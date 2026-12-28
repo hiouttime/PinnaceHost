@@ -242,6 +242,10 @@
       "direction": "request"
     },
     {
+      "cbor": "a10aa100a104a0",
+      "direction": "request"
+    },
+    {
       "cbor": "a10ba100a100a100a100a2001901f50102",
       "direction": "request"
     },
@@ -415,6 +419,10 @@
     },
     {
       "cbor": "a101a100a105a100a30063416e6e0142ffd8026653747564696f",
+      "direction": "response"
+    },
+    {
+      "cbor": "a101a100a105a100a30065506978656c0265506978656c03f5",
       "direction": "response"
     },
     {
@@ -610,6 +618,10 @@
       "direction": "response"
     },
     {
+      "cbor": "a10aa200a100a2001927fa01000181a3006653656c66696501f5054489504e47",
+      "direction": "response"
+    },
+    {
       "cbor": "a107a100a40081a700191092011901f5026750696e6e61636503665361666172690478182f4170706c69636174696f6e732f5361666172692e61707005fa44a0000006fa444800000181a400781d2f53797374656d2f4170706c69636174696f6e732f4d61696c2e61707001644d61696c02f50361330281a300781e2f53797374656d2f4170706c69636174696f6e732f4e6f7465732e6170700169e5a487e5bf98e5bd9502654e6f74657303a101a0",
       "direction": "response"
     },
@@ -742,6 +754,10 @@
       "direction": "response"
     },
     {
+      "cbor": "a10fa2006657616c6c657401f5",
+      "direction": "response"
+    },
+    {
       "cbor": "a10fa0",
       "direction": "response"
     },
@@ -751,6 +767,18 @@
     },
     {
       "cbor": "a115a2006a73696d756c61746f72730156a102a100716950686f6e652031382050726f2e706e67",
+      "direction": "response"
+    },
+    {
+      "cbor": "a116a100a10083a100a200fa3f40000001fa3f800000a102a100183ca101a40019012c01fa0000000002fa3f00000003fa3e800000",
+      "direction": "response"
+    },
+    {
+      "cbor": "a116a100a20082a101a4001903e801fa3f80000002fa3f80000003fa3f000000a102a1001903e80100",
+      "direction": "response"
+    },
+    {
+      "cbor": "a116a0",
       "direction": "response"
     }
   ],

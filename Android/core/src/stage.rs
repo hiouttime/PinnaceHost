@@ -2,8 +2,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use pinnace_protocol::codec::{Controller, DisplayMode, ReceiverReport, StreamOptions, VideoCodec};
-use pinnace_protocol::rate::RateControl;
+use pinnace_protocol::codec::{
+    Controller, DisplayMode, DisplaySize, Integer, ReceiverReport, StreamOptions, StreamQuality, VideoCodec,
+};
+use pinnace_protocol::rate::{RateControl, frame_rate, picture_percent};
 use pinnace_host_common::{Cover, cover};
 use tokio::sync::watch;
 
@@ -13,17 +15,22 @@ use crate::platform::Platform;
 /// How long the device stays as a phone whose connection dropped left it, for it to come back to.
 const HOLD_TIME: Duration = Duration::from_secs(60);
 
+/// How long the bitrate stays low before the pictures get smaller or fewer.
+const LOW_TIME: Duration = Duration::from_secs(5);
+
 /// What a session hears from the stage.
 pub enum Told {
     /// Who operates the device now, as that session sees it.
     Controller(Controller),
+    /// What the video is sent as now.
+    Quality(StreamQuality),
     /// Someone at the device ended every session.
     Ended,
 }
 
 pub type Tell = Box<dyn Fn(Told) + Send>;
 
-/// Bits and frames a second: the most a phone asks for, or what the encoder runs at.
+/// Bits a second, and the most frames: what a phone asks for, or what the stream runs within.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rate {
     bitrate: u32,
@@ -38,6 +45,54 @@ impl Rate {
             bitrate: options.max_bitrate.0.clamp(1_000_000, 240_000_000) as u32,
             fps: options.max_fps.map_or(60, |fps| fps.0).clamp(1, 60) as u32,
         }
+    }
+}
+
+/// What of the picture a bitrate leaves room for. A new one needs a new encoder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shape {
+    fps: u32,
+    /// Of the display's size as `Platform::display` has it.
+    percent: u8,
+}
+
+impl Shape {
+    /// The shape that fits `rate`, coming from this one.
+    fn fitting(self, rate: Rate) -> Self {
+        let bitrate = rate.bitrate.into();
+        Shape {
+            fps: frame_rate(self.fps, bitrate, rate.fps),
+            // A phone that asks for only a few frames, as in Picture in Picture, leaves each bits enough.
+            percent: if rate.fps < 30 { self.percent } else { picture_percent(self.percent, bitrate) },
+        }
+    }
+}
+
+/// The running encoder.
+#[derive(Clone, Copy)]
+struct Stream {
+    codec: VideoCodec,
+    rate: Rate,
+    shape: Shape,
+    /// Since when the bitrate has been too low for `shape`.
+    low_since: Option<Instant>,
+}
+
+impl Stream {
+    /// The shape to run at `rate` in from `now` on. Smaller or fewer pictures look worse for longer than a short dip in
+    /// the network, and take a new encoder, so they wait until the bitrate has stayed low for `LOW_TIME`. Going back up
+    /// is at once, and so is a frame rate the phone doesn't want anymore.
+    fn follow(&mut self, rate: Rate, now: Instant) -> Shape {
+        let running = Shape { fps: self.shape.fps.min(rate.fps), ..self.shape };
+        let fitting = running.fitting(rate);
+        if fitting.fps >= running.fps && fitting.percent >= running.percent {
+            self.low_since = None;
+            return fitting;
+        }
+        if now.duration_since(*self.low_since.get_or_insert(now)) >= LOW_TIME {
+            return fitting;
+        }
+        Shape { fps: fitting.fps.max(running.fps), percent: fitting.percent.max(running.percent) }
     }
 }
 
@@ -62,8 +117,7 @@ pub struct Stage {
 struct Inner {
     viewers: HashMap<u64, Viewer>,
     controller: Option<u64>,
-    /// The stream's codec and rate while it runs.
-    stream: Option<(VideoCodec, Rate)>,
+    stream: Option<Stream>,
     /// Whether the running encoder was told to make no pictures.
     paused: bool,
     /// Whether the platform takes the device's sound.
@@ -152,7 +206,7 @@ impl Stage {
     ) -> Option<Joined> {
         let mut inner = self.inner();
         let codec = match inner.stream {
-            Some((codec, _)) => codecs.contains(&codec).then_some(codec)?,
+            Some(Stream { codec, .. }) => codecs.contains(&codec).then_some(codec)?,
             None => {
                 let hevc = self.platform.encodes_hevc();
                 codecs.iter().copied().find(|&codec| codec == VideoCodec::H264 || hevc)?
@@ -169,6 +223,8 @@ impl Stage {
         if inner.viewers.is_empty() {
             inner.mode = Some(mode);
         }
+        let lock = if self.platform.locked() { "locked" } else { "unlocked" };
+        log::info!("Client {id} came to the device, {lock}");
         let own = viewer.rate();
         inner.viewers.insert(id, viewer);
         self.listen(&mut inner);
@@ -178,7 +234,8 @@ impl Stage {
         // Each join starts a new encoder, whose first picture is a keyframe: a keyframe asked of the running one came
         // seconds late on a still screen, and the joining phone waited that long for its first picture.
         let rate = wanted(&inner).unwrap_or(own);
-        self.start(&mut inner, codec, rate);
+        let running = inner.stream.map_or(Shape { fps: rate.fps, percent: 100 }, |stream| stream.shape);
+        self.start(&mut inner, codec, rate, running.fitting(rate));
         self.keep(&mut inner);
         Some(Joined { codec, controller: controller_seen_by(&inner, id) })
     }
@@ -240,10 +297,10 @@ impl Stage {
         let Some(viewer) = inner.viewers.get(&id) else { return };
         let before = viewer.bitrate.bitrate();
         let step = viewer.bitrate.report(report, path_queue_ms);
-        if step.bitrate == before {
-            return;
+        if step.bitrate != before {
+            log::info!("Bitrate {} kbps: {}", step.bitrate / 1000, step.because);
         }
-        log::info!("Bitrate {} kbps: {}", step.bitrate / 1000, step.because);
+        // Also at the same bitrate, which may have been low for long enough now.
         self.drive(&mut inner);
     }
 
@@ -270,7 +327,9 @@ impl Stage {
 
     /// The platform started the encoder again by itself, as it does when the display turned.
     pub fn restarted(&self) {
-        restarted(&self.inner());
+        let inner = self.inner();
+        restarted(&inner);
+        self.tell_quality(&inner);
     }
 
     /// Shows the device as the operating phone asks, as when it changes how it shows it.
@@ -290,26 +349,49 @@ impl Stage {
         (viewer.key != key).then(|| viewer.name.clone())
     }
 
-    /// Runs the stream at the rate it is `wanted` at: a new bitrate applies at once, a new frame rate needs a new
-    /// encoder, which starts on a keyframe.
+    /// Runs the stream at the rate it is `wanted` at: a new bitrate applies at once, a new shape needs a new encoder,
+    /// which starts on a keyframe.
     fn drive(&self, inner: &mut Inner) {
         self.pace(inner);
-        let (Some(rate), Some((codec, running))) = (wanted(inner), inner.stream) else { return };
-        if rate == running {
+        let Some(rate) = wanted(inner) else { return };
+        let Some(stream) = &mut inner.stream else { return };
+        let shape = stream.follow(rate, Instant::now());
+        // On a full link the keyframe would only make the queue longer; `cleared` drives again.
+        if shape != stream.shape && !inner.paused {
+            log::info!("{} pictures a second at {}% from {} kbps on", shape.fps, shape.percent, rate.bitrate / 1000);
+            let codec = stream.codec;
+            return self.start(inner, codec, rate, shape);
+        }
+        if rate == stream.rate {
             return;
         }
-        if rate.fps != running.fps {
-            return self.start(inner, codec, rate);
-        }
-        inner.stream = Some((codec, rate));
+        stream.rate = rate;
         self.platform.set_bitrate(rate.bitrate);
+        self.tell_quality(inner);
     }
 
-    fn start(&self, inner: &mut Inner, codec: VideoCodec, rate: Rate) {
-        self.platform.start_stream(codec, rate.bitrate, rate.fps);
-        inner.stream = Some((codec, rate));
+    fn start(&self, inner: &mut Inner, codec: VideoCodec, rate: Rate, shape: Shape) {
+        self.platform.start_stream(codec, rate.bitrate, shape.fps, shape.percent);
+        inner.stream = Some(Stream { codec, rate, shape, low_since: None });
         inner.paused = false;
         restarted(inner);
+        self.tell_quality(inner);
+    }
+
+    /// Tells every session what the video is sent as. The platform's encoders take 8-bit 4:2:0 from a surface.
+    fn tell_quality(&self, inner: &Inner) {
+        let (Some(stream), Some(display)) = (inner.stream, self.platform.display()) else { return };
+        let size = display.at(stream.shape.percent);
+        for viewer in inner.viewers.values() {
+            (viewer.tell)(Told::Quality(StreamQuality {
+                bitrate: Integer(stream.rate.bitrate.into()),
+                fps: Integer(stream.shape.fps.into()),
+                full_chroma: false,
+                scale: size.scale,
+                hdr: false,
+                size: DisplaySize { width: Integer(size.width.into()), height: Integer(size.height.into()) },
+            }));
+        }
     }
 
     /// Has the encoder make no pictures while they can't get to the operating phone.
@@ -415,13 +497,13 @@ impl Stage {
 }
 
 /// The rate for the one stream every phone watches: the operating phone's, or while none operates, the slowest link's
-/// bitrate at the frame rate the stream has. `None` without a phone.
+/// bitrate within the frame rate the stream has. `None` without a phone.
 fn wanted(inner: &Inner) -> Option<Rate> {
     if let Some(viewer) = inner.controller.and_then(|id| inner.viewers.get(&id)) {
         return Some(viewer.rate());
     }
     let slowest = inner.viewers.values().map(Viewer::rate).min_by_key(|rate| rate.bitrate)?;
-    Some(Rate { fps: inner.stream.map_or(slowest.fps, |(_, running)| running.fps), ..slowest })
+    Some(Rate { fps: inner.stream.map_or(slowest.fps, |stream| stream.rate.fps), ..slowest })
 }
 
 /// Whether the encoder should wait: a picture not made costs nothing, while one made and dropped takes a keyframe to go
@@ -461,12 +543,15 @@ fn controller_seen_by(inner: &Inner, id: u64) -> Controller {
 
 #[cfg(test)]
 mod tests {
-    use pinnace_protocol::codec::Integer;
-
     use super::*;
 
     fn viewer(bitrate: u32, fps: u32) -> Viewer {
         Viewer::new("key".into(), "Phone".into(), Rate { bitrate, fps }, false, Box::new(|_| {}))
+    }
+
+    fn stream(bitrate: u32, fps: u32, percent: u8) -> Stream {
+        let shape = Shape { fps, percent };
+        Stream { codec: VideoCodec::Hevc, rate: Rate { bitrate, fps: 60 }, shape, low_since: None }
     }
 
     /// A quarter second of video that arrived later than the one before, over a link of `capacity`.
@@ -497,8 +582,39 @@ mod tests {
         let mut inner = Inner::default();
         inner.viewers.insert(1, viewer(3_000_000, 30));
         inner.viewers.insert(2, viewer(80_000_000, 60));
-        inner.stream = Some((VideoCodec::Hevc, Rate { bitrate: 10_000_000, fps: 60 }));
+        inner.stream = Some(stream(10_000_000, 60, 100));
         assert_eq!(wanted(&inner), Some(Rate { bitrate: 3_000_000, fps: 60 }));
+    }
+
+    #[test]
+    fn the_picture_shrinks_only_once_the_bitrate_has_stayed_low() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let rate = |bitrate| Rate { bitrate, fps: 60 };
+        let whole = Shape { fps: 60, percent: 100 };
+        let mut stream = stream(10_000_000, 60, 100);
+        assert_eq!(stream.follow(rate(600_000), at(0)), whole);
+        assert_eq!(stream.follow(rate(600_000), at(4)), whole);
+        // The dip was over before five seconds were, so the next one counts from its own start.
+        assert_eq!(stream.follow(rate(5_000_000), at(5)), whole);
+        assert_eq!(stream.follow(rate(600_000), at(6)), whole);
+        assert_eq!(stream.follow(rate(600_000), at(10)), whole);
+        assert_eq!(stream.follow(rate(600_000), at(11)), Shape { fps: 30, percent: 50 });
+    }
+
+    #[test]
+    fn the_picture_grows_back_at_once() {
+        let mut stream = stream(600_000, 30, 50);
+        let now = Instant::now();
+        assert_eq!(stream.follow(Rate { bitrate: 1_000_000, fps: 60 }, now), Shape { fps: 30, percent: 75 });
+        assert_eq!(stream.follow(Rate { bitrate: 5_000_000, fps: 60 }, now), Shape { fps: 60, percent: 100 });
+    }
+
+    #[test]
+    fn a_frame_rate_the_phone_asks_for_applies_at_once_and_keeps_the_size() {
+        let mut stream = stream(1_000_000, 30, 75);
+        let few = Rate { bitrate: 400_000, fps: 1 };
+        assert_eq!(stream.follow(few, Instant::now()), Shape { fps: 1, percent: 75 });
     }
 
     #[test]

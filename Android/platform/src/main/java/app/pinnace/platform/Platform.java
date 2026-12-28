@@ -18,8 +18,13 @@ import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The platform half of the Android host. The Rust host starts it with app_process as the shell user and talks to it
@@ -40,7 +45,7 @@ public final class Platform {
     static final byte LEAVE = 0x0A;
     static final byte UNLOCK = 0x0B;
     static final byte AUDIO = 0x0C;
-    static final byte ORIENT = 0x0D;
+    static final byte FIT = 0x0D;
     static final byte CLIPBOARD = 0x0E;
     static final byte KEEP = 0x0F;
     static final byte SLEEP = 0x10;
@@ -58,6 +63,10 @@ public final class Platform {
     static final byte TEXT_INPUT = 0x16;
     static final byte SOUND = 0x17;
     static final byte COPIED = 0x18;
+    static final byte FRONT = 0x1E;
+    static final byte PROMPT = 0x1F;
+    static final byte VIBRATING = 0x2B;
+    static final byte NETWORKS = 0x30;
 
     static final byte VERIFY = 0x20;
     static final byte PREVIEW = 0x21;
@@ -67,6 +76,13 @@ public final class Platform {
     static final byte OPEN = 0x25;
     static final byte SHOW = 0x26;
     static final byte CLOSE = 0x27;
+    static final byte APP_INFO = 0x28;
+    static final byte ANSWER_PROMPT = 0x29;
+    static final byte VIBRATIONS = 0x2A;
+    static final byte OWNER = 0x2C;
+    static final byte SHORTCUTS = 0x2D;
+    static final byte OPEN_SHORTCUT = 0x2E;
+    static final byte SETTLED = 0x2F;
 
     private static DataOutputStream out;
 
@@ -74,11 +90,17 @@ public final class Platform {
     private final Keyboard keyboard;
     private final Input input;
     private final Lock lock;
+    private final Prompt prompt;
     private final Audio audio;
     private final Clipboard clipboard;
     private final Launcher launcher;
     private final Power power;
+    private final Vibration vibration;
     private final ExecutorService asks = Executors.newCachedThreadPool();
+    /** Looks {@link #watch} takes at once, each counted down when it is done. */
+    private final BlockingQueue<CountDownLatch> looks = new LinkedBlockingQueue<>();
+    /** Whether a client watches the screen. */
+    private volatile boolean streaming;
 
     public static void main(String[] args) throws Exception {
         out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(FileDescriptor.out), 1 << 16));
@@ -86,13 +108,19 @@ public final class Platform {
         System.setOut(System.err);
         Looper.prepareMainLooper();
         Platform platform = new Platform(ShellContext.create());
-        // However the child ends, the device gets its own screen, rotation and keyboard back. The host gone shows
-        // first as a picture that can't be written, more often than as the end of its commands.
+        // However the child ends, the device gets its own screen, resolution, rotation and keyboard back. The host gone
+        // shows first as a picture that can't be written, more often than as the end of its commands.
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             platform.power.release();
-            platform.screen.restoreRotation();
             platform.keyboard.finish();
+            try {
+                platform.screen.restore();
+            } catch (Exception error) {
+                fail("restore", error);
+            }
         }, "restore"));
+        // A child that was killed didn't get to it.
+        platform.screen.restore();
         new Thread(platform::watch, "watch").start();
         new Thread(platform.power::follow, "power").start();
         new Thread(platform::read, "commands").start();
@@ -100,14 +128,17 @@ public final class Platform {
     }
 
     private Platform(ShellContext shell) throws Exception {
-        screen = new Screen();
+        screen = new Screen(shell);
         keyboard = new Keyboard();
         input = new Input(screen, keyboard);
         power = new Power(new Cover(screen, shell));
-        lock = new Lock(input, power);
+        lock = new Lock(shell, input, power);
         audio = new Audio(shell);
         clipboard = new Clipboard(shell);
-        launcher = new Launcher(shell);
+        launcher = new Launcher(shell, screen);
+        prompt = new Prompt(input, screen, launcher);
+        vibration = new Vibration();
+        new Networks(shell);
     }
 
     static Object service(String name, String type) throws Exception {
@@ -126,6 +157,15 @@ public final class Platform {
 
     static void copied(String text) {
         send(COPIED, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static void vibrating(boolean on) {
+        send(VIBRATING, yes(on));
+    }
+
+    /** A line for each physical network: its handle, a space and its interface. */
+    static void networks(String list) {
+        send(NETWORKS, list.getBytes(StandardCharsets.UTF_8));
     }
 
     static void fail(String what, Exception error) {
@@ -192,31 +232,75 @@ public final class Platform {
     }
 
     /**
-     * Reports the display's size, with whether HEVC encodes it, and the keyguard whenever either changes; when the
-     * display turns, the encoder starts again at its new size. The host is no use without them, so a failure here
-     * ends the process.
+     * Reports the size the display is encoded at, with whether HEVC encodes it and its percentage of the display's own,
+     * the keyguard, the app in front and the prompt for the device's owner whenever one changes; when the display's
+     * size does, or another takes its place, the encoder starts again on what is there now. The host is no use without
+     * them, so a failure here ends the process.
      */
     private void watch() {
+        int display = Screen.BUILT_IN;
+        int focused = Screen.BUILT_IN;
         int[] shown = null;
         int locked = -1;
+        // None yet: the first look always reports, the home screen too.
+        Optional<String> front = null;
+        int rotationLooks = 0;
+        Optional<String> asked = Optional.empty();
+        CountDownLatch look = null;
         try {
             while (true) {
-                int[] size = screen.videoSize();
-                if (!Arrays.equals(size, shown)) {
-                    boolean turned = shown != null;
-                    shown = size;
-                    byte hevc = (byte) (Screen.encodesHevc(size) ? 1 : 0);
-                    send(DISPLAY, ByteBuffer.allocate(9).putInt(size[0]).putInt(size[1]).put(hevc).array());
-                    if (turned) {
-                        screen.restart();
+                int now = lock.isLocked() ? 1 : 0;
+                int seen = screen.follow(now == 1);
+                if (seen != display) {
+                    // What the device is used for goes on there.
+                    launcher.carry(Screen.BUILT_IN, seen);
+                    display = seen;
+                    shown = null;
+                    // The notifications open on the display the system saw the focus move to, and a new one has it from
+                    // the start. So it moves there at the next look: at once, the system would take the two for none.
+                    launcher.focus(Screen.BUILT_IN);
+                    focused = Screen.BUILT_IN;
+                } else if (display != focused) {
+                    launcher.focus(display);
+                    focused = display;
+                }
+                Optional<String> app = launcher.front();
+                if (!app.equals(front)) {
+                    front = app;
+                    send(FRONT, app.map(launcher::describe).orElse(new byte[4]));
+                    // The system may put its rotation back only after the app is in front.
+                    rotationLooks = 2;
+                }
+                if (rotationLooks > 0) {
+                    rotationLooks--;
+                    if (screen.holdRotation()) {
+                        // Before the size is looked at, so the encoder doesn't start again for the way the app came up.
+                        Thread.sleep(500);
+                        continue;
                     }
                 }
-                int now = lock.isLocked() ? 1 : 0;
+                int[] own = screen.logicalSize();
+                if (!Arrays.equals(own, shown)) {
+                    shown = own;
+                    int[] size = screen.videoSize();
+                    byte hevc = (byte) (Screen.encodesHevc(size) ? 1 : 0);
+                    byte percent = (byte) Math.round(100f * size[0] / own[0]);
+                    send(DISPLAY, ByteBuffer.allocate(10).putInt(size[0]).putInt(size[1]).put(hevc).put(percent).array());
+                    screen.restart();
+                }
                 if (now != locked) {
                     locked = now;
-                    send(LOCK, new byte[] {(byte) now});
+                    send(LOCK, yes(now == 1), lock.owner());
                 }
-                Thread.sleep(500);
+                Optional<String> asking = prompt.look(streaming && now == 0);
+                if (!asking.equals(asked)) {
+                    asked = asking;
+                    send(PROMPT, yes(asked.isPresent()), yes(asked.isPresent() && Lock.isPattern()), asked.orElse("").getBytes(StandardCharsets.UTF_8));
+                }
+                if (look != null) {
+                    look.countDown();
+                }
+                look = looks.poll(500, TimeUnit.MILLISECONDS);
             }
         } catch (Exception error) {
             fail("watch", error);
@@ -253,12 +337,16 @@ public final class Platform {
     private void handle(byte kind, ByteBuffer body) throws Exception {
         switch (kind) {
             case START:
-                screen.start(body.get() != 0, body.getInt(), body.getInt());
+                streaming = true;
+                screen.start(body.get() != 0, body.getInt(), body.getInt(), body.get());
                 keyboard.start();
                 return;
             case STOP:
+                streaming = false;
                 screen.stop();
-                screen.restoreRotation();
+                // The app in front is there again when the next client comes, also after a lost connection.
+                launcher.carry(screen.shown(), Screen.BUILT_IN);
+                screen.restore();
                 keyboard.stop();
                 return;
             case KEYFRAME:
@@ -300,8 +388,17 @@ public final class Platform {
             case AUDIO:
                 audio.set(body.get() != 0);
                 return;
-            case ORIENT:
-                screen.orient(body.get() != 0);
+            case FIT:
+                if (body.remaining() > Float.BYTES) {
+                    screen.fit(body.getFloat(), body.getFloat(), body.getFloat());
+                    return;
+                }
+                launcher.carry(screen.shown(), Screen.BUILT_IN);
+                if (body.hasRemaining()) {
+                    screen.fit(body.getFloat());
+                } else {
+                    screen.restore();
+                }
                 return;
             case CLIPBOARD:
                 clipboard.put(utf8(body));
@@ -315,7 +412,7 @@ public final class Platform {
                 return;
             case HINT:
                 // The touch or press that asks for it was kept from the system, which would have woken the device.
-                input.press(KeyEvent.KEYCODE_WAKEUP);
+                input.press(KeyEvent.KEYCODE_WAKEUP, Screen.BUILT_IN);
                 power.hint(body.get());
                 return;
             case LOCK_NOW:
@@ -326,26 +423,51 @@ public final class Platform {
         }
     }
 
-    /** A key by its X11 keysym. A few of a device's own are no key on Android, but something done as they go down. */
     private void key(int keysym, boolean down) throws Exception {
-        switch (keysym) {
-            case 0x1008ff2d: // XF86ScreenSaver
-                if (down) {
-                    lock.lock();
-                }
-                return;
-            case 0x100811bc: // XF86NotificationCenter
-                if (down) {
-                    shell("cmd", "statusbar", "expand-notifications");
-                }
-                return;
-            case 0x10081243: // XF86ControlPanel
-                if (down) {
-                    shell("cmd", "statusbar", "expand-settings");
-                }
-                return;
-            default:
-                input.key(keysym, down);
+        Act act = act(keysym);
+        if (act == null) {
+            input.key(keysym, down);
+            return;
+        }
+        if (down) {
+            act.run();
+        }
+    }
+
+    private interface Act {
+        void run() throws Exception;
+    }
+
+    /** What is done as a key goes down, by its X11 keysym, for the few that are no key on Android; null for any other. */
+    private Act act(int keysym) {
+        int display = screen.shown();
+        boolean tablet = display != Screen.BUILT_IN;
+        return switch (keysym) {
+            // Escape, which clients cancel a prompt with.
+            case 0xff1b -> prompt.isShown() ? prompt::cancel : null;
+            // XF86HomePage
+            case 0x1008ff18 -> tablet ? launcher::goHome : null;
+            // XF86NotificationCenter and XF86ControlPanel. The command opens the built-in display's; the shortcut, that
+            // of the display in focus.
+            case 0x100811bc -> tablet
+                    ? () -> input.shortcut(KeyEvent.KEYCODE_N, display)
+                    : () -> shell("cmd", "statusbar", "expand-notifications");
+            case 0x10081243 -> tablet
+                    ? () -> input.shortcut(KeyEvent.KEYCODE_Q, display)
+                    : () -> shell("cmd", "statusbar", "expand-settings");
+            // Print. Past the focused editor, which would keep it.
+            case 0xff61 -> tablet
+                    ? () -> asks.execute(this::screenshot)
+                    : () -> input.press(KeyEvent.KEYCODE_SYSRQ, Screen.BUILT_IN);
+            default -> null;
+        };
+    }
+
+    private void screenshot() {
+        try {
+            screen.screenshot();
+        } catch (Exception error) {
+            fail("screenshot", error);
         }
     }
 
@@ -360,7 +482,7 @@ public final class Platform {
                 case VERIFY:
                     return yes(lock.verify(utf8(body)));
                 case PREVIEW:
-                    return screen.preview();
+                    return lock.isLocked() ? screen.wallpaper() : screen.preview();
                 case LAUNCHER:
                     return launcher.contents(screen.logicalSize());
                 case ICON:
@@ -374,6 +496,25 @@ public final class Platform {
                 case CLOSE:
                     // Without a task, the one in front.
                     return yes(body.hasRemaining() ? launcher.close(body.getInt()) : launcher.closeFront());
+                case APP_INFO:
+                    return launcher.appInfo();
+                case ANSWER_PROMPT:
+                    return yes(prompt.answer(utf8(body)));
+                case VIBRATIONS:
+                    return vibration.dump().getBytes(StandardCharsets.UTF_8);
+                case OWNER:
+                    return lock.owner();
+                case SHORTCUTS:
+                    return launcher.shortcuts(body.getInt());
+                case OPEN_SHORTCUT:
+                    return launcher.openShortcut(utf8(body));
+                case SETTLED:
+                    // After the look the host has the display's size, and what was in front is on it.
+                    CountDownLatch look = new CountDownLatch(1);
+                    looks.add(look);
+                    look.await();
+                    launcher.awaitDrawn();
+                    return yes(true);
                 default:
                     throw new IllegalArgumentException("unknown kind");
             }

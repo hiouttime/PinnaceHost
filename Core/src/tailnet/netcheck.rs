@@ -21,6 +21,7 @@ use super::derp::{DerpMap, DerpNode};
 use super::peer::remember_mapping;
 use super::probe::local_lan_endpoints;
 use super::TailnetNode;
+use crate::transport::link::changes;
 
 /// Every region is measured this often, besides when the network changes or the map does.
 const ROUND_INTERVAL: Duration = Duration::from_secs(180);
@@ -50,6 +51,7 @@ impl TailnetNode {
     /// moves the home to the fastest when it is clearly faster.
     pub(super) async fn run_netcheck_loop(self: Arc<Self>, mut answers: mpsc::Receiver<StunAnswer>) {
         let mut closed = self.closed.subscribe();
+        let mut changes = changes();
         let mut history = VecDeque::with_capacity(HISTORY_ROUNDS);
         let mut next_round = Instant::now() + ROUND_INTERVAL;
         loop {
@@ -62,6 +64,7 @@ impl TailnetNode {
                 }
                 () = self.netcheck_notify.notified() => true,
                 () = tokio::time::sleep(NETWORK_POLL) => false,
+                _ = changes.changed() => false,
             };
             let moved = self.refresh_lan();
             if moved {
@@ -152,13 +155,18 @@ impl TailnetNode {
     }
 
     /// Homes on the fastest region of `latencies` when `choose_home` says to: connects its DERP, tells the old home's
-    /// DERP it is no longer preferred, and advertises the new home.
+    /// DERP it is no longer preferred, and advertises the new home. The map's pick, which stood in until now, gets no
+    /// head start: it may be the region farthest away.
     fn rehome(&self, latencies: &BTreeMap<u16, Duration>) {
         let (home, change) = {
             let mut st = self.lock_overlay();
             let old = st.preferred_derp;
-            let home = choose_home(old, latencies);
-            if home == old || !st.derp_map.regions.contains_key(&home) {
+            let home = choose_home(if st.home_measured { old } else { 0 }, latencies);
+            if !st.derp_map.regions.contains_key(&home) {
+                return;
+            }
+            st.home_measured = true;
+            if home == old {
                 return;
             }
             st.preferred_derp = home;
@@ -226,7 +234,7 @@ fn best_recent(history: &VecDeque<BTreeMap<u16, Duration>>) -> BTreeMap<u16, Dur
 }
 
 /// The fastest region of `latencies`; but `current` while it answers and the fastest isn't a third faster, so the home
-/// doesn't flap between regions about as far. `current` too when none answered.
+/// doesn't flap between regions about as far. `current` too when none answered. A `current` of 0 is no home yet.
 fn choose_home(current: u16, latencies: &BTreeMap<u16, Duration>) -> u16 {
     let Some((&fastest, &best)) = latencies.iter().min_by_key(|(region, rtt)| (**rtt, **region)) else {
         return current;
@@ -343,7 +351,7 @@ mod tests {
             "5": { "RegionID": 5, "Nodes": [{ "HostName": "", "IPv4": "" }] }
         }}))
         .unwrap();
-        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), vec![None], None).unwrap();
+        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), [vec![None], vec![None]]).unwrap();
         node.lock_overlay().derp_map = map;
         let mut targets = node.stun_targets().await;
         targets.sort_unstable();
@@ -363,7 +371,7 @@ mod tests {
         }}))
         .unwrap();
         let udp4 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), vec![Some(udp4)], None).unwrap();
+        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), [vec![Some(udp4)], vec![None]]).unwrap();
         {
             let mut st = node.lock_overlay();
             st.derp_map = map;
@@ -381,11 +389,34 @@ mod tests {
         node.close();
     }
 
+    /// Behind a VPN every region is far, and Tokyo isn't a third faster than New York, which the map's pick had us in.
+    #[tokio::test]
+    async fn the_first_round_takes_the_fastest_region_and_later_ones_only_a_clearly_faster_one() {
+        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), [vec![None], vec![None]]).unwrap();
+        {
+            let mut st = node.lock_overlay();
+            st.derp_map = serde_json::from_value(serde_json::json!({ "Regions": {
+                "1": { "RegionID": 1, "Nodes": [{ "IPv4": "127.0.0.1", "DERPPort": 9 }] },
+                "7": { "RegionID": 7, "Nodes": [{ "IPv4": "127.0.0.1", "DERPPort": 9 }] }
+            }}))
+            .unwrap();
+            st.preferred_derp = 1;
+        }
+        let home_after = |latencies: &[(u16, u64)]| {
+            node.rehome(&ms(latencies));
+            node.lock_overlay().preferred_derp
+        };
+        assert_eq!(home_after(&[(1, 548), (7, 404)]), 7);
+        assert_eq!(home_after(&[(1, 404), (7, 548)]), 7);
+        assert_eq!(home_after(&[(1, 300), (7, 548)]), 1);
+        node.close();
+    }
+
     /// Leaving a network takes its LAN endpoints and the mappings seen from it. The advertised list has the mappings
     /// first, and a mapping that is one of the LAN endpoints is listed once, as LAN.
     #[tokio::test]
     async fn a_network_change_forgets_the_mappings_seen_on_the_old_one() {
-        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), vec![None], None).unwrap();
+        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), [vec![None], vec![None]]).unwrap();
         let v6: SocketAddr = "[2408:8352:611:3fd1::ce2]:2222".parse().unwrap();
         {
             let mut st = node.lock_overlay();

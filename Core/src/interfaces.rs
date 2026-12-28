@@ -2,15 +2,24 @@
 
 use std::net::IpAddr;
 
+/// What a link runs over, what costs nothing to use first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Medium {
+    Wired,
+    Wifi,
+    #[default]
+    Unknown,
+    /// A phone's own data, or the hotspot of one.
+    Cellular,
+}
+
 /// One address of one interface.
 #[derive(Clone, Debug)]
 pub(crate) struct Interface {
     /// The system's name for the interface: `en0` on a Mac, the adapter's name for people (`Ethernet`, `Wi-Fi`) on
     /// Windows.
     pub name: String,
-    /// The interface's index, for scoping a socket to it; only Windows and Android read it from here, the others ask by
-    /// name.
-    #[cfg_attr(not(any(windows, target_os = "android")), allow(dead_code))]
+    /// The interface's index, for scoping a socket to it.
     pub index: Option<u32>,
     pub ip: IpAddr,
     /// The mask of the subnet an IPv4 address is in; only Android reads it.
@@ -19,6 +28,16 @@ pub(crate) struct Interface {
     pub netmask: Option<std::net::Ipv4Addr>,
     /// Turned on and carrying traffic.
     pub running: bool,
+    pub medium: Medium,
+    /// The bits per second the link runs at now, as it settled with its other end; 0 when the system doesn't tell.
+    pub rate: u64,
+}
+
+impl Interface {
+    /// What `rate` comes to for data: a Wi-Fi sends one way at a time, and waits between packets.
+    pub(crate) fn speed(&self) -> u64 {
+        if self.medium == Medium::Wifi { self.rate / 2 } else { self.rate }
+    }
 }
 
 /// Interfaces that carry a tunnel, an overlay (Tailscale has its own way), a virtual machine's network, a Thunderbolt
@@ -70,9 +89,18 @@ fn is_virtual_adapter(name: &str) -> bool {
 pub(crate) fn all() -> Vec<Interface> {
     use nix::net::if_::InterfaceFlags;
     let Ok(addresses) = nix::ifaddrs::getifaddrs() else { return Vec::new() };
+    let addresses: Vec<_> = addresses.collect();
     addresses
+        .iter()
         .filter_map(|ifa| {
             let ip = ifa.address.as_ref().and_then(sockaddr_ip)?;
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            let rate = {
+                let same = addresses.iter().filter(|other| other.interface_name == ifa.interface_name);
+                same.map(|other| other.baudrate)
+            };
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            let rate = std::iter::empty::<u32>();
             Some(Interface {
                 index: nix::net::if_::if_nametoindex(ifa.interface_name.as_str()).ok(),
                 ip,
@@ -81,10 +109,43 @@ pub(crate) fn all() -> Vec<Interface> {
                     IpAddr::V6(_) => None,
                 }),
                 running: ifa.flags.contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING),
-                name: ifa.interface_name,
+                medium: medium(&ifa.interface_name, ip),
+                rate: rate.max().unwrap_or(0).into(),
+                name: ifa.interface_name.clone(),
             })
         })
         .collect()
+}
+
+/// What the interface called `name`, which has the address `ip`, runs over; a tunnel, on Apple's systems, over what the
+/// link below it does.
+#[cfg(unix)]
+fn medium(name: &str, ip: IpAddr) -> Medium {
+    if is_iphone_hotspot(ip) {
+        return Medium::Cellular;
+    }
+    // The IFRTYPE_FUNCTIONAL_* of <net/if.h>.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    match nix::ifaddrs::functional_type(name) {
+        Ok(2) => return Medium::Wired,
+        Ok(3) => return Medium::Wifi,
+        Ok(5) => return Medium::Cellular,
+        _ => {}
+    }
+    // Android tells an app no more than the name.
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.trim_start_matches("v4-").starts_with(prefix));
+    match () {
+        () if starts(&["pdp_ip", "rmnet", "ccmni", "wwan"]) => Medium::Cellular,
+        () if starts(&["wlan"]) => Medium::Wifi,
+        () if starts(&["eth"]) => Medium::Wired,
+        () => Medium::Unknown,
+    }
+}
+
+/// Whether `ip` is one an iPhone gives those on its hotspot, always out of this subnet: over Wi-Fi or a cable, what is
+/// sent there goes out by its cellular data.
+fn is_iphone_hotspot(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(ip) if matches!(ip.octets(), [172, 20, 10, 0..16]))
 }
 
 #[cfg(unix)]
@@ -99,15 +160,29 @@ fn sockaddr_ip(address: &nix::sys::socket::SockaddrStorage) -> Option<IpAddr> {
 /// is taken as running too. A point-to-point adapter, which is how a VPN's shows, counts as virtual: it is left out.
 #[cfg(windows)]
 pub(crate) fn all() -> Vec<Interface> {
+    use ipconfig::IfType;
     let Ok(adapters) = if_addrs::get_if_addrs() else { return Vec::new() };
+    let links = ipconfig::get_adapters().unwrap_or_default();
     adapters
         .into_iter()
         .filter(|adapter| !adapter.is_p2p())
-        .map(|adapter| Interface {
-            index: adapter.index,
-            ip: adapter.ip(),
-            running: adapter.is_oper_up(),
-            name: adapter.name,
+        .map(|adapter| {
+            let link = links.iter().find(|link| link.adapter_name() == adapter.adapter_name);
+            Interface {
+                index: adapter.index,
+                ip: adapter.ip(),
+                running: adapter.is_oper_up(),
+                medium: match link.map(ipconfig::Adapter::if_type) {
+                    _ if is_iphone_hotspot(adapter.ip()) => Medium::Cellular,
+                    Some(IfType::EthernetCsmacd) => Medium::Wired,
+                    Some(IfType::Ieee80211) => Medium::Wifi,
+                    // A cellular modem's and a tunnel's are among those the crate has no name for.
+                    _ => Medium::Unknown,
+                },
+                // An adapter that is down gives all ones.
+                rate: link.map_or(0, |link| link.transmit_link_speed().min(link.receive_link_speed())).min(1 << 40),
+                name: adapter.name,
+            }
         })
         .collect()
 }

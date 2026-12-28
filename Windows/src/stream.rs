@@ -15,8 +15,9 @@ use pinnace_protocol::rate::{RateControl, frame_rate};
 use pinnace_ffi::{Connection, Frame};
 use tokio::sync::mpsc;
 
-use crate::capture::{Duplicator, Next, Picture, Stage};
+use crate::capture::{Duplicator, Next, Stage};
 use crate::encode::{VideoEncoder, Wanted};
+use crate::gpu::Converter;
 
 /// The clock a video packet's `sentAt` is on (section 7): microseconds since the host started.
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -117,7 +118,7 @@ fn run(config: Config, shared: &Shared) {
     let mut max_bitrate = shared.max_bitrate.load(Ordering::Relaxed);
     let wanted = Wanted {
         codec: config.codec,
-        monitor: (stage.width, stage.height),
+        stage,
         fps: config.max_fps,
         max_bitrate,
     };
@@ -151,7 +152,6 @@ fn run(config: Config, shared: &Shared) {
     );
     (config.on_quality)(quality(encoder.bitrate(), fps));
 
-    let mut picture = encoder.picture();
     let mut has_picture = false;
     // A new picture came that hasn't been encoded yet.
     let mut dirty = false;
@@ -169,7 +169,7 @@ fn run(config: Config, shared: &Shared) {
             // A duplication is of the desktop taking input: the lock screen's or a UAC prompt's while they show, when
             // the host may reach them.
             crate::input_desktop::follow();
-            match Duplicator::new(stage) {
+            match Duplicator::new(stage, encoder.converter().map(Converter::device)) {
                 Ok(new) => {
                     duplicator = Some(new);
                     if let Some(rate) = &rate {
@@ -180,11 +180,16 @@ fn run(config: Config, shared: &Shared) {
                     // taken after the duplication began so that no change falls between the two. The phone gets it as
                     // a keyframe.
                     if let Some(bgra) = crate::preview::grab(stage, width as u32, height as u32) {
-                        picture.fill(&Picture { bgra: &bgra, pitch: width * 4, width, height });
+                        if let Err(error) = encoder.load_screenshot(bgra) {
+                            return (config.on_failure)(format!("the screen's picture can't be converted: {error}"));
+                        }
                         has_picture = true;
                         dirty = true;
                     }
                     shared.keyframe.store(true, Ordering::Relaxed);
+                }
+                Err(error) if encoder.converter().is_some_and(Converter::lost) => {
+                    return (config.on_failure)(format!("the GPU was reset: {error}"));
                 }
                 Err(error) => {
                     // The secure desktop (UAC, the lock screen) can't be captured; it ends, and the picture comes back.
@@ -201,11 +206,8 @@ fn run(config: Config, shared: &Shared) {
         let now = Instant::now();
         let wait = if dirty { next_due.saturating_duration_since(now) } else { interval.max(Duration::from_millis(50)) };
         let changed = screen.next(wait.as_millis().clamp(1, 100) as u32, |next| match next {
-            Next::Picture(captured) => {
-                picture.fill(&captured);
-                true
-            }
-            Next::Unchanged => false,
+            Next::Picture(captured) => encoder.load(captured).map(|()| true),
+            Next::Unchanged => Ok(false),
         });
         if let Some(png) = screen.pointer.take() {
             (config.on_pointer)(png);
@@ -284,7 +286,7 @@ fn run(config: Config, shared: &Shared) {
         let keyframe = shared.keyframe.swap(false, Ordering::Relaxed);
         dirty = false;
         next_due = Instant::now() + interval;
-        let encoded = match encoder.encode(&picture, keyframe) {
+        let encoded = match encoder.encode(keyframe) {
             Ok(Some(encoded)) => encoded,
             Ok(None) => {
                 if keyframe {

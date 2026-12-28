@@ -19,6 +19,7 @@ mod driver;
 #[cfg(test)]
 mod e2e;
 mod encode;
+mod gpu;
 mod hardware;
 mod hub;
 mod i18n;

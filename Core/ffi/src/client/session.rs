@@ -463,7 +463,7 @@ mod tests {
     }
 
     fn user() -> HostUser {
-        HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into() }
+        HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), pattern: false }
     }
 
     fn hello() -> ControlResponse {

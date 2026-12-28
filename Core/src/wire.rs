@@ -49,8 +49,8 @@ pub const PING_AFTER: Duration = Duration::from_secs(15);
 /// An end that has received no frame for this long may take the connection for dead.
 pub const DEAD_AFTER: Duration = Duration::from_secs(45);
 /// `PING_AFTER` and `DEAD_AFTER` in the `session` phase, where a lost connection shows as a frozen picture.
-pub const SESSION_PING_AFTER: Duration = Duration::from_secs(2);
-pub const SESSION_DEAD_AFTER: Duration = Duration::from_secs(6);
+pub const SESSION_PING_AFTER: Duration = Duration::from_secs(1);
+pub const SESSION_DEAD_AFTER: Duration = Duration::from_secs(4);
 pub const DATAGRAM_HEADER_LEN: usize = 5;
 /// The whole datagram, header included.
 pub const MAX_DATAGRAM: usize = 1200;

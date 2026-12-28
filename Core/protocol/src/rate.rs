@@ -19,6 +19,13 @@ pub const MINIMUM_BITRATE: i64 = 400_000;
 /// following them alone, the bitrate would fill it again every few seconds.
 const REMEMBERED: Duration = Duration::from_secs(20);
 
+/// How soon after a full link cleared it fills again when it carries less than the bitrate. Wi-Fi stands still for a
+/// tenth of a second now and then, which fills a link that carries the bitrate well too, but only that once.
+const REFILLS_WITHIN: Duration = Duration::from_secs(1);
+
+/// The smallest frame whose time across the link tells its speed, as the phones time them.
+const TIMED_BYTES: i64 = 16_000;
+
 /// What a stream starts at while the phone allows `max`: 10 Mbps, climbing from there as the link shows room. A start well
 /// under what a link carries keeps the first picture from queueing on a slow one before the first report can cut it.
 /// Until the link is measured, motion without a queue doubles the bitrate each report, so a LAN reaches its ceiling
@@ -34,6 +41,19 @@ pub fn initial_bitrate(max: i64) -> i64 {
 pub fn frame_rate(fps: u32, bitrate: i64, max_fps: u32) -> u32 {
     let fast = bitrate >= if fps == 60 { 2_500_000 } else { 3_000_000 };
     max_fps.min(if fast { 60 } else { 30 })
+}
+
+/// How much of the display's size to send at `bitrate`, in percent, sending `percent` now: below 1.5 Mbps 75, below
+/// 700 kbps 50, so each pixel keeps bits enough. It goes back up only at 2 Mbps and 1 Mbps, so a bitrate around a line
+/// doesn't move it each report. The Mac host's `ScreenStreamer` keeps to the same lines.
+pub fn picture_percent(percent: u8, bitrate: i64) -> u8 {
+    let whole = if percent == 100 { 1_500_000 } else { 2_000_000 };
+    let most = if percent >= 75 { 700_000 } else { 1_000_000 };
+    match bitrate {
+        bitrate if bitrate >= whole => 100,
+        bitrate if bitrate >= most => 75,
+        _ => 50,
+    }
 }
 
 /// Where a report or a new ceiling took the bitrate, and why, for the log.
@@ -91,7 +111,8 @@ impl RateControl {
 
 impl RateControl {
     /// `bytes` arrived in `took` while the host held its encoder up for a full link (the Android host does). Nothing
-    /// joined them meanwhile, so that is what the link carries, known before a report shows the queue.
+    /// joined them meanwhile, so that is what the link carries, known before a report shows the queue. The bitrate
+    /// follows once the link fills again right after (`REFILLS_WITHIN`).
     pub fn drained(&self, bytes: i64, took: Duration) -> RateStep {
         self.rate().drained(bytes, took, Instant::now())
     }
@@ -109,13 +130,15 @@ struct Rate {
     /// The sender's round trips above the path's shortest, of the same two reports.
     queues: (i64, i64),
     /// What the link carries steadily, 70% of its speed, as the last twelve reports that showed it did, about three
-    /// seconds of motion.
-    links: Vec<i64>,
+    /// seconds of motion, each with when it did.
+    links: Vec<(i64, Instant)>,
     /// The largest packet sent since the last report.
     largest: i64,
     measured: bool,
     last_cut: Option<Instant>,
-    /// What the link carried when it last filled up, and when that was.
+    /// What the link carried when it last cleared after filling up, and when that was.
+    cleared: Option<(i64, Instant)>,
+    /// What the link carried when filling up last cut the bitrate, and when that was.
     filled: Option<(i64, Instant)>,
     restarted: Instant,
 }
@@ -131,6 +154,7 @@ impl Rate {
             largest: 0,
             measured: false,
             last_cut: None,
+            cleared: None,
             filled: None,
             restarted: now,
         }
@@ -143,12 +167,21 @@ impl Rate {
     }
 
     fn drained(&mut self, bytes: i64, took: Duration, now: Instant) -> RateStep {
-        if bytes < 16_000 || took < Duration::from_millis(10) {
+        if bytes < TIMED_BYTES || took < Duration::from_millis(10) {
             return self.change(self.bitrate, "a queue gone too fast to time".into(), false);
         }
         let carried = bytes * 8_000_000 / took.as_micros() as i64;
+        let earlier = self
+            .cleared
+            .replace((carried, now))
+            .filter(|(_, at)| now.duration_since(*at).saturating_sub(took) < REFILLS_WITHIN);
+        let Some((earlier, _)) = earlier else {
+            return self.change(self.bitrate, "a link that filled up once".into(), false);
+        };
+        // The link also stands still halfway through, which makes it look slower than it is, never faster.
+        let carried = carried.max(earlier);
         let steady = carried * 7 / 10;
-        let because = format!("a full link carried {} kbps", carried / 1000);
+        let because = format!("a link filled up again carried {} kbps", carried / 1000);
         // One picture far larger than the others fills a link that carries the bitrate well.
         if steady >= self.bitrate {
             return self.change(self.bitrate, because, false);
@@ -161,13 +194,15 @@ impl Rate {
     fn report(&mut self, report: &ReceiverReport, path_queue: Option<i64>, now: Instant) -> RateStep {
         let link = report.capacity.map(|capacity| capacity.0 * 7 / 10);
         if let Some(link) = link {
-            self.links.push(link);
+            self.links.push((link, now));
             self.links.drain(..self.links.len().saturating_sub(12));
         }
         let largest = std::mem::take(&mut self.largest);
         // The frames a restarted capture held up arrive late without the network being at fault, and a few small
-        // frames held up by a busy phone or host come late without any queue, which would hold more than they do.
-        if now.duration_since(self.restarted) <= Duration::from_secs(1) || report.bytes.0 < 16_000 {
+        // frames held up by a busy phone or host come late without any queue, which would hold more than they do: at a
+        // low bitrate, half of what it sends in a quarter second.
+        let enough = TIMED_BYTES.min(self.bitrate / 64);
+        if now.duration_since(self.restarted) <= Duration::from_secs(1) || report.bytes.0 < enough {
             return self.change(self.bitrate, "a report without enough video to judge by".into(), false);
         }
         let delay = report.queue_delay.0;
@@ -216,10 +251,7 @@ impl Rate {
         // `links`, which keeps most frames within their spread when the link dips, and holds for a move under a
         // tenth. It goes down by at most half a report, and up by a quarter: a burst can show far more than the link
         // carries (202 Mbps one second, about 6 Mbps two seconds later).
-        if let Some(link) = link {
-            let mut links = self.links.clone();
-            links.sort_unstable();
-            let steady = links[links.len() / 3];
+        if let (Some(link), Some(steady)) = (link, lower_third(self.links.iter().map(|(link, _)| *link))) {
             let followed = steady.max(self.bitrate / 2).min(self.bitrate * 5 / 4).min(ceiling);
             let target = if (followed - self.bitrate).abs() < self.bitrate / 10 { self.bitrate } else { followed };
             let because = format!("the link showed {} kbps, steadily {} kbps", link / 1000, steady / 1000);
@@ -233,8 +265,20 @@ impl Rate {
         // frames show nothing, and climbing on them lifted the bitrate a quarter a report until the next scroll's
         // speed cut it by a third.
         let delivered = report.bytes.0 * 8000 / report.milliseconds.0.max(1);
-        let room =
-            if self.measured { largest >= self.bitrate / 3000 && largest >= 16_000 } else { delivered >= self.bitrate / 10 };
+        // A bitrate cut low makes only frames too small to time, and would stay there. Motion that fills it without a
+        // queue climbs back, as far as the link showed lately.
+        let recent = self.links.iter().filter(|(_, at)| now.duration_since(*at) < REMEMBERED).map(|(link, _)| *link);
+        let shown = lower_third(recent).filter(|_| largest < TIMED_BYTES && delivered >= self.bitrate * 3 / 4);
+        if let Some(steady) = shown {
+            let target = (self.bitrate * 5 / 4).min(steady).min(ceiling).max(self.bitrate);
+            let because = format!("video filled it without a queue, and the link showed {} kbps", steady / 1000);
+            return self.change(target, because, false);
+        }
+        let room = if self.measured {
+            largest >= self.bitrate / 3000 && largest >= TIMED_BYTES
+        } else {
+            delivered >= self.bitrate / 10
+        };
         let because = match (room, self.measured) {
             (false, _) => "nothing to go by".into(),
             (true, true) => format!("a {} KB frame crossed too fast to time", largest >> 10),
@@ -251,6 +295,13 @@ impl Rate {
         self.measured |= measures;
         step
     }
+}
+
+/// The highest of the lower third of `links`; `None` without any.
+fn lower_third(links: impl Iterator<Item = i64>) -> Option<i64> {
+    let mut links: Vec<i64> = links.collect();
+    links.sort_unstable();
+    links.get(links.len() / 3).copied()
 }
 
 #[cfg(test)]
@@ -313,13 +364,15 @@ mod tests {
     }
 
     #[test]
-    fn a_full_link_cuts_at_once_and_is_remembered() {
+    fn a_link_that_fills_again_cuts_and_is_remembered() {
         let start = Instant::now();
         let mut rate = Rate::new(150_000_000, start);
         rate.bitrate = 25_000_000;
         let filled = start + Duration::from_secs(2);
         // 150 KB in 60 ms are 20 Mbps, of which the bitrate keeps to 70%.
-        assert_eq!(rate.drained(150_000, Duration::from_millis(60), filled).bitrate, 14_000_000);
+        let took = Duration::from_millis(60);
+        assert_eq!(rate.drained(150_000, took, filled - Duration::from_millis(300)).bitrate, 25_000_000);
+        assert_eq!(rate.drained(150_000, took, filled).bitrate, 14_000_000);
         // Bursts show 200 Mbps, but the bitrate stays under what the link carried.
         for tick in 1..79 {
             let now = filled + Duration::from_millis(250 * tick);
@@ -336,10 +389,47 @@ mod tests {
         let start = Instant::now();
         let mut rate = Rate::new(150_000_000, start);
         rate.bitrate = 40_000_000;
-        assert_eq!(rate.drained(40_000, Duration::from_millis(100), start).bitrate, 20_000_000);
+        let took = Duration::from_millis(100);
+        rate.drained(40_000, took, start);
+        assert_eq!(rate.drained(40_000, took, start + Duration::from_millis(500)).bitrate, 20_000_000);
         // Above what it carried then, so the link was only standing still if nothing fills it again.
         let now = start + Duration::from_secs(3);
         assert_eq!(rate.report(&report(1_000_000, 0, Some(200_000_000)), None, now).bitrate, 25_000_000);
+    }
+
+    #[test]
+    fn a_link_that_only_stood_still_cuts_nothing() {
+        let start = Instant::now();
+        let mut rate = Rate::new(150_000_000, start);
+        rate.bitrate = 20_000_000;
+        let took = Duration::from_millis(150);
+        assert_eq!(rate.drained(40_000, took, start).bitrate, 20_000_000);
+        assert_eq!(rate.drained(40_000, took, start + Duration::from_secs(3)).bitrate, 20_000_000);
+        // Once more right after, but it carried 40 Mbps the time before.
+        let fast = start + Duration::from_secs(6);
+        rate.drained(200_000, Duration::from_millis(40), fast);
+        assert_eq!(rate.drained(40_000, took, fast + Duration::from_millis(500)).bitrate, 20_000_000);
+    }
+
+    #[test]
+    fn a_bitrate_cut_low_climbs_back_to_what_the_link_showed() {
+        let start = Instant::now();
+        let mut rate = Rate::new(150_000_000, start);
+        let mut now = start + Duration::from_secs(2);
+        rate.report(&report(100_000, 0, Some(10_000_000)), None, now);
+        rate.bitrate = MINIMUM_BITRATE;
+        let mut next = |bytes| {
+            now += Duration::from_millis(250);
+            rate.report(&report(bytes, 0, None), None, now).bitrate
+        };
+        // A still screen's small frames climb nothing.
+        assert_eq!(next(7_000), 400_000);
+        assert_eq!(next(12_500), 500_000);
+        assert_eq!((0..20).map(|_| next(200_000)).last(), Some(7_000_000));
+        // Nor does motion once that was too long ago.
+        now += REMEMBERED;
+        rate.bitrate = MINIMUM_BITRATE;
+        assert_eq!(rate.report(&report(12_500, 0, None), None, now).bitrate, 400_000);
     }
 
     #[test]
@@ -395,5 +485,17 @@ mod tests {
         assert_eq!(frame_rate(30, 2_800_000, 60), 30);
         assert_eq!(frame_rate(60, 2_800_000, 60), 60);
         assert_eq!(frame_rate(30, 8_000_000, 50), 50);
+    }
+
+    #[test]
+    fn the_picture_shrinks_with_the_bitrate_and_grows_back_later() {
+        assert_eq!(picture_percent(100, 1_500_000), 100);
+        assert_eq!(picture_percent(100, 1_400_000), 75);
+        assert_eq!(picture_percent(75, 1_900_000), 75);
+        assert_eq!(picture_percent(75, 2_000_000), 100);
+        assert_eq!(picture_percent(75, 600_000), 50);
+        assert_eq!(picture_percent(50, 900_000), 50);
+        assert_eq!(picture_percent(50, 1_000_000), 75);
+        assert_eq!(picture_percent(50, 8_000_000), 100);
     }
 }

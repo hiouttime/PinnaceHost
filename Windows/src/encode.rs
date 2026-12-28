@@ -1,6 +1,8 @@
 //! Pictures to video: BGRA to 4:2:0 YUV at the size the stream goes out at, then the GPU's own encoder through Media
-//! Foundation (`hardware`), H.264 or HEVC, or OpenH264 in software, H.264 only, where the GPU has none. Either way the
-//! output is the length-prefixed units a video packet carries, a keyframe's parameter sets first (section 7).
+//! Foundation (`hardware`), H.264 or HEVC, or OpenH264 in software, H.264 only, where the GPU has none. The GPU that
+//! draws the screen converts its pictures too (`gpu`) when it can encode them as they are; otherwise they come through
+//! memory, converted here. Either way the output is the length-prefixed units a video packet carries, a keyframe's
+//! parameter sets first (section 7).
 
 use openh264::OpenH264API;
 use openh264::encoder::{
@@ -10,7 +12,8 @@ use openh264::formats::YUVSource;
 use pinnace_protocol::codec::VideoCodec;
 use pinnace_protocol::rate::{MINIMUM_BITRATE, initial_bitrate};
 
-use crate::capture::Picture;
+use crate::capture::{Captured, Picture, Stage};
+use crate::gpu::Converter;
 use crate::hardware;
 
 /// One picture in 4:2:0 YUV: the luma plane, then either both chroma planes (I420, for OpenH264) or their samples
@@ -257,9 +260,13 @@ pub fn choose_codec(offered: &[VideoCodec]) -> Option<(VideoCodec, String)> {
     None
 }
 
+/// Each with the newest picture, as it takes it.
 enum Engine {
-    Hardware(hardware::Encoder),
-    Software(H264),
+    /// The pictures never leave the GPU.
+    Gpu(hardware::Encoder, Converter),
+    /// The GPU's encoder, fed from memory.
+    Hardware(hardware::Encoder, Yuv420),
+    Software(H264, Yuv420),
 }
 
 /// One stream's encoder, the GPU's or OpenH264.
@@ -271,11 +278,11 @@ pub struct VideoEncoder {
     bitrate: u32,
 }
 
-/// What a stream asks of its encoder: the codec the session named, the monitor's size, and the phone's most frames a
-/// second and bits per second.
+/// What a stream asks of its encoder: the codec the session named, the monitor, and the phone's most frames a second
+/// and bits per second.
 pub struct Wanted {
     pub codec: VideoCodec,
-    pub monitor: (u32, u32),
+    pub stage: Stage,
     pub fps: i64,
     pub max_bitrate: i64,
 }
@@ -295,8 +302,9 @@ fn bitrate_for(max_bitrate: i64, hardware: bool) -> u32 {
 const SOFTWARE_MAX_PIXELS: u64 = 2_400_000;
 /// OpenH264 keeps up with 30 pictures a second at that size on most PCs.
 const SOFTWARE_MAX_FPS: u32 = 30;
-/// The GPU takes a 2560 × 1600 monitor whole; a 4K one is scaled down, as the pictures are still converted to YUV on
-/// the CPU.
+/// A 4K monitor goes out whole when its pictures stay on the GPU.
+const GPU_MAX_PIXELS: u64 = 3840 * 2160;
+/// Through memory only a 2560 × 1600 one does, as the pictures are converted to YUV on the CPU.
 const HARDWARE_MAX_PIXELS: u64 = 2560 * 1600;
 /// As on the Mac: the capture gives at most 60.
 const HARDWARE_MAX_FPS: u32 = 60;
@@ -304,14 +312,30 @@ const HARDWARE_MAX_FPS: u32 = 60;
 impl VideoEncoder {
     /// The GPU's encoder for `wanted.codec`, or for H.264 OpenH264 when the GPU's won't start.
     pub fn open(wanted: &Wanted) -> anyhow::Result<Self> {
-        let (monitor_width, monitor_height) = wanted.monitor;
+        let stage = wanted.stage;
         if !software_only() {
-            let (width, height) = encoded_size(monitor_width, monitor_height, HARDWARE_MAX_PIXELS);
             let fps = wanted.fps.clamp(1, i64::from(HARDWARE_MAX_FPS)) as u32;
             let bitrate = bitrate_for(wanted.max_bitrate, true);
-            match hardware::Encoder::open(wanted.codec, width, height, bitrate, fps) {
+            let (width, height) = encoded_size(stage.width, stage.height, GPU_MAX_PIXELS);
+            let on_gpu = Converter::new(stage, (width, height), fps).and_then(|converter| {
+                let encoder = hardware::Encoder::open(wanted.codec, width, height, bitrate, fps, Some(&converter))?;
+                let mut opened =
+                    VideoEncoder { engine: Engine::Gpu(encoder, converter), width, height, fps, bitrate };
+                // A blank picture all the way through: a driver that can't do it must fail here, where memory can still
+                // take over.
+                opened.load_screenshot(vec![0; width * height * 4])?;
+                opened.encode(true)?;
+                Ok(opened)
+            });
+            match on_gpu {
+                Ok(opened) => return Ok(opened),
+                Err(error) => log::info!("The pictures go through memory, as they can't stay on the GPU: {error}"),
+            }
+            let (width, height) = encoded_size(stage.width, stage.height, HARDWARE_MAX_PIXELS);
+            match hardware::Encoder::open(wanted.codec, width, height, bitrate, fps, None) {
                 Ok(encoder) => {
-                    return Ok(VideoEncoder { engine: Engine::Hardware(encoder), width, height, fps, bitrate });
+                    let engine = Engine::Hardware(encoder, Yuv420::nv12(width, height));
+                    return Ok(VideoEncoder { engine, width, height, fps, bitrate });
                 }
                 Err(error) if wanted.codec == VideoCodec::H264 => {
                     log::warn!("The GPU's H.264 encoder won't start, so OpenH264 encodes: {error}");
@@ -320,11 +344,11 @@ impl VideoEncoder {
             }
         }
         anyhow::ensure!(wanted.codec == VideoCodec::H264, "OpenH264 encodes only H.264");
-        let (width, height) = encoded_size(monitor_width, monitor_height, SOFTWARE_MAX_PIXELS);
+        let (width, height) = encoded_size(stage.width, stage.height, SOFTWARE_MAX_PIXELS);
         let fps = wanted.fps.clamp(1, i64::from(SOFTWARE_MAX_FPS)) as u32;
         let bitrate = bitrate_for(wanted.max_bitrate, false);
-        let encoder = H264::new(bitrate, fps as f32)?;
-        Ok(VideoEncoder { engine: Engine::Software(encoder), width, height, fps, bitrate })
+        let engine = Engine::Software(H264::new(bitrate, fps as f32)?, Yuv420::i420(width, height));
+        Ok(VideoEncoder { engine, width, height, fps, bitrate })
     }
 
     /// The size pictures go out at.
@@ -343,34 +367,60 @@ impl VideoEncoder {
     /// For the log: which encoder, and the codec.
     pub fn describe(&self) -> String {
         match &self.engine {
-            Engine::Hardware(encoder) => format!("{:?} on the GPU ({})", encoder.codec(), encoder.name()),
-            Engine::Software(_) => "H264 in software (OpenH264)".into(),
+            Engine::Gpu(encoder, _) => format!("{:?} on the GPU, start to end ({})", encoder.codec(), encoder.name()),
+            Engine::Hardware(encoder, _) => format!("{:?} on the GPU ({})", encoder.codec(), encoder.name()),
+            Engine::Software(..) => "H264 in software (OpenH264)".into(),
         }
     }
 
-    /// A blank picture in the layout this encoder takes, at its size.
-    pub fn picture(&self) -> Yuv420 {
-        match self.engine {
-            Engine::Hardware(_) => Yuv420::nv12(self.width, self.height),
-            Engine::Software(_) => Yuv420::i420(self.width, self.height),
+    /// The converter whose device the screen must be captured on, when the pictures stay on the GPU.
+    pub fn converter(&self) -> Option<&Converter> {
+        match &self.engine {
+            Engine::Gpu(_, converter) => Some(converter),
+            _ => None,
         }
     }
 
-    /// Encodes `picture`, from `picture()`, as a keyframe when `keyframe`. `None` when the encoder skipped it.
-    pub fn encode(&mut self, picture: &Yuv420, keyframe: bool) -> anyhow::Result<Option<Encoded>> {
+    /// Takes the screen's picture as the newest.
+    pub fn load(&mut self, captured: Captured<'_>) -> anyhow::Result<()> {
         match &mut self.engine {
-            Engine::Hardware(encoder) => encoder.encode(picture, keyframe),
-            Engine::Software(encoder) => encoder.encode(picture, keyframe),
+            Engine::Gpu(_, converter) => converter.load(&captured),
+            Engine::Hardware(_, picture) | Engine::Software(_, picture) => captured.read(|read| picture.fill(&read)),
+        }
+    }
+
+    /// Takes a screenshot as the newest picture: BGRA at the size pictures go out at, its rows side by side.
+    pub fn load_screenshot(&mut self, bgra: Vec<u8>) -> anyhow::Result<()> {
+        let (width, height) = (self.width, self.height);
+        match &mut self.engine {
+            Engine::Gpu(_, converter) => converter.load_screenshot(bgra, width, height)?,
+            Engine::Hardware(_, picture) | Engine::Software(_, picture) => {
+                picture.fill(&Picture { bgra: &bgra, pitch: width * 4, width, height })
+            }
+        }
+        Ok(())
+    }
+
+    /// Encodes the newest picture, as a keyframe when `keyframe`. `None` when the encoder skipped it.
+    pub fn encode(&mut self, keyframe: bool) -> anyhow::Result<Option<Encoded>> {
+        match &mut self.engine {
+            Engine::Gpu(encoder, converter) => {
+                encoder.encode_texture(converter.newest().ok_or_else(|| anyhow::anyhow!("no picture yet"))?, keyframe)
+            }
+            Engine::Hardware(encoder, picture) => encoder.encode(picture, keyframe),
+            Engine::Software(encoder, picture) => encoder.encode(picture, keyframe),
         }
     }
 
     pub fn is_hardware(&self) -> bool {
-        matches!(self.engine, Engine::Hardware(_))
+        !matches!(self.engine, Engine::Software(..))
     }
 
     /// Sends at `bitrate` from now on, on the GPU's encoder, which changes it on the go.
     pub fn set_bitrate(&mut self, bitrate: u32) -> anyhow::Result<()> {
-        let Engine::Hardware(encoder) = &mut self.engine else { anyhow::bail!("OpenH264 keeps its bitrate") };
+        let (Engine::Gpu(encoder, _) | Engine::Hardware(encoder, _)) = &mut self.engine else {
+            anyhow::bail!("OpenH264 keeps its bitrate")
+        };
         anyhow::ensure!(encoder.set_bitrate(bitrate), "the GPU's encoder won't take {bitrate} bps");
         self.bitrate = bitrate;
         Ok(())
@@ -379,16 +429,16 @@ impl VideoEncoder {
     /// Follows the most the phone now allows. The GPU's encoder changes its bitrate on the go; OpenH264 starts over,
     /// so the next picture must be a keyframe, and then this says `true`.
     pub fn set_max_bitrate(&mut self, max_bitrate: i64) -> anyhow::Result<bool> {
-        let bitrate = bitrate_for(max_bitrate, matches!(self.engine, Engine::Hardware(_)));
+        let bitrate = bitrate_for(max_bitrate, self.is_hardware());
         if bitrate == self.bitrate {
             return Ok(false);
         }
         let keyframe = match &mut self.engine {
-            Engine::Hardware(encoder) => {
+            Engine::Gpu(encoder, _) | Engine::Hardware(encoder, _) => {
                 anyhow::ensure!(encoder.set_bitrate(bitrate), "the GPU's encoder won't take {bitrate} bps");
                 false
             }
-            Engine::Software(encoder) => {
+            Engine::Software(encoder, _) => {
                 *encoder = H264::new(bitrate, self.fps as f32)?;
                 true
             }
@@ -476,6 +526,26 @@ mod tests {
         assert_eq!(&kinds[..2], &[7, 8], "SPS, then PPS");
         assert!(kinds.contains(&5), "an IDR slice");
     }
+
+    /// Needs a monitor and a GPU that encodes, so it runs only when asked: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn the_screens_own_gpu_encodes_its_pictures() {
+        for codec in [VideoCodec::Hevc, VideoCodec::H264] {
+            let stage = crate::capture::primary_stage().unwrap();
+            let mut encoder = VideoEncoder::open(&Wanted { codec, stage, fps: 60, max_bitrate: 20_000_000 }).unwrap();
+            println!("{:?}, {}", encoder.size(), encoder.describe());
+            assert!(encoder.converter().is_some(), "the pictures stay on the GPU");
+            let (width, height) = encoder.size();
+            encoder.load_screenshot(pattern(width, height)).unwrap();
+            for keyframe in [true, false, false] {
+                let encoded = encoder.encode(keyframe).unwrap().expect("each picture comes out");
+                assert!(units(&encoded.units).is_some());
+                assert!(encoded.keyframe || !keyframe);
+            }
+        }
+    }
+
     fn pattern(width: usize, height: usize) -> Vec<u8> {
         (0..width * height).flat_map(|i| [(i * 7 % 256) as u8, (i * 13 % 256) as u8, (i * 3 % 256) as u8, 255]).collect()
     }

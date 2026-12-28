@@ -16,6 +16,8 @@ nonisolated final class CameraFeed: @unchecked Sendable {
   /// What the host asks of a phone's camera: the size apps see “Pinnace Camera” at.
   static let want = CameraWant(
     size: DisplaySize(width: CameraSink.width, height: CameraSink.height), fps: 30, codecs: [.hevc])
+  private static let keyframeGap = Duration.milliseconds(500)
+  private static let keyframeMinGap = Duration.milliseconds(100)
 
   private let queue = DispatchQueue(label: "PinnaceHost.camera", qos: .userInteractive)
   private var owner: Owner?
@@ -23,8 +25,9 @@ nonisolated final class CameraFeed: @unchecked Sendable {
   private var decoder: CameraDecoder?
   /// Set while the owner's phone is asked for pictures.
   private var asked = false
-  /// Set once a keyframe was asked for, until one comes, so a run of pictures that can't be decoded asks only once.
-  private var askedForKeyframe = false
+  /// Throttle for outgoing keyframe requests; retries every `keyframeGap` while undecodable P-frames keep arriving.
+  private var lastKeyframeRequest: ContinuousClock.Instant?
+  private var keyframeArrived = false
 
   private struct Owner {
     let id: UUID
@@ -46,7 +49,8 @@ nonisolated final class CameraFeed: @unchecked Sendable {
       owner = Owner(id: id, requestKeyframe: requestKeyframe, want: want)
       self.sink = sink
       asked = false
-      askedForKeyframe = false
+      lastKeyframeRequest = nil
+      keyframeArrived = false
       decoder?.invalidate()
       decoder = CameraDecoder(
         output: { [weak self] image in
@@ -54,7 +58,9 @@ nonisolated final class CameraFeed: @unchecked Sendable {
           nonisolated(unsafe) let image = image
           self?.queue.async { [weak self] in self?.write(image, from: id) }
         },
-        failure: { [weak self] in self?.queue.async { [weak self] in self?.failed(from: id) } })
+        failure: { [weak self] status, generation in
+          self?.queue.async { [weak self] in self?.asyncFailed(from: id, status: status, generation: generation) }
+        })
       log.info("Session \(id.uuidString, privacy: .public) has the camera")
       update()
     }
@@ -64,9 +70,9 @@ nonisolated final class CameraFeed: @unchecked Sendable {
   /// over may still send a few.
   func decode(_ packet: VideoPacket, from id: UUID) {
     queue.async { [self] in
-      guard owner?.id == id, let decoder else { return }
-      if packet.keyframe { askedForKeyframe = false }
-      if !decoder.decode(packet) { failed(from: id) }
+      guard owner?.id == id, asked, let decoder else { return }
+      if packet.keyframe { keyframeArrived = true }
+      if !decoder.decode(packet) { askKeyframe(for: id) }
     }
   }
 
@@ -77,6 +83,8 @@ nonisolated final class CameraFeed: @unchecked Sendable {
       log.info("Session \(id.uuidString, privacy: .public) no longer has the camera")
       owner = nil
       asked = false
+      lastKeyframeRequest = nil
+      keyframeArrived = false
       decoder?.invalidate()
       decoder = nil
       sink = nil
@@ -88,8 +96,10 @@ nonisolated final class CameraFeed: @unchecked Sendable {
     guard let owner, let sink, sink.inUse != asked else { return }
     asked.toggle()
     log.info("Apps \(self.asked ? "started" : "stopped", privacy: .public) reading the camera")
-    // Pictures after a new ask start with a keyframe; any still coming from before go nowhere.
-    decoder?.waitForKeyframe()
+    // Pictures after a new ask start with a keyframe at sequence 0; any still coming from before go nowhere.
+    decoder?.resetStream()
+    lastKeyframeRequest = nil
+    keyframeArrived = false
     owner.want(asked ? Self.want : nil)
   }
 
@@ -98,11 +108,20 @@ nonisolated final class CameraFeed: @unchecked Sendable {
     sink?.write(image)
   }
 
-  private func failed(from id: UUID) {
-    guard let owner, owner.id == id else { return }
-    decoder?.waitForKeyframe()
-    guard !askedForKeyframe else { return }
-    askedForKeyframe = true
+  private func asyncFailed(from id: UUID, status: OSStatus, generation: UInt64) {
+    guard owner?.id == id, let decoder, decoder.handleAsyncFailure(status: status, generation: generation) else {
+      return
+    }
+    askKeyframe(for: id)
+  }
+
+  private func askKeyframe(for id: UUID) {
+    guard let owner, owner.id == id, asked else { return }
+    let now = ContinuousClock.now
+    let gap = keyframeArrived ? Self.keyframeMinGap : Self.keyframeGap
+    if let last = lastKeyframeRequest, now - last < gap { return }
+    keyframeArrived = false
+    lastKeyframeRequest = now
     owner.requestKeyframe()
   }
 }
@@ -112,71 +131,100 @@ nonisolated final class CameraFeed: @unchecked Sendable {
 nonisolated private final class CameraDecoder {
   private var parameterSets: [UInt8: Data] = [:]
   private var session: VTDecompressionSession?
+  private var sessionGeneration: UInt64 = 0
   private var format: CMVideoFormatDescription?
+  private var nextSequence: UInt32?
   /// Set after a picture couldn't be decoded: the pictures after it refer to it, so they wait for the next keyframe.
   private var waitsForKeyframe = true
   private let output: @Sendable (CVPixelBuffer) -> Void
-  private let failure: @Sendable () -> Void
+  private let failure: @Sendable (OSStatus, UInt64) -> Void
 
   /// `output` and `failure` run on a VideoToolbox thread.
-  init(output: @escaping @Sendable (CVPixelBuffer) -> Void, failure: @escaping @Sendable () -> Void) {
+  init(output: @escaping @Sendable (CVPixelBuffer) -> Void, failure: @escaping @Sendable (OSStatus, UInt64) -> Void) {
     self.output = output
     self.failure = failure
   }
 
-  /// Decodes one picture. Returns false when the stream needs a keyframe to go on.
+  /// Decodes one picture. Returns `false` whenever the stream needs a keyframe to go on.
   func decode(_ packet: VideoPacket) -> Bool {
-    guard packet.keyframe || !waitsForKeyframe else { return true }
+    let gap = nextSequence.map { packet.sequence != $0 } ?? false
+    nextSequence = packet.sequence &+ 1
+    if gap, !packet.keyframe { waitsForKeyframe = true }
+    guard packet.keyframe || !waitsForKeyframe else { return false }
+
     let units = packet.units
+    var pictures: [Data] = []
+    pictures.reserveCapacity(units.count)
     for unit in units {
       let type = (unit.first! >> 1) & 0x3F
       // VPS, SPS, PPS: a change, after the phone turned, needs a new decoder.
-      if (32...34).contains(type), parameterSets[type] != unit {
-        parameterSets[type] = unit
-        invalidate()
+      if (32...34).contains(type) {
+        if parameterSets[type] != unit {
+          parameterSets[type] = unit
+          invalidate()
+        }
+      } else if type < 32 {
+        pictures.append(unit)
       }
     }
-    let pictures = units.filter { ($0.first! >> 1) & 0x3F < 32 }
-    guard !pictures.isEmpty else { return true }
-    var sample = Data(capacity: pictures.reduce(0) { $0 + 4 + $1.count })
-    pictures.forEach { unit in
-      withUnsafeBytes(of: UInt32(unit.count).bigEndian) { sample.append(contentsOf: $0) }
-      sample.append(unit)
-    }
+    guard !pictures.isEmpty else { return !waitsForKeyframe }
+    let length = pictures.reduce(0) { $0 + 4 + $1.count }
     guard let session = session ?? makeSession(), let format,
-      let block = try? CMBlockBuffer(length: sample.count),
-      (try? sample.withUnsafeBytes { try block.replaceDataBytes(with: $0) }) != nil,
+      let block = try? CMBlockBuffer(length: length, flags: .assureMemoryNow),
+      (try? Self.writeFrame(pictures, into: block)) != nil,
       let buffer = try? CMSampleBuffer(
-        dataBuffer: block, formatDescription: format, numSamples: 1, sampleTimings: [], sampleSizes: [sample.count])
+        dataBuffer: block, formatDescription: format, numSamples: 1, sampleTimings: [], sampleSizes: [length])
     else {
       waitsForKeyframe = true
       return false
     }
+    let generation = sessionGeneration
     let output = output
     let failure = failure
+    // No `_1xRealTimePlayback`: VideoToolbox holds frames 27–55 ms to save power when it is set.
     let status = VTDecompressionSessionDecodeFrame(
-      session, sampleBuffer: buffer, flags: [._EnableAsynchronousDecompression, ._1xRealTimePlayback], infoFlagsOut: nil
+      session, sampleBuffer: buffer, flags: ._EnableAsynchronousDecompression, infoFlagsOut: nil
     ) { status, _, image, _, _ in
       guard status == noErr, let image else {
         log.error("Decoding the camera failed: \(status)")
-        return failure()
+        return failure(status, generation)
       }
       output(image)
     }
-    if status == kVTInvalidSessionErr { invalidate() }
+    if status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr { invalidate() }
     waitsForKeyframe = status != noErr
     return status == noErr
   }
 
-  /// Skips pictures until the next keyframe, after one failed to decode.
-  func waitForKeyframe() {
+  func handleAsyncFailure(status: OSStatus, generation: UInt64) -> Bool {
+    guard sessionGeneration == generation else { return false }
+    waitsForKeyframe = true
+    if status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr { invalidate() }
+    return true
+  }
+
+  /// Resets sequence tracking and waits for a new keyframe when camera capture starts or stops.
+  func resetStream() {
+    nextSequence = nil
     waitsForKeyframe = true
   }
 
   func invalidate() {
+    sessionGeneration &+= 1
     session.map(VTDecompressionSessionInvalidate)
     session = nil
     format = nil
+  }
+
+  private static func writeFrame(_ units: [Data], into block: CMBlockBuffer) throws {
+    try block.withUnsafeMutableBytes { bytes in
+      var offset = 0
+      for unit in units {
+        bytes.storeBytes(of: UInt32(unit.count).bigEndian, toByteOffset: offset, as: UInt32.self)
+        UnsafeMutableRawBufferPointer(rebasing: bytes[(offset + 4)...]).copyBytes(from: unit)
+        offset += 4 + unit.count
+      }
+    }
   }
 
   private func makeSession() -> VTDecompressionSession? {
@@ -212,6 +260,7 @@ nonisolated private final class CameraDecoder {
     }
     let dimensions = CMVideoFormatDescriptionGetDimensions(format)
     log.info("Decoding the camera at \(dimensions.width)x\(dimensions.height)")
+    self.sessionGeneration &+= 1
     self.format = format
     self.session = session
     return session

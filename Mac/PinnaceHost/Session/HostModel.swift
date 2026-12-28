@@ -521,6 +521,9 @@ final class HostModel {
       .captureFailed, .leave, .bridgeDevice:
       // The relay session's own; it never hands them on.
       return
+    case .stage(.appInfo):
+      // An Android device's page about an app, which a Mac has none of.
+      return
     }
     switch request {
     case .stage(.launcher(let cachedIcons)):
@@ -604,7 +607,7 @@ final class HostModel {
     case .porthole(let porthole, let message):
       portholes.first { $0.info.id == porthole }?.receive(message, from: id, operating: id == controller)
     case .takeControl, .admission, .fetchPreview, .beginSession, .resizeDisplay, .requestKeyframe, .setStream,
-      .text, .captureFailed, .leave, .bridgeDevice:
+      .text, .captureFailed, .leave, .bridgeDevice, .stage(.appInfo):
       // Answered above, or the relay session's own.
       break
     }
