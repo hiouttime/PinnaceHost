@@ -10,6 +10,7 @@
 compile_error!("Pinnace Host for Windows builds only for Windows.");
 
 mod advertise;
+mod apps;
 mod audio;
 mod capture;
 mod clipboard;
@@ -21,6 +22,7 @@ mod e2e;
 mod encode;
 mod gpu;
 mod hardware;
+mod hello;
 mod hub;
 mod i18n;
 mod input;
@@ -79,6 +81,10 @@ enum Mode {
     /// `pinnace-host://enable` and `disable`, from another app's switch for remote control (`open` runs as `Host`).
     Enable,
     Disable,
+    /// Asking the person signed in for their Windows Hello PIN, for the agent (`hello`).
+    Hello,
+    /// Listing the apps of the person signed in, for the agent (`apps`).
+    Apps,
 }
 
 struct Options {
@@ -128,6 +134,8 @@ fn options() -> anyhow::Result<Options> {
             "--pair" => options.pair = true,
             service::AGENT => options.mode = Mode::Agent,
             service::SERVICE => options.mode = Mode::Service,
+            hello::HELLO => options.mode = Mode::Hello,
+            apps::APPS => options.mode = Mode::Apps,
             install::INSTALL => {
                 options.mode = Mode::Install;
                 if arguments.next_if_eq(&install::BUNDLED).is_some() {
@@ -166,7 +174,7 @@ fn options() -> anyhow::Result<Options> {
             }
             "-h" | "--help" => {
                 println!(
-                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --version        print this host's version\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install [FOLDER]  install this program in FOLDER, or where it is installed already, else Program Files, as a system service, which reaches the lock screen and UAC prompts, with the virtual display driver (as administrator)\n  --uninstall    remove it, the virtual display driver included\n  --install-display-driver    install the virtual display driver this host carries (as administrator)\n  --uninstall-display-driver  remove the virtual display driver (as administrator)\n\nIn a console:\n{HELP}"
+                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --version        print this host's version\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install [FOLDER]  install this program in FOLDER, or where it is installed already, else Program Files, as a system service, which reaches the lock screen and UAC prompts, with the virtual display driver and a Windows Firewall rule that lets devices in (as administrator)\n  --uninstall    remove it, the virtual display driver and the firewall rule included\n  --install-display-driver    install the virtual display driver this host carries (as administrator)\n  --uninstall-display-driver  remove the virtual display driver (as administrator)\n\nIn a console:\n{HELP}"
                 );
                 std::process::exit(0);
             }
@@ -211,6 +219,8 @@ fn main() -> anyhow::Result<()> {
             let _ = system::set_event(ui::QUIT);
             return Ok(());
         }
+        Mode::Hello => hello::ask(),
+        Mode::Apps => return apps::serve(),
         _ => {}
     }
     // Opened again, as from the Start menu, while the host runs or the person has it quit: that host shows its panel.
@@ -238,7 +248,7 @@ fn main() -> anyhow::Result<()> {
         Mode::Uninstall => Some(install::uninstall()),
         Mode::InstallDisplayDriver => Some(driver::install()),
         Mode::UninstallDisplayDriver => Some(driver::uninstall()),
-        Mode::Host | Mode::Agent | Mode::Service | Mode::Enable | Mode::Disable => None,
+        Mode::Host | Mode::Agent | Mode::Service | Mode::Enable | Mode::Disable | Mode::Hello | Mode::Apps => None,
     };
     if let Some(done) = done {
         return exit_with(done.inspect_err(|error| log::error!("{error:#}")));

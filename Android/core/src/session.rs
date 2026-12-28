@@ -609,7 +609,12 @@ impl Session {
         self.connection.enter_session();
         self.session_ready = true;
         let audio_codec = if self.opus { AudioCodec::Opus } else { AudioCodec::AacEld };
-        let ready = ControlResponse::SessionReady { display: display_size(size), video_codec: joined.codec, audio_codec };
+        let ready = ControlResponse::SessionReady {
+            display: display_size(size),
+            video_codec: joined.codec,
+            audio_codec,
+            fixed_display: false,
+        };
         self.send_control(ready, false);
         self.controller_changed(joined.controller);
         self.send_control(ControlResponse::ScreenLock { user: self.lock_user() }, false);

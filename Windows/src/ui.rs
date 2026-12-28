@@ -656,8 +656,9 @@ fn pairing_view(window: Option<PairingWindow>) -> (Pairing, Vec<SharedString>) {
     let closes_in: SharedString = tf(T::ClosesIn, format!("{}:{:02}", closes / 60, closes % 60)).into();
     let digits: Vec<SharedString> = window.code.chars().map(|digit| digit.to_string().into()).collect();
     if window.code_passed {
-        let status =
-            window.typing_client.map_or_else(|| t(T::EnterPassword).to_owned(), |client| tf(T::EnterPasswordOn, client.name));
+        let (enter, enter_on) =
+            if crate::hello::takes_pin() { (T::EnterPin, T::EnterPinOn) } else { (T::EnterPassword, T::EnterPasswordOn) };
+        let status = window.typing_client.map_or_else(|| t(enter).to_owned(), |client| tf(enter_on, client.name));
         return (Pairing { open: true, passed: true, status: status.into(), closes_in, ..Default::default() }, digits);
     }
     let left = window.code_until.duration_since(now).unwrap_or_default().as_secs_f32();

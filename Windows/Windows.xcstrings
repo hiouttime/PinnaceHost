@@ -379,6 +379,90 @@
         }
       }
     },
+    "enterPin" : {
+      "comment" : "Pairing step, on a PC that takes the Windows Hello PIN as well: the device passed the code and now asks for either.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter this PC’s PIN or sign-in password on your device."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在客户端输入本机的 PIN 或登录密码"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在裝置上輸入本機的 PIN 或登入密碼"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスでこの PC の PIN またはサインインパスワードを入力してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите PIN-код или пароль входа этого ПК на устройстве."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu PC’nin PIN’ini veya oturum açma parolasını cihazınızda girin."
+          }
+        }
+      }
+    },
+    "enterPinOn" : {
+      "comment" : "Pairing step, on a PC that takes the Windows Hello PIN as well: the device passed the code and now asks for either. The placeholder is the device’s name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter this PC’s PIN or sign-in password on “%1$(name)@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「%1$(name)@」上输入本机的 PIN 或登录密码"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「%1$(name)@」上輸入本機的 PIN 或登入密碼"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%1$(name)@」でこの PC の PIN またはサインインパスワードを入力してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите PIN-код или пароль входа этого ПК на «%1$(name)@»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu PC’nin PIN’ini veya oturum açma parolasını “%1$(name)@” üzerinde girin."
+          }
+        }
+      }
+    },
     "errorUnreachable" : {
       "comment" : "Remote access couldn’t reach Cloudflare. The placeholder is the network error.",
       "extractionState" : "manual",
@@ -417,6 +501,48 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cloudflare'e ulaşılamadı: %1$(detail)@"
+          }
+        }
+      }
+    },
+    "helloMessage" : {
+      "comment" : "In Windows Hello’s own prompt on the PC, while the host types in the PIN a device sent.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace is checking the PIN a device sent. Don’t type here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace 正在验证设备发来的 PIN，请勿在此输入。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace 正在驗證裝置傳來的 PIN，請勿在此輸入。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスから送られた PIN を Pinnace が確認しています。ここには入力しないでください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace проверяет PIN-код, присланный устройством. Ничего здесь не вводите."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace, bir cihazın gönderdiği PIN'i doğruluyor. Buraya bir şey yazmayın."
           }
         }
       }

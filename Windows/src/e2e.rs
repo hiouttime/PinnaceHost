@@ -194,7 +194,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
         captures: vec![],
     };
     send(&connection, ControlRequest::BeginSession { options: options.clone(), role: SessionRole::Control }).await;
-    let ControlResponse::SessionReady { display, video_codec, audio_codec } = reply(&connection).await else {
+    let ControlResponse::SessionReady { display, video_codec, audio_codec, .. } = reply(&connection).await else {
         panic!("the session is ready")
     };
     // HEVC where the GPU encodes it, else H.264.

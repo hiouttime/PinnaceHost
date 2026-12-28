@@ -596,7 +596,18 @@ fn responses() -> Vec<ControlResponse> {
     .into_iter()
     .chain(authentication.map(|reason| ControlResponse::Admission(AdmissionResponse::Failed { reason })))
     .chain([
-        ControlResponse::SessionReady { display: size(1180, 2556), video_codec: VideoCodec::Hevc, audio_codec: AudioCodec::AacEld },
+        ControlResponse::SessionReady {
+            display: size(1180, 2556),
+            video_codec: VideoCodec::Hevc,
+            audio_codec: AudioCodec::AacEld,
+            fixed_display: false,
+        },
+        ControlResponse::SessionReady {
+            display: size(1920, 1080),
+            video_codec: VideoCodec::H264,
+            audio_codec: AudioCodec::Opus,
+            fixed_display: true,
+        },
         ControlResponse::Controller { controller: Controller::You {}, shows_window: true },
         ControlResponse::Controller { controller: Controller::Other { name: "iPad".into() }, shows_window: false },
         ControlResponse::Controller { controller: Controller::Nobody {}, shows_window: false },

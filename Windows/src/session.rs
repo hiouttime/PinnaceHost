@@ -504,19 +504,13 @@ impl Session {
         HostUser { name, picture: None, computer_name: self.host.computer_name.clone(), pattern: false }
     }
 
-    /// Checks `password` as the login password, then types it into the lock screen. The screen unlocking is the answer,
-    /// which the desktop tells; a wrong or refused password is answered here.
+    /// Types `password` into the lock screen. The screen unlocking is the answer, which the desktop tells; a wrong or
+    /// refused password is answered here.
     fn unlock(&mut self, password: String) {
         let (trust, key, events) = (Arc::clone(&self.host.trust), self.peer_key.clone(), self.events.clone());
         tokio::spawn(async move {
-            match trust.check_unlock(&key, password).await {
-                Ok(password) => {
-                    log::info!("Unlocking the screen for {key}");
-                    crate::input::type_into_lock_screen(password);
-                }
-                Err(reason) => {
-                    let _ = events.send(Event::Tell(ControlResponse::UnlockFailed { reason }));
-                }
+            if let Err(reason) = trust.check_unlock(&key, password).await {
+                let _ = events.send(Event::Tell(ControlResponse::UnlockFailed { reason }));
             }
         });
     }
@@ -595,10 +589,13 @@ impl Session {
         self.observing = controller != Controller::You {};
         let audio_codec =
             if options.audio_codecs.contains(&AudioCodec::Opus) { AudioCodec::Opus } else { AudioCodec::AacEld };
-        self.send_control(
-            ControlResponse::SessionReady { display: stage.points(), video_codec, audio_codec },
-            false,
-        );
+        let ready = ControlResponse::SessionReady {
+            display: stage.points(),
+            video_codec,
+            audio_codec,
+            fixed_display: joined.fixed,
+        };
+        self.send_control(ready, false);
         self.send_control(ControlResponse::Controller { controller, shows_window: false }, false);
         // Whether the screen is locked now; the desktop tells each change from here on.
         let user = crate::system::screen_locked().then(|| self.user());
@@ -808,7 +805,8 @@ impl Session {
                 // In a closure of its own, so that leaving early still lets the next fetch in below.
                 (|| {
                     let start = Instant::now();
-                    let contents = crate::launcher::contents(scale);
+                    let (apps, mut icons) = crate::apps::list();
+                    let contents = crate::launcher::contents(scale, apps);
                     log::info!(
                         "Launcher for client {id}: {} windows, {} pins, {} apps in {:?}",
                         contents.windows.len(),
@@ -829,15 +827,15 @@ impl Session {
                     if events.send(Event::Tell(ControlResponse::Launcher(contents))).is_err() {
                         return;
                     }
-                    let icons = paths.len();
+                    let count = paths.len();
                     for path in paths {
-                        if let Some(png) = crate::launcher::icon_png(&path) {
+                        if let Some(png) = icons.icon(&path) {
                             if events.send(Event::Blob(Blob::AppIcon { path, png })).is_err() {
                                 return;
                             }
                         }
                     }
-                    log::info!("Launcher for client {id}: {icons} icons by {:?}", start.elapsed());
+                    log::info!("Launcher for client {id}: {count} icons by {:?}", start.elapsed());
                     for window in windows {
                         if let Some(jpeg) = crate::launcher::thumbnail_jpeg(window) {
                             if events.send(Event::Blob(Blob::WindowThumbnail { id: window, jpeg })).is_err() {

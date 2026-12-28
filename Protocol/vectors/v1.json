@@ -478,6 +478,10 @@
       "direction": "response"
     },
     {
+      "cbor": "a102a400a200190780011904380101020103f5",
+      "direction": "response"
+    },
+    {
       "cbor": "a104a200a100a001f5",
       "direction": "response"
     },

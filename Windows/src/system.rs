@@ -1,11 +1,15 @@
 //! What the host asks of Windows itself: where it keeps its files, sealing them to this user, the computer's and
 //! user's names, and checking the login password.
 
+use std::io::{PipeReader, PipeWriter};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
 use pinnace_protocol::trust::LoginPassword;
 use pinnace_host_common::Vault;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, LocalFree, SetHandleInformation,
+};
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
@@ -334,12 +338,12 @@ fn open_as_console_user(target: &str) -> windows::core::Result<()> {
     let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let explorer = root.join("explorer.exe");
     let command = format!("\"{}\" \"{target}\"", explorer.display());
-    start_as(*console_user()?, &explorer, &command, PROCESS_CREATION_FLAGS(0))?;
+    start_as(*console_user()?, &explorer, &command, PROCESS_CREATION_FLAGS(0), None)?;
     Ok(())
 }
 
 /// The user signed in to this process's session, which only `SYSTEM` may ask for.
-fn console_user() -> windows::core::Result<Owned<HANDLE>> {
+pub fn console_user() -> windows::core::Result<Owned<HANDLE>> {
     use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
     use windows::Win32::System::Threading::GetCurrentProcessId;
     // SAFETY: the token the call gives is closed as it drops.
@@ -353,26 +357,36 @@ fn console_user() -> windows::core::Result<Owned<HANDLE>> {
 }
 
 /// Starts `program` with the command line `command` as `token`'s user, on the desktop of the token's session and with
-/// that user's environment, and gives its process.
+/// that user's environment, and gives its process. It reads the first of `pipes` as its standard input and writes the
+/// second as its output.
 pub fn start_as(
     token: HANDLE,
     program: &Path,
     command: &str,
     flags: PROCESS_CREATION_FLAGS,
+    pipes: Option<(&PipeReader, &PipeWriter)>,
 ) -> windows::core::Result<Owned<HANDLE>> {
     use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
     use windows::Win32::System::Threading::{
-        CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, PROCESS_INFORMATION, STARTUPINFOW,
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
     };
     let mut command: Vec<u16> = command.encode_utf16().chain(Some(0)).collect();
-    let startup = STARTUPINFOW {
+    let mut startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         lpDesktop: PWSTR(windows::core::w!("winsta0\\default").as_ptr() as *mut u16),
         ..Default::default()
     };
     let mut process = PROCESS_INFORMATION::default();
-    // SAFETY: strings and the environment outlive the call that reads them; both handles it gives are closed.
+    // SAFETY: strings, pipes and the environment outlive the calls that read them; both handles it gives are closed.
     unsafe {
+        if let Some((input, output)) = pipes {
+            startup.dwFlags = STARTF_USESTDHANDLES;
+            startup.hStdInput = HANDLE(input.as_raw_handle());
+            startup.hStdOutput = HANDLE(output.as_raw_handle());
+            for pipe in [startup.hStdInput, startup.hStdOutput] {
+                SetHandleInformation(pipe, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)?;
+            }
+        }
         let mut environment = std::ptr::null_mut();
         CreateEnvironmentBlock(&mut environment, Some(token), false)?;
         let created = CreateProcessAsUserW(
@@ -381,7 +395,7 @@ pub fn start_as(
             Some(PWSTR(command.as_mut_ptr())),
             None,
             None,
-            false,
+            pipes.is_some(),
             CREATE_UNICODE_ENVIRONMENT | flags,
             Some(environment),
             PCWSTR::null(),
@@ -402,9 +416,16 @@ pub fn start_as(
 /// and on an account with one it would only count toward the lockout. A device pairs with such a PC once its account
 /// has a password.
 ///
-/// Slow (it asks the security subsystem), so it runs off the async threads.
+/// One of digits alone is taken for the user's Windows Hello PIN where Windows can be asked for that (`hello`), as
+/// the system service's host can with the screen unlocked.
+///
+/// Slow (it asks the security subsystem, or shows a prompt), so it runs off the async threads.
 pub fn is_login_password(password: &str) -> bool {
-    !password.is_empty() && logon(password).is_ok()
+    if password.is_empty() {
+        return false;
+    }
+    let may_be_pin = is_agent() && !screen_locked() && password.bytes().all(|byte| byte.is_ascii_digit());
+    may_be_pin.then(|| crate::hello::verify(password)).flatten().unwrap_or_else(|| logon(password).is_ok())
 }
 
 /// The password devices pair and unlock with, as the shared host asks for it: the Windows account's
@@ -416,6 +437,18 @@ impl LoginPassword for PasswordCheck {
     async fn is_right(&self, password: String) -> bool {
         let check = self.0;
         tokio::task::spawn_blocking(move || check(&password)).await.unwrap_or(false)
+    }
+
+    /// The lock screen says: no call checks a PIN, and Windows Hello's prompt doesn't show over it.
+    async fn unlocks(&self, password: String) -> bool {
+        let (done, unlocked) = tokio::sync::oneshot::channel();
+        let typing = move || {
+            let _ = done.send(crate::input::type_into_lock_screen(password));
+        };
+        if let Err(error) = std::thread::Builder::new().name("pinnace-unlock".into()).spawn(typing) {
+            log::error!("No thread to unlock with: {error}");
+        }
+        unlocked.await.unwrap_or(false)
     }
 }
 

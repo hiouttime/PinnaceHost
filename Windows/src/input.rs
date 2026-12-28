@@ -26,11 +26,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::capture::Stage;
+use crate::system::screen_locked;
 
 /// Wheel units per point scrolled: a notch is 120, and scrolls about 60 points.
 const WHEEL_PER_POINT: f64 = 2.0;
 /// Ctrl+wheel units per unit of pinch: zooming in by a tenth takes about a notch.
 const WHEEL_PER_MAGNIFICATION: f64 = 1200.0;
+/// How long the lock screen may take to unlock once it has the password.
+const UNLOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 enum Command {
     Event(InputEvent),
@@ -400,28 +403,50 @@ impl Keys {
     }
 }
 
-/// Types `password` into the lock screen, then Enter, on a thread of its own: first Ctrl, which lifts the lock screen's
-/// picture to show the password field without typing into it, then, once it shows, the password a character at a time.
-/// Only the system service's process can reach the lock screen (`input_desktop`).
-pub fn type_into_lock_screen(password: String) {
-    let spawned = std::thread::Builder::new().name("pinnace-unlock".into()).spawn(move || {
-        let mut password = password;
-        send(&[key(VK_LCONTROL, true), key(VK_LCONTROL, false)]);
-        std::thread::sleep(std::time::Duration::from_millis(900));
-        for character in password.chars() {
-            let pressed = unicode_down(character);
-            send(&pressed);
-            send(&pressed.iter().map(released).collect::<Vec<_>>());
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        }
-        send(&[key(VK_RETURN, true), key(VK_RETURN, false)]);
-        // Don't leave the password lying in freed memory.
-        // SAFETY: zeroes are valid UTF-8.
-        unsafe { password.as_bytes_mut().fill(0) };
-    });
-    if let Err(error) = spawned {
-        log::error!("No thread to unlock with: {error}");
+/// Types `password` into the lock screen, then Enter, and says whether that unlocked it, which takes seconds: first
+/// Ctrl, which lifts the lock screen's picture to show the field without typing into it, then, once it shows, the
+/// password a character at a time. The field takes the PIN or the account's password, whichever Windows asks for.
+/// Only the system service's process can reach the lock screen (`input_desktop`), on a thread that ends with it.
+pub fn type_into_lock_screen(mut password: String) -> bool {
+    send(&[key(VK_LCONTROL, true), key(VK_LCONTROL, false)]);
+    std::thread::sleep(Duration::from_millis(900));
+    type_characters(&password, screen_locked);
+    // Don't leave the password lying in freed memory.
+    // SAFETY: zeroes are valid UTF-8.
+    unsafe { password.as_bytes_mut().fill(0) };
+    // A PIN of the right length may need no Enter, which would then go to the app in front.
+    std::thread::sleep(Duration::from_millis(300));
+    if screen_locked() {
+        press_enter();
     }
+    let until = Instant::now() + UNLOCK_TIMEOUT;
+    while screen_locked() {
+        if Instant::now() > until {
+            // A wrong one leaves a message with an OK button in the field's place, which the next try needs back.
+            press_enter();
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// Types `text` a character at a time, as long as `may` says so before each; whether it typed all of it.
+pub fn type_characters(text: &str, may: impl Fn() -> bool) -> bool {
+    text.chars().all(|character| {
+        if !may() {
+            return false;
+        }
+        let pressed = unicode_down(character);
+        send(&pressed);
+        send(&pressed.iter().map(released).collect::<Vec<_>>());
+        std::thread::sleep(Duration::from_millis(15));
+        true
+    })
+}
+
+pub fn press_enter() {
+    send(&[key(VK_RETURN, true), key(VK_RETURN, false)]);
 }
 
 /// The presses that type `character` as itself.

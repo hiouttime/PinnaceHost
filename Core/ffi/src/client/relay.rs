@@ -850,6 +850,7 @@ mod tests {
             display: DisplaySize { width: Integer(100), height: Integer(200) },
             video_codec: VideoCodec::Hevc,
             audio_codec: AudioCodec::Opus,
+            fixed_display: false,
         };
         connection.send(outgoing(Channel::Control, ready.encode())).await.unwrap();
         relay.receive_control().await.unwrap();

@@ -1,16 +1,21 @@
 //! Installing the host. The program the person downloads installs itself from the guide, Windows asking an
 //! administrator to allow it (`--install [FOLDER]`): it copies itself to the folder the person chose,
 //! `Program Files\Pinnace` unless they chose another, which it lets only administrators change, installs the virtual
-//! display driver (`driver`), registers the system service to run it from there (`service`), and adds it to the Start
-//! menu and to Settings › Apps, whose entry records the folder and uninstalls it (`--uninstall`). An update installs
-//! the same way, by the service's own host, once the new program is in place, naming no folder: it stays where it is.
-//! What the host keeps in `%APPDATA%\Pinnace` stays when it is uninstalled.
+//! display driver (`driver`), lets devices in through Windows Firewall, registers the system service to run it from
+//! there (`service`), and adds it to the Start menu and to Settings › Apps, whose entry records the folder and
+//! uninstalls it (`--uninstall`). An update installs the same way, by the service's own host, once the new program is
+//! in place, naming no folder: it stays where it is. What the host keeps in `%APPDATA%\Pinnace` stays when it is
+//! uninstalled.
 
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{HLOCAL, LocalFree};
+use windows::Win32::Foundation::{HLOCAL, LocalFree, VARIANT_TRUE};
+use windows::Win32::NetworkManagement::WindowsFirewall::{
+    INetFwPolicy2, INetFwRule, INetFwRules, NET_FW_ACTION_ALLOW, NET_FW_PROFILE2_ALL, NET_FW_RULE_DIR_IN, NetFwPolicy2,
+    NetFwRule,
+};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
@@ -25,7 +30,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, IShellLinkW, ShellLink};
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
+use windows::core::{BOOL, BSTR, HSTRING, Interface, PCWSTR, w};
 
 pub const INSTALL: &str = "--install";
 pub const BUNDLED: &str = "--bundled";
@@ -39,10 +44,13 @@ const PROTOCOL: &str = r"SOFTWARE\Classes\pinnace-host";
 /// a duplicate Start menu shortcut.
 const HIDDEN: &str = "HiddenFromStart";
 const PROGRAM: &str = "PinnaceHost.exe";
+/// Its rule in Windows Firewall.
+const FIREWALL_RULE: &str = "Pinnace Host";
 
 /// Puts this program in `folder`, or where the host is installed already, if it isn't there, installs the virtual
-/// display driver if it isn't, and has the service run it. `bundled` marks an install carried inside a combined desktop
-/// installer, hiding the separate Start menu shortcut from the outset. Needs an administrator.
+/// display driver if it isn't, lets devices in through the firewall, and has the service run it. `bundled` marks an
+/// install carried inside a combined desktop installer, hiding the separate Start menu shortcut from the outset. Needs
+/// an administrator.
 pub fn install(folder: Option<PathBuf>, bundled: bool) -> anyhow::Result<()> {
     let here = std::env::current_exe()?;
     let folder = folder.map_or_else(self::folder, |chosen| within(&chosen));
@@ -79,13 +87,17 @@ pub fn install(folder: Option<PathBuf>, bundled: bool) -> anyhow::Result<()> {
     if let Err(error) = crate::driver::install() {
         log::error!("The virtual display driver isn't installed: {error:#}");
     }
+    // Before the host listens. Failing, as with the firewall's service turned off, the host still runs.
+    if let Err(error) = allow_through_firewall(&program) {
+        log::error!("Windows Firewall has no rule for the host: {error}");
+    }
     crate::service::install(&program)?;
     log::info!("Installed {} at {}", env!("CARGO_PKG_VERSION"), program.display());
     Ok(())
 }
 
-/// Removes the service, the virtual display driver, the Start menu's shortcut, Settings' entry and the program, asking
-/// an administrator to allow it first, as Settings › Apps starts it as the user.
+/// Removes the service, the virtual display driver, the firewall's rule, the Start menu's shortcut, Settings' entry and
+/// the program, asking an administrator to allow it first, as Settings › Apps starts it as the user.
 pub fn uninstall() -> anyhow::Result<()> {
     if !crate::system::is_elevated() {
         let code = crate::system::run_as_administrator(&std::env::current_exe()?, UNINSTALL)?;
@@ -95,6 +107,10 @@ pub fn uninstall() -> anyhow::Result<()> {
     crate::service::uninstall()?;
     if let Err(error) = crate::driver::uninstall() {
         log::error!("The virtual display driver stays: {error:#}");
+    }
+    // SAFETY: a plain call.
+    if let Err(error) = firewall_rules().and_then(|rules| unsafe { rules.Remove(&BSTR::from(FIREWALL_RULE)) }) {
+        log::error!("Windows Firewall's rule stays: {error}");
     }
     let _ = std::fs::remove_file(shortcut()?);
     let installed = installed_folder();
@@ -327,4 +343,32 @@ fn add_to_start(program: &std::path::Path) -> anyhow::Result<()> {
         link.cast::<IPersistFile>()?.Save(&HSTRING::from(shortcut.as_os_str()), true)?;
     }
     Ok(())
+}
+
+/// Lets devices reach `program` on any network and port: Windows calls a new network public until told otherwise, and
+/// besides its own port the host listens for discovery and for the ways devices find through a NAT. Who gets in is the
+/// host's to decide.
+fn allow_through_firewall(program: &Path) -> windows::core::Result<()> {
+    let rules = firewall_rules()?;
+    // SAFETY: COM is set up on this thread by `firewall_rules`; the strings outlive the calls.
+    unsafe {
+        let rule: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)?;
+        rule.SetName(&BSTR::from(FIREWALL_RULE))?;
+        rule.SetApplicationName(&BSTR::from(program.display().to_string()))?;
+        rule.SetDirection(NET_FW_RULE_DIR_IN)?;
+        rule.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
+        rule.SetAction(NET_FW_ACTION_ALLOW)?;
+        rule.SetEnabled(VARIANT_TRUE)?;
+        // Adding one of the same name keeps both, the other perhaps for a folder the host has left.
+        rules.Remove(&BSTR::from(FIREWALL_RULE))?;
+        rules.Add(&rule)
+    }
+}
+
+fn firewall_rules() -> windows::core::Result<INetFwRules> {
+    // SAFETY: COM is set up on this thread before the firewall's policy is made.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        CoCreateInstance::<_, INetFwPolicy2>(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)?.Rules()
+    }
 }

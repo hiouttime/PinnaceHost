@@ -24,6 +24,12 @@ const FREE_UNLOCK_SLIPS: u32 = 3;
 #[async_trait::async_trait]
 pub trait LoginPassword: Send + Sync {
     async fn is_right(&self, password: String) -> bool;
+
+    /// Whether `password` unlocks the host's screen. A host that finds out only by typing it into the lock screen has
+    /// unlocked it by then.
+    async fn unlocks(&self, password: String) -> bool {
+        self.is_right(password).await
+    }
 }
 
 /// The pairing window as the host shows it.
@@ -241,7 +247,7 @@ impl PairingGate {
                 }
                 gate.checking = true;
             }
-            let right = self.login.is_right(password).await;
+            let right = self.login.unlocks(password).await;
             let mut gate = self.gate();
             gate.checking = false;
             if right {
@@ -531,5 +537,23 @@ mod tests {
         assert_eq!(login.checks.load(Ordering::SeqCst), 3, "neither the empty one nor the waiting one is checked");
         assert_eq!(gate.check_unlock("other".into(), "right".into()).await, None);
         assert_eq!(gate.check_password("right".into(), false).await, None, "unlocking doesn't lock pairing");
+    }
+
+    #[tokio::test]
+    async fn a_host_may_have_its_lock_screen_check_unlock_passwords() {
+        struct LockScreen;
+        #[async_trait::async_trait]
+        impl LoginPassword for LockScreen {
+            async fn is_right(&self, _: String) -> bool {
+                false
+            }
+            async fn unlocks(&self, password: String) -> bool {
+                password == "1234"
+            }
+        }
+        let gate = PairingGate::new(Arc::new(LockScreen));
+        assert_eq!(gate.check_unlock("k".into(), "1234".into()).await, None);
+        assert_eq!(gate.check_unlock("k".into(), "4321".into()).await, Some(UnlockFailure::WrongPassword));
+        assert_eq!(gate.check_password("1234".into(), false).await, Some(AuthenticationFailure::WrongPassword));
     }
 }

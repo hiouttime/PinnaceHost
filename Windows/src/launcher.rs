@@ -42,11 +42,12 @@ const ICON: i32 = 160;
 /// A window's preview is at most this wide or tall.
 const THUMBNAIL: i32 = 600;
 
-/// The launcher's lists. `scale` is the stage's, to give the windows' sizes in points.
-pub fn contents(scale: f64) -> LauncherContents {
+/// The launcher's lists, with `apps` as Start's (`crate::apps`). `scale` is the stage's, to give the windows' sizes in
+/// points.
+pub fn contents(scale: f64, apps: Vec<LauncherApp>) -> LauncherContents {
     let windows = windows(scale);
     let running: HashSet<String> = windows.iter().filter_map(|window| window.app_path.as_deref()).map(str::to_lowercase).collect();
-    LauncherContents { dock: dock(&running), apps: apps(), windows, notice: None }
+    LauncherContents { dock: dock(&running), apps, windows, notice: None }
 }
 
 /// The windows a person switches between with Alt+Tab, front to back.
@@ -67,7 +68,7 @@ pub fn app_windows() -> Vec<HWND> {
     list
 }
 
-fn class_name(window: HWND) -> String {
+pub fn class_name(window: HWND) -> String {
     let mut buffer = [0u16; 128];
     // SAFETY: the buffer's length bounds what is written.
     let length = unsafe { GetClassNameW(window, &mut buffer) };
@@ -95,7 +96,7 @@ pub fn window_pid(window: HWND) -> u32 {
 }
 
 /// Hidden by the compositor: a Store app's window while suspended, or one on another virtual desktop.
-fn is_cloaked(window: HWND) -> bool {
+pub fn is_cloaked(window: HWND) -> bool {
     let mut cloaked = 0u32;
     // SAFETY: the attribute is a u32, written into `cloaked`.
     unsafe {
@@ -303,15 +304,13 @@ pub fn shell_name(path: &str) -> Option<String> {
 }
 
 /// Every app in Start, sorted by name: what the Apps folder holds, Store apps included, without its documents and
-/// uninstallers.
-fn apps() -> Vec<LauncherApp> {
+/// uninstallers. `SYSTEM` gets none: `crate::apps` asks as the person signed in.
+pub fn apps() -> windows::core::Result<Vec<LauncherApp>> {
     let mut apps = Vec::new();
     // SAFETY: COM calls on this thread's apartment; each item is released when dropped.
     unsafe {
-        let Ok(folder) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) else {
-            return apps;
-        };
-        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return apps };
+        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
+        let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
         let mut seen = HashSet::new();
         loop {
             let mut slot = [None];
@@ -340,7 +339,7 @@ fn apps() -> Vec<LauncherApp> {
         }
     }
     apps.sort_by_key(|app| app.name.to_lowercase());
-    apps
+    Ok(apps)
 }
 
 /// Start lists documents, web links and uninstallers beside the apps; the launcher keeps only apps.
@@ -504,7 +503,7 @@ mod tests {
     fn the_launcher_lists_this_pc() {
         // SAFETY: COM for this test's thread.
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
-        let contents = contents(1.0);
+        let contents = contents(1.0, apps().expect("Start's apps"));
         println!("{} windows, {} pins, {} apps", contents.windows.len(), contents.dock.len(), contents.apps.len());
         for window in &contents.windows {
             println!("window {} {:?} {:?} {:?}", window.id, window.title, window.app_name, window.app_path);

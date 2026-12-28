@@ -36,6 +36,8 @@ openh264 = "0.9"
 opus-rs = "0.1"
 png = "0.17"
 ring = "0.17"
+# What the run that lists the apps tells the host (apps.rs).
+serde_json = "1"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "io-util"] }
 # The tray icon's panel and the welcome guide (ui/), as the Mac host's popover and setup window, drawn by Skia. The
 # panel's winit window is reached for placing it by the tray (ui.rs).
@@ -55,9 +57,15 @@ qrcode = { version = "0.14", default-features = false }
 # This PC's addresses, for the panel; mdns-sd finds them the same way.
 if-addrs = "0.15"
 
+# The type of Windows Hello's answers (hello.rs), which `windows` uses and doesn't export: the version it uses.
+[target.'cfg(windows)'.dependencies]
+windows-future = "0.2"
+
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.61"
 features = [
+    "Security_Credentials_UI",
+    "Win32_Devices_BiometricFramework",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
     "Win32_Devices_FunctionDiscovery",
@@ -71,6 +79,7 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
+    "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Security_Authentication_Identity",
@@ -95,6 +104,7 @@ features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_System_WinRT",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",

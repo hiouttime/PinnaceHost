@@ -309,7 +309,16 @@ pub enum ControlResponse {
     /// Pairing and password challenges or refusals during admission (section 6).
     Admission(AdmissionResponse),
     /// Sent once the session's display exists and its media is about to start, with the codecs the host chose.
-    SessionReady { display: DisplaySize, video_codec: VideoCodec, audio_codec: AudioCodec },
+    SessionReady {
+        display: DisplaySize,
+        video_codec: VideoCodec,
+        audio_codec: AudioCodec,
+        /// Whether the display is the host's own monitor, as the host could make none for the session: it is shown as
+        /// `DisplayMode.fullScreen`, and no `resizeDisplay` changes it.
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fixed_display: bool,
+    },
     /// Sent if the host cannot start the session, or ends a running one (`endedAtHost`).
     SessionFailed { failure: Failure },
     /// Which session operates the host: sent right after `sessionReady`, and to every session whenever it changes.
@@ -1939,6 +1948,7 @@ mod tests {
                 display: size(1180, 2556),
                 video_codec: VideoCodec::Hevc,
                 audio_codec: AudioCodec::Opus,
+                fixed_display: true,
             },
             ControlResponse::SessionFailed { failure: Failure::UnsupportedCodecs {} },
             ControlResponse::SessionFailed { failure: Failure::Other { detail: "No".into() } },

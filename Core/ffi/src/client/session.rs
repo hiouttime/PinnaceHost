@@ -66,10 +66,12 @@ pub struct Admission {
     pub accepted_password: Option<String>,
 }
 
-/// What `sessionReady` said: the display the host made, and the codecs it chose.
+/// What `sessionReady` said: the session's display, whether it is the host's own monitor, which stays as it is, and the
+/// codecs the host chose.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SessionStart {
     pub display: DisplaySize,
+    pub fixed_display: bool,
     pub video_codec: VideoCodec,
     pub audio_codec: AudioCodec,
 }
@@ -91,13 +93,15 @@ impl RelayClient {
     /// `touchBar` snapshots are pushed automatically by hosts that serve them.
     pub async fn begin_session(&self, options: SessionOptions, role: SessionRole) -> Result<SessionStart, ClientError> {
         self.send_request(ControlRequest::BeginSession { options, role });
-        let (display, video_codec, audio_codec) = match self.receive_control().await? {
-            ControlResponse::SessionReady { display, video_codec, audio_codec } => (display, video_codec, audio_codec),
+        let start = match self.receive_control().await? {
+            ControlResponse::SessionReady { display, video_codec, audio_codec, fixed_display } => {
+                SessionStart { display, fixed_display, video_codec, audio_codec }
+            }
             ControlResponse::SessionFailed { failure } => return Err(ClientError::HostFailed { failure }),
             _ => return Err(unexpected()),
         };
         self.mark_session_ready();
-        Ok(SessionStart { display, video_codec, audio_codec })
+        Ok(start)
     }
 }
 

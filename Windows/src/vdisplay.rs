@@ -34,7 +34,7 @@ use windows::Win32::Devices::Display::{
     SDC_APPLY, SDC_TOPOLOGY_EXTEND, SetDisplayConfig,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, LUID,
+    CloseHandle, ERROR_OPERATION_IN_PROGRESS, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, LUID,
 };
 use windows::Win32::Graphics::Gdi::{
     CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT,
@@ -385,9 +385,13 @@ impl VirtualDisplay {
         // The watchdog counts from the first ping on, so pinging starts before the display is there.
         start_pinging(Arc::clone(&driver), Arc::clone(&pinging));
         let mut added = AddOut::default();
-        if let Err(error) = driver.request(ADD_DISPLAY, Some(&params), Some(&mut added)) {
-            pinging.store(false, Ordering::Relaxed);
-            anyhow::bail!("SudoVDA made no display: {error}");
+        // The driver of an adapter just enabled opens before Windows has set the adapter up, and makes none until then.
+        while let Err(error) = driver.request(ADD_DISPLAY, Some(&params), Some(&mut added)) {
+            if error.code() != ERROR_OPERATION_IN_PROGRESS.to_hresult() || started.elapsed() >= ADAPTER_STARTS {
+                pinging.store(false, Ordering::Relaxed);
+                anyhow::bail!("SudoVDA made no display: {error}");
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
         // From here, dropping it removes the display again.
         let mut display = VirtualDisplay {

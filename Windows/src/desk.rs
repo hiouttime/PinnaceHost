@@ -39,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
+use crate::apps;
 use crate::capture::Stage;
 use crate::hardware::Com;
 use crate::launcher;
@@ -264,7 +265,7 @@ impl Worker {
             Request::CloseWindow(Some(id)) => {
                 let window = HWND(id as usize as *mut _);
                 let response = if close(window, true) {
-                    ControlResponse::Launcher(launcher::contents(self.stage.scale))
+                    ControlResponse::Launcher(launcher::contents(self.stage.scale, apps::listed()))
                 } else {
                     ControlResponse::ActionFailed { failure: Failure::StillOpen {} }
                 };
@@ -551,7 +552,8 @@ impl Worker {
                 failure: Failure::OpenFailed { detail: error },
             }));
         }
-        let name = launcher::shell_name(path).unwrap_or_else(|| {
+        let listed = apps::listed().into_iter().find(|app| app.path == path).map(|app| app.name);
+        let name = listed.or_else(|| launcher::shell_name(path)).unwrap_or_else(|| {
             std::path::Path::new(path).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
         });
         log::info!("Opened {name}; waiting for its window");
@@ -719,7 +721,7 @@ fn front_window() -> Option<HWND> {
 
 /// Puts `window` in front. Windows lets only the app a person last used do that, so this thread borrows the front
 /// window's input state for a moment, as that app.
-fn bring_forward(window: HWND) {
+pub fn bring_forward(window: HWND) {
     // SAFETY: plain calls; the input states attached are detached again.
     unsafe {
         let front = GetForegroundWindow();
@@ -736,7 +738,7 @@ fn bring_forward(window: HWND) {
 
 /// Closes `window` as its close button does; when `wait`, waits for it to go and says whether it did. An app that
 /// asks whether to save keeps it open.
-fn close(window: HWND, wait: bool) -> bool {
+pub fn close(window: HWND, wait: bool) -> bool {
     // SAFETY: plain calls on a window that may be gone.
     unsafe {
         if !IsWindow(Some(window)).as_bool() {

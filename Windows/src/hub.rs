@@ -2,10 +2,11 @@
 //! one's shape, and the one phone operating the PC. The others watch: their input and launches are ignored, as two
 //! phones operating at once would fight over the pointer and the window shown.
 //!
-//! The stage is a display of the phone's own shape (`vdisplay`) when SudoVDA is there, else the PC's own monitor. The
-//! operating phone reshapes it when it turns. When the last session ends it is kept `SPARE_TIME` for the phone to come
-//! back to, as after a dropped connection. While any phone is connected, and while the spare is kept, the PC doesn't
-//! sleep or turn its displays off: a sleeping PC draws nothing to capture.
+//! The stage is a display of the phone's own shape (`vdisplay`), which the operating phone reshapes when it turns. When
+//! SudoVDA makes none, it is the PC's own monitor: fixed, so phones show it as full screen and can't reshape it. When
+//! the last session ends the display is kept `SPARE_TIME` for the phone to come back to, as after a dropped connection.
+//! While any phone is connected, and while the spare is kept, the PC doesn't sleep or turn its displays off: a sleeping
+//! PC draws nothing to capture.
 //!
 //! While the stage is a display of the phone's own, the PC's own monitors are covered (`cover`), unless the phone shows
 //! it as extended: nobody at the PC sees what the phone does there. When the connection drops, the stage stays as it
@@ -80,7 +81,8 @@ struct Inner {
     /// Sessions whose phone went while the stage was being made for them, and whether it may come back.
     gone: HashMap<u64, bool>,
     controller: Option<u64>,
-    /// The phone's own display the stage is, and the points and pixels a point it was made for.
+    /// The phone's own display the stage is, and the points and pixels a point it was made for. None when the stage is
+    /// the PC's own monitor.
     display: Option<VirtualDisplay>,
     shape: Option<(DisplaySize, u32)>,
     /// Which of the two displays (`VirtualDisplay::create`) it is.
@@ -116,6 +118,8 @@ pub struct Hub {
 /// What a session begins with.
 pub struct Joined {
     pub stage: Stage,
+    /// Whether the stage is the PC's own monitor.
+    pub fixed: bool,
     pub mode: DisplayMode,
     pub controller: Controller,
 }
@@ -191,7 +195,7 @@ impl Hub {
             match made {
                 Ok((stage, display)) => {
                     inner.stage = Some(stage);
-                    inner.mode = Some(request.mode);
+                    inner.mode = Some(if display.is_some() { request.mode } else { DisplayMode::FullScreen });
                     inner.shape = display.as_ref().map(|_| shape);
                     inner.display = display;
                 }
@@ -224,7 +228,8 @@ impl Hub {
             Self::take_control_locked(&mut inner, id, Some(id));
         }
         let controller = Self::controller_seen_by(&inner, id);
-        Ok(Joined { stage, mode: inner.mode.expect("set with the stage"), controller })
+        let mode = inner.mode.expect("set with the stage");
+        Ok(Joined { stage, fixed: inner.display.is_none(), mode, controller })
     }
 
     /// The stage for a phone of `shape`, its points and pixels a point: the spare when it has that shape, else a display
@@ -429,11 +434,12 @@ impl Hub {
         (viewer.key != key).then(|| viewer.name.clone())
     }
 
-    /// Shows the stage as `request` asks, as the operating phone does when it turns or changes how it shows the PC.
-    /// Every session hears the new stage; the asking one hears `display` even when nothing changes.
+    /// Shows the stage as `request` asks, as the operating phone does when it turns or changes how it shows the PC; the
+    /// PC's own monitor stays as it is. Every session hears the new stage; the asking one hears `display` even when
+    /// nothing changes.
     pub fn resize(self: &Arc<Self>, id: u64, request: DisplayRequest, fps: u32) -> Option<Stage> {
         let mut inner = self.inner();
-        if inner.controller != Some(id) {
+        if inner.controller != Some(id) || inner.display.is_none() {
             return inner.stage;
         }
         if inner.resizing {
@@ -448,7 +454,7 @@ impl Hub {
             }
         }
         let shape = (request.size, pixels_per_point(request.scale));
-        if inner.display.is_none() || inner.shape == Some(shape) {
+        if inner.shape == Some(shape) {
             return inner.stage;
         }
         inner.resizing = true;

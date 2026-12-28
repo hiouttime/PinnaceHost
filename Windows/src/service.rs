@@ -336,7 +336,7 @@ fn launch(program: &std::path::Path, session: u32, with_panel: bool) -> windows:
     };
     let background = if with_panel { "" } else { IN_BACKGROUND };
     let command = format!("\"{}\" {AGENT} {background}", program.display());
-    crate::system::start_as(*token, program, &command, CREATE_NO_WINDOW)
+    crate::system::start_as(*token, program, &command, CREATE_NO_WINDOW, None)
 }
 
 /// Registers the service to start `program` with Windows, starting it again if it fails, and starts it. Run stopped
