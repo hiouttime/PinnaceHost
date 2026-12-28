@@ -21,12 +21,10 @@ import kotlinx.coroutines.launch
  */
 object LauncherIcon {
     private const val ALIAS = ".Launcher"
-    const val DETAILS = "android.app.AppDetailsActivity"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     /** Cached client package name from the last check, so unrelated app installs/updates do zero Binder work. */
     @Volatile private var client: String? = null
     @Volatile private var synced = false
-    @Volatile private var detailsDisabled = false
 
     fun watch(context: Context) {
         val app = context.applicationContext
@@ -64,16 +62,7 @@ object LauncherIcon {
         scope.launch { syncNow(app) }
     }
 
-    fun detailsDisabled(context: Context): Boolean {
-        if (detailsDisabled) return true
-        val disabled = runCatching {
-            context.packageManager.getComponentEnabledSetting(ComponentName(context, DETAILS))
-        }.getOrNull() == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        if (disabled) detailsDisabled = true
-        return disabled
-    }
-
-    private suspend fun syncNow(context: Context) {
+    private fun syncNow(context: Context) {
         val pm = context.packageManager
         val probe = Intent(Intent.ACTION_VIEW, Uri.parse("pinnace://open")).addCategory(Intent.CATEGORY_BROWSABLE)
         val flags = PackageManager.MATCH_DIRECT_BOOT_AWARE or PackageManager.MATCH_DIRECT_BOOT_UNAWARE
@@ -83,23 +72,11 @@ object LauncherIcon {
         client = found
         synced = true
 
-        val alias = ComponentName(context, context.packageName + ALIAS)
-        val current = pm.getComponentEnabledSetting(alias)
-        if (found != null) {
-            if (!detailsDisabled(context)) {
-                val shizuku = Shizuku.server.value
-                if (shizuku.usable && shizuku.granted) {
-                    Shizuku.run("pm disable --user current ${context.packageName}/$DETAILS >/dev/null 2>&1 || true")
-                }
-            }
-            if (current != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
-                pm.setComponentEnabledSetting(alias, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
-            }
-        } else if (current == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-            current == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-        ) {
-            pm.setComponentEnabledSetting(alias, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
-        }
+        pm.setComponentEnabledSetting(
+            ComponentName(context, context.packageName + ALIAS),
+            if (found == null) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP,
+        )
     }
 }
 

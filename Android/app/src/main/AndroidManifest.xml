@@ -70,12 +70,13 @@
                 <data android:scheme="pinnace-host" />
             </intent-filter>
         </activity>
-        <!-- Home-screen launcher icon: enabled by default for standalone Host installs, and automatically disabled by
-             LauncherIcon whenever a Pinnace client is installed on the same device. -->
+        <!-- Home-screen launcher icon, which LauncherIcon turns on when no Pinnace client is installed on the same device.
+             Off by default: for an app whose launcher entry is on by default but turned off, the system shows an icon of
+             its own that opens the app's details, and neither the app nor the shell may turn that one off. -->
         <activity-alias
             android:name=".Launcher"
             android:targetActivity=".Home"
-            android:enabled="true"
+            android:enabled="false"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
