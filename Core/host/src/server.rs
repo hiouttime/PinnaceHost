@@ -5,6 +5,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use pinnace_core::cloudflare::Responder;
 use pinnace_core::identity::Identity;
 use pinnace_core::tls::{self, AcceptedKeys};
 use pinnace_core::transport::{self, Listener, UpdateRequest};
@@ -22,6 +23,7 @@ pub async fn listen(identity: &Identity, port: u16) -> Result<Listener, transpor
 
 /// Takes clients from `listener` until it closes.
 pub async fn serve<H: Host>(host: Arc<H>, mut listener: Listener) {
+    let responder = Responder::new(listener.answerer());
     let updates = listener.take_updates().map(|mut updates| {
         let host = Arc::clone(&host);
         tokio::spawn(async move {
@@ -42,7 +44,7 @@ pub async fn serve<H: Host>(host: Arc<H>, mut listener: Listener) {
     });
     while let Some(connection) = listener.accept().await {
         let (id, killed) = host.common().connections.welcome(connection.address().ip().to_string());
-        tokio::spawn(session::run(Arc::clone(&host), connection, id, killed));
+        tokio::spawn(session::run(Arc::clone(&host), Arc::clone(&responder), connection, id, killed));
     }
     looking.abort();
     if let Some(updates) = updates {

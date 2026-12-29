@@ -1224,7 +1224,9 @@ impl Live {
             | ControlResponse::Admission(_)
             | ControlResponse::SessionReady { .. }
             | ControlResponse::SessionFailed { .. }
-            | ControlResponse::Agent(_) => {}
+            | ControlResponse::Agent(_)
+            // The relay's own.
+            | ControlResponse::Signal(_) => {}
         }
         false
     }

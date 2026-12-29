@@ -24,6 +24,10 @@ use crate::{
 
 /// A look from afar waits this long first: a way nearby that answers in the meantime makes it unneeded.
 const AFAR_AFTER: Duration = Duration::from_millis(250);
+/// How long a connection goes by a way worse than a punched hole before it looks for a better one, twice as long after
+/// each look, and at most this long.
+const IMPROVE_AFTER: Duration = Duration::from_secs(10);
+const IMPROVE_EVERY: Duration = Duration::from_secs(300);
 /// How often `reach` checks whether its looks are still under way.
 const REACH_POLL: Duration = Duration::from_millis(200);
 
@@ -333,6 +337,11 @@ impl HostPaths {
         self.0.search(from_afar);
     }
 
+    /// `Inner::improve`, until the handle is aborted.
+    pub(super) fn improve(&self, connection: Arc<Mailbox>) -> JoinHandle<()> {
+        tokio::spawn(self.0.clone().improve(connection))
+    }
+
     pub(super) fn hold_afar(&self) -> AfarHold {
         self.0.hold_afar()
     }
@@ -434,6 +443,26 @@ impl Inner {
             return Err(if self.state().unknown_afar { ClientError::NoRemoteAccess } else { ClientError::Unreachable });
         }
         Ok(())
+    }
+
+    /// Tries now and then for a way at least as good as a punched hole, by offers through `connection`, for as long as
+    /// the one it goes by is worse. What kept a hole from being punched, a carrier's limits or a mailbox too slow for
+    /// the NAT, may be gone by then; and the connection carries the answer in one round trip.
+    async fn improve(self: Arc<Self>, connection: Arc<Mailbox>) {
+        let mut wait = IMPROVE_AFTER;
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(IMPROVE_EVERY);
+            let choice = self.state().sources.choice;
+            let punched = rank(self.group.best()) <= rank(Some(PathKind::Punched));
+            if punched || under_way(&self.state().afar) || !choice.includes(PathChoice::Punched) {
+                continue;
+            }
+            let Some(host_key) = &self.host_key else { return };
+            log::info!("{}: looking for a better way through the connection", self.name);
+            let mailboxes = [connection.clone()];
+            afar::join(self.group.clone(), host_key, &self.client_key, &mailboxes, &[choice], Arc::new(|_, _, _| {})).await;
+        }
     }
 
     fn record_stage(&self, attempt: PathChoice, stage: AfarStage, channels: Vec<String>) {

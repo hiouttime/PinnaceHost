@@ -10,8 +10,10 @@
 
 use std::collections::BTreeSet;
 
+use pinnace_core::cloudflare::{Ice, SignalBody, SignalMapping};
 use pinnace_core::identity::key_for_point;
 use pinnace_core::wire::{self, Channel, Frame, Peer};
+use pinnace_ffi::cloudflare::encode_signal;
 use pinnace_ffi::codec::*;
 use rand_core::{CryptoRng, RngCore};
 use serde::de::{DeserializeOwned, Visitor};
@@ -473,6 +475,7 @@ fn requests() -> Vec<ControlRequest> {
                 txt: vec![format!("identifier={device}"), "authTag=k3Vq9xZa".into(), "ver=26".into()],
             }),
             ControlRequest::Porthole { id: "simulators".into(), message: SimulatorsRequest::List {}.encode() },
+            ControlRequest::Signal(encode_signal(SignalBody::Offer(ice()))),
         ])
         .collect()
 }
@@ -881,8 +884,19 @@ fn responses() -> Vec<ControlResponse> {
             }),
         },
         ControlResponse::Vibration { pattern: None },
+        ControlResponse::Signal(encode_signal(SignalBody::Answer(ice()))),
     ])
     .collect()
+}
+
+fn ice() -> Ice {
+    Ice {
+        attempt: "00112233445566778899aabbccddeeff".into(),
+        ufrag: "ufrag".into(),
+        pwd: "password".into(),
+        candidates: vec!["candidate:1 1 udp 1694498815 203.0.113.9 50000 typ srflx raddr 0.0.0.0 rport 0".into()],
+        nat: SignalMapping::Independent,
+    }
 }
 
 fn codex_thread() -> AgentThread {

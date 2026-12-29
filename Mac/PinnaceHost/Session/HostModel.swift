@@ -562,7 +562,8 @@ final class HostModel {
     case .porthole(let porthole, let message):
       let operating = controller?.id == link.id()
       portholes.first { $0.info.id == porthole }?.receive(message, from: link.id(), operating: operating)
-    case .admission, .fetchPreview, .beginSession, .captureFailed, .leave, .bridgeDevice, .agent, .stage(.launcher):
+    case .admission, .fetchPreview, .beginSession, .captureFailed, .leave, .bridgeDevice, .agent, .signal,
+      .stage(.launcher):
       // The core's own.
       break
     case .requestKeyframe, .setStream, .text:

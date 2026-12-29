@@ -20,9 +20,11 @@ use crate::util::*;
 
 const STUN_GATHER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long one relay allocation try may take before `allocate_relay` drops it for a new socket. An answer from
-/// Cloudflare's TURN takes about 0.1 s, and two tries fit within the 1.5 s `GATHER_TIMEOUT` of `IceAgent::candidates`.
+/// Cloudflare's TURN takes about 0.1 s.
 const RELAY_TRY: Duration = Duration::from_millis(700);
 const RELAY_TRIES: usize = 2;
+/// How long an allocation over TCP or TLS may take: two handshakes and two round trips, with lost packets resent below.
+const STREAM_RELAY_TRY: Duration = Duration::from_millis(2800);
 
 pub(crate) struct GatherCandidatesInternalParams {
     pub(crate) udp_network: UDPNetwork,
@@ -39,6 +41,7 @@ pub(crate) struct GatherCandidatesInternalParams {
     pub(crate) gathering_state: Arc<AtomicU8>,
     pub(crate) chan_candidate_tx: ChanCandidateTx,
     pub(crate) include_loopback: bool,
+    pub(crate) relay_dialer: Option<RelayDialer>,
 }
 
 struct GatherCandidatesLocalParams {
@@ -161,11 +164,12 @@ impl Agent {
                     let urls = params.urls.clone();
                     let net = Arc::clone(&params.net);
                     let agent_internal = Arc::clone(&params.agent_internal);
+                    let dialer = params.relay_dialer.clone();
                     let w = wg.worker();
                     tokio::spawn(async move {
                         let _d = w;
 
-                        Self::gather_candidates_relay(urls, net, agent_internal).await;
+                        Self::gather_candidates_relay(urls, net, dialer, agent_internal).await;
                     });
                 }
                 _ => {}
@@ -739,12 +743,16 @@ impl Agent {
         wg.wait().await;
     }
 
+    /// Allocates on every TURN URL at once. Once a server answers over UDP, the allocations over TCP and TLS are given
+    /// up: they are for networks that carry no UDP.
     pub(crate) async fn gather_candidates_relay(
         urls: Vec<Url>,
         net: Arc<Net>,
+        dialer: Option<RelayDialer>,
         agent_internal: Arc<AgentInternal>,
     ) {
         let wg = WaitGroup::new();
+        let by_udp = Arc::new(tokio::sync::watch::Sender::new(false));
 
         for url in urls {
             if url.scheme != SchemeType::Turn && url.scheme != SchemeType::Turns {
@@ -770,6 +778,8 @@ impl Agent {
             let network = NetworkType::Udp4.to_string();
             let net2 = Arc::clone(&net);
             let agent_internal2 = Arc::clone(&agent_internal);
+            let dialer = dialer.clone();
+            let by_udp = Arc::clone(&by_udp);
 
             let w = wg.worker();
             tokio::spawn(async move {
@@ -777,28 +787,33 @@ impl Agent {
 
                 let turn_server_addr = format!("{}:{}", url.host, url.port);
 
-                /*TODO: case url.proto == ProtoType::UDP && url.scheme == SchemeType::TURNS{
-                case a.proxyDialer != nil && url.Proto == ProtoTypeTCP && (url.Scheme == SchemeTypeTURN || url.Scheme == SchemeTypeTURNS):
-                case url.Proto == ProtoTypeTCP && url.Scheme == SchemeTypeTURN:
-                case url.Proto == ProtoTypeTCP && url.Scheme == SchemeTypeTURNS:*/
-                if url.proto != ProtoType::Udp || url.scheme != SchemeType::Turn {
-                    log::warn!(
-                        "[{}]: Unable to handle URL in gather_candidates_relay {}",
-                        agent_internal2.get_name(),
-                        url
-                    );
-                    return Ok(());
-                }
-
-                let (client, relay_conn, rel_addr, rel_port) = match allocate_relay(
-                    &url,
-                    &net2,
-                    &turn_server_addr,
-                    agent_internal2.get_name(),
-                )
-                .await
-                {
-                    Ok(allocated) => allocated,
+                let name = agent_internal2.get_name();
+                let allocated = match (url.proto, url.scheme, dialer) {
+                    (ProtoType::Udp, SchemeType::Turn, _) => {
+                        allocate_relay(&url, &net2, &turn_server_addr, name).await
+                    }
+                    (ProtoType::Tcp, _, Some(dialer)) => {
+                        let mut answered = by_udp.subscribe();
+                        tokio::select! {
+                            _ = answered.wait_for(|answered| *answered) => return Ok(()),
+                            allocated = tokio::time::timeout(STREAM_RELAY_TRY, allocate_over_stream(&url, &net2, dialer)) => {
+                                allocated.unwrap_or_else(|_| Err(Error::Other("no answer".to_owned())))
+                            }
+                        }
+                    }
+                    _ => {
+                        log::warn!("[{name}]: Unable to handle URL in gather_candidates_relay {url}");
+                        return Ok(());
+                    }
+                };
+                let (client, relay_conn, rel_addr, rel_port) = match allocated {
+                    Ok(allocated) => {
+                        by_udp.send_if_modified(|answered| {
+                            *answered |= url.proto == ProtoType::Udp;
+                            *answered
+                        });
+                        allocated
+                    }
                     Err(err) => {
                         log::warn!(
                             "[{}]: Failed to allocate on turn.Client {} {}",
@@ -867,6 +882,46 @@ impl Agent {
     }
 }
 
+type Allocated = (Arc<turn::client::Client>, Arc<dyn Conn + Send + Sync>, String, u16);
+
+/// Allocates a relay on `url` over the connection `dialer` makes to it.
+async fn allocate_over_stream(url: &Url, net: &Arc<Net>, dialer: RelayDialer) -> Result<Allocated> {
+    let conn = dialer(url.clone()).await?;
+    let local_addr = conn.local_addr()?;
+    let client = Arc::new(
+        turn::client::Client::new(turn::client::ClientConfig {
+            stun_serv_addr: String::new(),
+            // The connection leads to the server, whatever address the client sends to.
+            turn_serv_addr: SocketAddr::new(local_addr.ip(), url.port).to_string(),
+            username: url.username.clone(),
+            password: url.password.clone(),
+            realm: String::new(),
+            software: String::new(),
+            rto_in_ms: 0,
+            conn,
+            vnet: Some(Arc::clone(net)),
+        })
+        .await?,
+    );
+    let mut unclaimed = Unclaimed(Some(Arc::clone(&client)));
+    client.listen().await?;
+    let relay_conn: Arc<dyn Conn + Send + Sync> = Arc::new(client.allocate().await?);
+    unclaimed.0 = None;
+    Ok((client, relay_conn, local_addr.ip().to_string(), local_addr.port()))
+}
+
+/// A client that has no relay yet. What it reads with holds the connection until the client is closed, so one given up,
+/// be it for an error, for no answer in time or for a relay over UDP, would leave its connection open.
+struct Unclaimed(Option<Arc<turn::client::Client>>);
+
+impl Drop for Unclaimed {
+    fn drop(&mut self) {
+        if let Some(client) = self.0.take() {
+            tokio::spawn(async move { client.close().await });
+        }
+    }
+}
+
 /// Allocates a relay on `url` for the agent `name`. Each try takes a socket of its own: the turn client resends one
 /// Allocate for about 6 s before it gives up, and a socket that gets no answer stays silent, so a try with no answer
 /// within `RELAY_TRY` is closed and the next try starts on a new socket. A definite error answer from the server ends
@@ -876,7 +931,7 @@ async fn allocate_relay(
     net: &Arc<Net>,
     turn_server_addr: &str,
     name: &str,
-) -> Result<(Arc<turn::client::Client>, Arc<dyn Conn + Send + Sync>, String, u16)> {
+) -> Result<Allocated> {
     for _ in 0..RELAY_TRIES {
         let loc_conn = net.bind(SocketAddr::from_str("0.0.0.0:0")?).await?;
         let local_addr = loc_conn.local_addr()?;

@@ -108,6 +108,7 @@ pub struct Agent {
     pub(crate) udp_network: UDPNetwork,
     pub(crate) interface_filter: Arc<Option<InterfaceFilterFn>>,
     pub(crate) include_loopback: bool,
+    pub(crate) relay_dialer: Option<RelayDialer>,
     pub(crate) ip_filter: Arc<Option<IpFilterFn>>,
     pub(crate) mdns_mode: MulticastDnsMode,
     pub(crate) mdns_name: String,
@@ -205,6 +206,7 @@ impl Agent {
             internal: Arc::new(ai),
             interface_filter: Arc::clone(&config.interface_filter),
             include_loopback: config.include_loopback,
+            relay_dialer: config.relay_dialer,
             ip_filter: Arc::clone(&config.ip_filter),
             mdns_mode,
             mdns_name,
@@ -491,6 +493,7 @@ impl Agent {
             gathering_state: Arc::clone(&self.gathering_state),
             chan_candidate_tx: Arc::clone(&self.internal.chan_candidate_tx),
             include_loopback: self.include_loopback,
+            relay_dialer: self.relay_dialer.clone(),
         };
         tokio::spawn(async move {
             Self::gather_candidates_internal(params).await;

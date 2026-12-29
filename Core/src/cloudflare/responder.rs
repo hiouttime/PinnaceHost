@@ -92,7 +92,10 @@ impl Responder {
     {
         let servers: Vec<_> = self.servers(&offer).iter().flat_map(IceServerEntry::servers).collect();
         let mut agent = IceAgent::gather(&servers, false).await.map_err(|error| error.to_string())?;
-        let candidates = agent.candidates().await;
+        let mut candidates = agent.candidates().await;
+        if !offer.has_relay_candidates() {
+            candidates.extend(transport::listening_candidates());
+        }
         let (ufrag, pwd) = agent.credentials().await;
         if candidates.is_empty() {
             log::info!("Attempt {} via {via}: gathered no candidates", short(&offer.attempt));

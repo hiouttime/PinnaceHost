@@ -1,6 +1,8 @@
 //! ICE between two agents on loopback, then QUIC over the pair they select, as one of a client's ways to the host.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use pinnace_core::identity::Identity;
 use pinnace_core::tls::{AcceptedKeys, client_config, server_config};
@@ -8,13 +10,20 @@ use pinnace_core::transport::{Carrier, Connection, IceAgent, IceServer, Listener
 use pinnace_core::wire::{Channel, Frame};
 use stun::message::{BINDING_SUCCESS, Message};
 use stun::xoraddr::XorMappedAddress;
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, UdpSocket};
+use turn::auth::{AuthHandler, generate_auth_key};
+use turn::relay::relay_static::RelayAddressGeneratorStatic;
+use turn::server::Server;
+use turn::server::config::{ConnConfig, ServerConfig};
+use webrtc_util::vnet::net::Net;
 
 fn control(payload: &[u8]) -> Frame {
     Frame::new(Channel::Control, payload.to_vec()).unwrap()
 }
 
-/// A host and a client, each with a gathered agent over loopback, the candidates exchanged both ways. The host is told
+/// A host and a client, each with a gathered agent over loopback, the candidates exchanged both ways but TCP's, which
+/// would race the pair. The host is told
 /// the client's mapping is `client_mapping` when given, its own otherwise.
 async fn gathered_pair(
     servers: &[IceServer],
@@ -23,8 +32,12 @@ async fn gathered_pair(
     let (host, client) = (Identity::generate().unwrap(), Identity::generate().unwrap());
     let mut host_agent = IceAgent::gather(servers, true).await.unwrap();
     let mut client_agent = IceAgent::gather(servers, true).await.unwrap();
-    let host_candidates = host_agent.candidates().await;
-    let client_candidates = client_agent.candidates().await;
+    let udp = |mut candidates: Vec<String>| {
+        candidates.retain(|candidate| !candidate.contains(" tcp "));
+        candidates
+    };
+    let host_candidates = udp(host_agent.candidates().await);
+    let client_candidates = udp(client_agent.candidates().await);
     assert!(!host_candidates.is_empty() && !client_candidates.is_empty());
     let client_mapping = client_mapping.unwrap_or(client_agent.mapping());
     host_agent.add_remote(&client_candidates, client_mapping).await.unwrap();
@@ -138,6 +151,88 @@ async fn stun_maps_the_nat_and_probing_still_selects_a_pair() {
     let (mut accepted, connected) = (accepted.unwrap(), connected.unwrap());
     connected.send(control(b"probed")).await.unwrap();
     assert_eq!(accepted.recv().await.unwrap(), control(b"probed"));
+}
+
+/// Both ends reach the TURN server over TCP, as on networks that carry no UDP, and a session runs over the relays.
+#[tokio::test]
+async fn a_relayed_pair_runs_over_a_turn_server_reached_by_tcp() {
+    let servers = [turn_server_over_tcp().await];
+    let (host, client, host_agent, client_agent, host_credentials, client_credentials) = gathered_pair(&servers, None).await;
+    let mut listener = Listener::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::new(server_config(&host, AcceptedKeys::only([client.key()])).unwrap()),
+    )
+    .await
+    .unwrap();
+    let paths = Paths::new(client_config(&client, AcceptedKeys::only([host.key()])).unwrap()).unwrap();
+
+    listener.answerer().answer(host_agent, client_credentials.0, client_credentials.1);
+    assert!(client_agent.join(&paths, "ice".into(), host_credentials.0, host_credentials.1).await.unwrap());
+    let (accepted, connected) = tokio::join!(listener.accept(), paths.connect());
+    let (mut accepted, connected) = (accepted.unwrap(), connected.unwrap());
+    assert_eq!((accepted.path_kind(), connected.path_kind()), (PathKind::Relayed, PathKind::Relayed));
+    accepted.admit();
+    let large = control(&[7; 200_000]);
+    connected.send(large.clone()).await.unwrap();
+    assert_eq!(accepted.recv().await.unwrap(), large);
+}
+
+/// A TURN server on loopback behind a TCP port, whose streams are taken apart into the datagrams it speaks.
+async fn turn_server_over_tcp() -> IceServer {
+    struct Login;
+    impl AuthHandler for Login {
+        fn auth_handle(&self, name: &str, realm: &str, _: SocketAddr) -> Result<Vec<u8>, turn::Error> {
+            Ok(generate_auth_key(name, realm, "secret"))
+        }
+    }
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = socket.local_addr().unwrap();
+    let config = ServerConfig {
+        conn_configs: vec![ConnConfig {
+            conn: Arc::new(socket),
+            relay_addr_generator: Box::new(RelayAddressGeneratorStatic {
+                relay_address: "127.0.0.1".parse().unwrap(),
+                address: "127.0.0.1".into(),
+                net: Arc::new(Net::new(None)),
+            }),
+        }],
+        realm: "pinnace".into(),
+        auth_handler: Arc::new(Login),
+        channel_bind_timeout: Duration::ZERO,
+        alloc_close_notify: None,
+    };
+    let running = Server::new(config).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("turn:{}?transport=tcp", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _running = running;
+        while let Ok((tcp, _)) = listener.accept().await {
+            let (mut read, mut write) = tcp.into_split();
+            let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            socket.connect(server).await.unwrap();
+            let answers = Arc::clone(&socket);
+            tokio::spawn(async move {
+                let mut buffer = vec![0; 65_536];
+                while let Ok(length) = answers.recv(&mut buffer).await {
+                    let padded = length.next_multiple_of(4);
+                    buffer[length..padded].fill(0);
+                    write.write_all(&buffer[..padded]).await.unwrap();
+                }
+            });
+            tokio::spawn(async move {
+                let mut head = [0; 4];
+                while read.read_exact(&mut head).await.is_ok() {
+                    let body = usize::from(u16::from_be_bytes([head[2], head[3]]));
+                    let rest = if head[0] < 0x40 { 16 + body } else { body.next_multiple_of(4) };
+                    let mut message = head.to_vec();
+                    message.resize(4 + rest, 0);
+                    read.read_exact(&mut message[4..]).await.unwrap();
+                    socket.send(&message).await.unwrap();
+                }
+            });
+        }
+    });
+    IceServer { url, username: "pinnace".into(), credential: "secret".into() }
 }
 
 /// A STUN server on loopback that answers every binding request with the address it came from.

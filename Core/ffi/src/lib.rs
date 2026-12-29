@@ -148,12 +148,14 @@ pub enum Carrier {
     Quic,
 }
 
-/// What a connection's packets travel over: direct, LAN/punched P2P, Tailnet Peer Relay, or TURN/DERP relay.
+/// What a connection's packets travel over: direct, LAN/punched P2P, P2P over TCP, Tailnet Peer Relay, or TURN/DERP
+/// relay.
 #[uniffi::remote(Enum)]
 pub enum PathKind {
     Direct,
     Lan,
     Punched,
+    Tcp,
     PeerRelay,
     Relayed,
     Unknown,

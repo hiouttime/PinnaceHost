@@ -46,7 +46,7 @@ impl PathChoice {
     pub fn allows(self, candidate: &str) -> bool {
         match self {
             PathChoice::Automatic => true,
-            PathChoice::Punched => candidate.contains(" typ srflx"),
+            PathChoice::Punched => candidate.contains(" typ srflx") || candidate.contains(" tcptype so"),
             PathChoice::Relayed => candidate.contains(" typ relay"),
             PathChoice::Tailnet => false,
         }
@@ -203,9 +203,10 @@ pub fn rank(kind: Option<PathKind>) -> u8 {
         Some(PathKind::Direct) => 0,
         Some(PathKind::Lan) => 1,
         Some(PathKind::Punched) => 2,
-        Some(PathKind::PeerRelay) => 3,
-        Some(PathKind::Relayed) => 4,
-        Some(PathKind::Unknown) => 5,
+        Some(PathKind::Tcp) => 3,
+        Some(PathKind::PeerRelay) => 4,
+        Some(PathKind::Relayed) => 5,
+        Some(PathKind::Unknown) => 6,
         None => u8::MAX,
     }
 }
@@ -428,9 +429,9 @@ mod tests {
 
     #[test]
     fn rank_prefers_direct_and_no_way_is_worst() {
-        let kinds = [PathKind::Direct, PathKind::Lan, PathKind::Punched, PathKind::PeerRelay, PathKind::Relayed, PathKind::Unknown];
+        let kinds = [PathKind::Direct, PathKind::Lan, PathKind::Punched, PathKind::Tcp, PathKind::PeerRelay, PathKind::Relayed, PathKind::Unknown];
         let ranks: Vec<u8> = kinds.into_iter().map(|kind| rank(Some(kind))).collect();
-        assert_eq!(ranks, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(ranks, vec![0, 1, 2, 3, 4, 5, 6]);
         assert_eq!(rank(None), u8::MAX);
     }
 

@@ -224,11 +224,38 @@ pub struct CandidatePair {
     pub remote: Arc<dyn Candidate + Send + Sync>,
     pub local: Arc<dyn Candidate + Send + Sync>,
     pub(crate) binding_request_count: AtomicU16,
+    /// Pinnace: when the pair's next check is due (see `check_after`).
+    pub(crate) next_check: std::sync::Mutex<std::time::Instant>,
     pub(crate) state: AtomicU8, // convert it to CandidatePairState,
     pub(crate) nominated: AtomicBool,
     pub(crate) nominate_on_binding_success: AtomicBool,
     /// Pinnace: the shortest round trip of the pair's checks in nanoseconds, `u64::MAX` before one is answered.
     pub(crate) rtt_ns: AtomicU64,
+}
+
+impl CandidatePair {
+    /// Pinnace: counts a check if one is due, and says when the next one is.
+    pub(crate) fn check_due(&self) -> bool {
+        let now = std::time::Instant::now();
+        let mut next = self.next_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if now < *next {
+            return false;
+        }
+        let sent = self.binding_request_count.fetch_add(1, Ordering::SeqCst);
+        *next = now + check_after(sent, self.local.candidate_type() == CandidateType::PeerReflexive);
+        true
+    }
+}
+
+/// Pinnace: how long after a pair's check number `sent`, from 0, the next goes out, for as long as the agent looks. An
+/// answer may take a mailbox seconds to carry, and only what one end sent lately holds its NAT or firewall open for the
+/// other. So the checks go on, further and further apart. The sprayed sockets are too many to keep up with that.
+fn check_after(sent: u16, sprayed: bool) -> std::time::Duration {
+    const FIRST: f64 = 0.15;
+    const LAST: f64 = 0.8;
+    const SPRAYED: f64 = 1.2;
+    let after = if sprayed { SPRAYED } else { (FIRST * 1.4f64.powi(sent.into())).min(LAST) };
+    std::time::Duration::from_secs_f64(after)
 }
 
 impl Default for CandidatePair {
@@ -239,6 +266,7 @@ impl Default for CandidatePair {
             local: Arc::new(CandidateBase::default()),
             state: AtomicU8::new(CandidatePairState::Waiting as u8),
             binding_request_count: AtomicU16::new(0),
+            next_check: std::sync::Mutex::new(std::time::Instant::now()),
             nominated: AtomicBool::new(false),
             nominate_on_binding_success: AtomicBool::new(false),
             rtt_ns: AtomicU64::new(u64::MAX),
@@ -293,6 +321,7 @@ impl CandidatePair {
             local,
             state: AtomicU8::new(CandidatePairState::Waiting as u8),
             binding_request_count: AtomicU16::new(0),
+            next_check: std::sync::Mutex::new(std::time::Instant::now()),
             nominated: AtomicBool::new(false),
             nominate_on_binding_success: AtomicBool::new(false),
             rtt_ns: AtomicU64::new(u64::MAX),

@@ -57,8 +57,12 @@ impl IceServerEntry {
     }
 
     fn is_relay(&self) -> bool {
-        self.username.is_some() && self.credential.is_some() && self.urls.iter().any(|url| url.starts_with("turn:"))
+        self.username.is_some() && self.credential.is_some() && self.urls.iter().any(|url| is_turn(url))
     }
+}
+
+fn is_turn(url: &str) -> bool {
+    url.starts_with("turn:") || url.starts_with("turns:")
 }
 
 /// Public STUN servers both ends map their NAT with (section 11), none needing a sign-in: two in mainland China and
@@ -83,7 +87,7 @@ pub fn merged(entries: &[IceServerEntry]) -> Vec<IceServerEntry> {
             }
         }
         let relays: Vec<String> =
-            entry.urls.iter().filter(|url| url.starts_with("turn:") || url.starts_with("turns:")).cloned().collect();
+            entry.urls.iter().filter(|url| is_turn(url)).cloned().collect();
         if !relays.is_empty() && entry.username.is_some() && entry.credential.is_some() {
             let relay = IceServerEntry { urls: relays, username: entry.username.clone(), credential: entry.credential.clone() };
             if !turn.contains(&relay) {

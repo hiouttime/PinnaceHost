@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use pinnace_core::cloudflare::{self, Responder, SignalBody};
 use pinnace_core::transport::{self, Connection};
 use pinnace_core::wire::{Channel, Frame, UpdateStage};
 use pinnace_protocol::codec::{
@@ -315,6 +316,8 @@ struct Driver<H: Host> {
     stage: Stage<H>,
     path: transport::Sender,
     reply: Reply,
+    /// Answers the offers that come by the connection itself.
+    responder: Arc<Responder>,
     media: Media,
     /// The queue behind every other, for the host's developer tools, and whether the device asked for them.
     tunnel: mpsc::Sender<Frame>,
@@ -332,7 +335,13 @@ struct Driver<H: Host> {
 }
 
 /// Runs connection `id` until it ends, or `kill` closes it to make room for a newer one.
-pub async fn run<H: Host>(host: Arc<H>, mut connection: Connection, id: u64, mut kill: watch::Receiver<bool>) {
+pub async fn run<H: Host>(
+    host: Arc<H>,
+    responder: Arc<Responder>,
+    mut connection: Connection,
+    id: u64,
+    mut kill: watch::Receiver<bool>,
+) {
     let Common { key: host_key, trust, .. } = host.common();
     let (reply, control_queue) = Reply::channel();
     let (audio, audio_queue) = mpsc::channel(AUDIO_QUEUE);
@@ -366,6 +375,7 @@ pub async fn run<H: Host>(host: Arc<H>, mut connection: Connection, id: u64, mut
         media: Media { path: path.clone(), audio, video, sequence: Arc::default() },
         path,
         reply,
+        responder,
         tunnel,
         bridged: false,
         tell,
@@ -523,6 +533,7 @@ impl<H: Host> Driver<H> {
                 let (host, reply) = (Arc::clone(&self.host), self.reply.clone());
                 tokio::spawn(async move { reply.blob(Blob::Preview { jpeg: host.preview().await }) });
             }
+            ControlRequest::Signal(signal) => self.signal(&signal),
             ControlRequest::Leave {} => {
                 log::info!("Client {} left", self.id);
                 self.left = true;
@@ -560,6 +571,19 @@ impl<H: Host> Driver<H> {
                 }
             }
         }
+    }
+
+    /// Answers an offer that came by the connection itself, as one from a mailbox.
+    fn signal(&mut self, signal: &str) {
+        let Ok(SignalBody::Offer(offer)) = serde_json::from_str(signal) else {
+            return self.violation("an unreadable offer");
+        };
+        let reply = self.reply.clone();
+        self.responder.answer(offer, self.key.clone(), "the connection".into(), move |answer| async move {
+            let answer = serde_json::to_string(&SignalBody::Answer(answer));
+            reply.control(ControlResponse::Signal(answer.map_err(|error| cloudflare::Error::Malformed(error.to_string()))?));
+            Ok(())
+        });
     }
 
     fn launcher(&self, cached_icons: Vec<String>) {

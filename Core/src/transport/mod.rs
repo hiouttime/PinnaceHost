@@ -12,6 +12,8 @@ mod paths;
 mod port;
 mod quic;
 mod stream;
+mod tcp;
+mod turn;
 #[cfg(test)]
 mod tests;
 
@@ -40,10 +42,12 @@ pub use exits::{Network, Tie, set_networks};
 pub(crate) use exits::{Exit, exits, fastest, note_fastest};
 pub use ice::{IceAgent, IceServer, Mapping};
 pub use link::network_changed;
-pub(crate) use ice::{binding_response, resolve_a_direct};
+pub(crate) use ice::{binding_response, resolve_direct};
 pub use paths::{Active, Paths};
 pub(crate) use paths::{RoundTrips, Sink, Way, clearly_faster};
 pub(crate) use port::{Port, Reply};
+pub(crate) use stream::limit_unsent;
+pub(crate) use tcp::listening_candidates;
 
 pub const PORT: u16 = 5988;
 /// How long a client waits for QUIC before it settles for the stream carrier.
@@ -124,11 +128,13 @@ pub enum PathKind {
     Lan = 1,
     /// An ICE pair with a server- or peer-reflexive candidate: a hole punched through NAT.
     Punched = 2,
+    /// A TCP connection between the two ends that carries QUIC's datagrams.
+    Tcp = 3,
     /// An authenticated Tailnet Peer Relay (Geneve over UDP).
-    PeerRelay = 3,
+    PeerRelay = 4,
     /// A TURN or DERP relay.
-    Relayed = 4,
-    Unknown = 5,
+    Relayed = 5,
+    Unknown = 6,
 }
 
 impl PathKind {
@@ -137,8 +143,9 @@ impl PathKind {
             0 => Self::Direct,
             1 => Self::Lan,
             2 => Self::Punched,
-            3 => Self::PeerRelay,
-            4 => Self::Relayed,
+            3 => Self::Tcp,
+            4 => Self::PeerRelay,
+            5 => Self::Relayed,
             _ => Self::Unknown,
         }
     }

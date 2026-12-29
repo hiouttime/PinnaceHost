@@ -8,6 +8,7 @@ repository = "https://pinnace.app"
 publish = false
 
 [dependencies]
+async-trait = "0.1"
 base64 = "0.22"
 blake2 = "0.10"
 bytes = "1.12.2"
@@ -44,6 +45,9 @@ x509-parser = "0.18.1"
 zeroize = "1.8"
 
 
+[dev-dependencies]
+turn = "0.17.3"
+
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.26.4", default-features = false, features = ["net", "resource", "uio"] }
 
@@ -68,5 +72,7 @@ nix = { path = "vendor/nix" }
 # server-reflexive one (v1.md section 11); see add_pair there. Also: Agent::probe, add_local_candidate and
 # add_remote_candidate_now (birthday punching, from ice.rs), a controlling side's triggered check on a request and its
 # nominating the answered pair with the shortest round trip (agent_selector.rs, get_best_valid_candidate_pair), and
-# set_selected_pair closing the sprayed sockets.
+# set_selected_pair closing the sprayed sockets. A pair's checks back off one by one for as long as the attempt lasts,
+# rather than stop after seven (candidate/mod.rs, next_check), and relay candidates are gathered over TCP and TLS too,
+# through the connection AgentConfig's relay_dialer makes (agent_gather.rs, allocate_over_stream).
 webrtc-ice = { path = "vendor/webrtc-ice" }
