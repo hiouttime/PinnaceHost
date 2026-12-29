@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, UdpPoller};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
@@ -374,7 +374,7 @@ impl Paths {
     }
 
     /// The first TCP handshake to finish at a saved address, over any way out; never, when none does.
-    async fn tcp_handshake(&self) -> stream::Handshake<TcpStream> {
+    async fn tcp_handshake(&self) -> stream::Handshake<stream::ShallowTcp> {
         let addresses: BTreeSet<SocketAddr> = self.0.mux.lock().addresses.iter().map(|(address, _)| *address).collect();
         let mut attempts = JoinSet::new();
         for address in addresses {

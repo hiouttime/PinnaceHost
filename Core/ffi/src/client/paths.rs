@@ -25,7 +25,7 @@ use crate::{
 /// A look from afar waits this long first: a way nearby that answers in the meantime makes it unneeded.
 const AFAR_AFTER: Duration = Duration::from_millis(250);
 /// How long a connection goes by a way worse than a punched hole before it looks for a better one, twice as long after
-/// each look, and at most this long.
+/// each look that found none, and at most this long.
 const IMPROVE_AFTER: Duration = Duration::from_secs(10);
 const IMPROVE_EVERY: Duration = Duration::from_secs(300);
 /// How often `reach` checks whether its looks are still under way.
@@ -450,18 +450,24 @@ impl Inner {
     /// the NAT, may be gone by then; and the connection carries the answer in one round trip.
     async fn improve(self: Arc<Self>, connection: Arc<Mailbox>) {
         let mut wait = IMPROVE_AFTER;
+        let mut looked = tokio::time::Instant::now();
         loop {
-            tokio::time::sleep(wait).await;
-            wait = (wait * 2).min(IMPROVE_EVERY);
+            tokio::time::sleep(IMPROVE_AFTER).await;
+            if rank(self.group.best()) <= rank(Some(PathKind::Punched)) {
+                // Once this way is lost, the next round looks, and the waits begin anew.
+                wait = IMPROVE_AFTER;
+                continue;
+            }
             let choice = self.state().sources.choice;
-            let punched = rank(self.group.best()) <= rank(Some(PathKind::Punched));
-            if punched || under_way(&self.state().afar) || !choice.includes(PathChoice::Punched) {
+            if looked.elapsed() < wait || under_way(&self.state().afar) || !choice.includes(PathChoice::Punched) {
                 continue;
             }
             let Some(host_key) = &self.host_key else { return };
             log::info!("{}: looking for a better way through the connection", self.name);
             let mailboxes = [connection.clone()];
             afar::join(self.group.clone(), host_key, &self.client_key, &mailboxes, &[choice], Arc::new(|_, _, _| {})).await;
+            looked = tokio::time::Instant::now();
+            wait = (wait * 2).min(IMPROVE_EVERY);
         }
     }
 
@@ -519,6 +525,7 @@ async fn look_afar(inner: Arc<Inner>, sources: PathSources) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::mailbox::Exchange;
     use super::*;
 
     #[test]
@@ -552,5 +559,17 @@ mod tests {
         paths.set_sources(PathSources { tailscale: Some(TailscaleSource { node, ip: None }), ..sources });
         paths.0.search(false);
         assert!(under_way(&paths.0.state().tailnet));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rounds_that_look_for_nothing_do_not_put_off_the_next_look() {
+        let sources = PathSources { addresses: vec![], tailscale: None, mailboxes: vec![], choice: PathChoice::Tailnet };
+        let paths = HostPaths::new(Identity::generate().unwrap(), None, sources.clone()).unwrap();
+        // Without the host's key it ends where it would look.
+        let improving = tokio::spawn(paths.0.clone().improve(Mailbox::connection(Exchange::new(|_| {}))));
+        tokio::time::sleep(10 * IMPROVE_EVERY).await;
+        assert!(!improving.is_finished());
+        paths.set_sources(PathSources { choice: PathChoice::Automatic, ..sources });
+        tokio::time::timeout(IMPROVE_AFTER + Duration::from_secs(1), improving).await.unwrap().unwrap();
     }
 }

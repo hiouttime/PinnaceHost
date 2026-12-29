@@ -1,12 +1,18 @@
 //! The stream carrier: TLS over TCP or any tunnel's byte stream, the preamble, then frames, all on one stream.
 
+use std::io;
 use std::net::SocketAddr;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use std::os::fd::AsRawFd;
+use std::pin::Pin;
 use std::sync::Arc;
-
 use std::sync::atomic::Ordering;
+use std::task::{Context, Poll, ready};
 
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use tokio::io::Interest;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio_rustls::{TlsAcceptor, TlsConnector, client};
@@ -94,29 +100,92 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Handshake<S> {
     }
 }
 
-/// The kernel accepts at most `UNSENT_LIMIT` unsent bytes before it makes the writer wait. Without it a deep send buffer
-/// takes the video in and hides a slow link from `Sender::video_in_flight`, so the picture queues behind it. Best effort:
-/// a socket that refuses the option keeps the kernel's default buffer.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn limit_unsent(tcp: &TcpStream) {
-    const UNSENT_LIMIT: u32 = 32 * 1024;
-    let _ = socket2::SockRef::from(tcp).set_tcp_notsent_lowat(UNSENT_LIMIT);
+/// The unsent bytes a connection may hold before its writer waits.
+#[cfg(unix)]
+const UNSENT_LIMIT: u32 = 32 * 1024;
+
+/// A TCP connection that makes its writer wait while about `UNSENT_LIMIT` bytes are unsent. A deep send buffer would take
+/// the video in and hide a slow link from `Sender::video_in_flight`, so the picture would queue behind it. Best effort: a
+/// socket that refuses the limit keeps the kernel's own. Windows has none to set but SO_SNDBUF, which counts the bytes
+/// under way too and would slow a fast link to a host far away, so there the system sizes the buffer.
+pub(crate) struct ShallowTcp(TcpStream);
+
+impl ShallowTcp {
+    pub(crate) fn new(tcp: TcpStream) -> Self {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let _ = socket2::SockRef::from(&tcp).set_tcp_notsent_lowat(UNSENT_LIMIT);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let _ = nix::sys::socket::setsockopt(tcp.as_raw_fd(), nix::sys::socket::sockopt::TcpNotSentLowAt, &UNSENT_LIMIT);
+        ShallowTcp(tcp)
+    }
+
+    /// Waits until less than the limit is unsent. Linux refuses a write past it, but Apple's systems take that write, and
+    /// only answer that the socket isn't writable when asked, which tokio doesn't do until a write was refused.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn poll_room(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        use nix::poll::{PollFd, PollFlags, poll};
+        loop {
+            ready!(self.0.poll_write_ready(cx))?;
+            let asked = self.0.try_io(Interest::WRITABLE, || {
+                match poll(&mut [PollFd::new(self.0.as_raw_fd(), PollFlags::POLLOUT)], 0) {
+                    Ok(0) => Err(io::ErrorKind::WouldBlock.into()),
+                    _ => Ok(()),
+                }
+            });
+            if asked.is_ok() {
+                return Poll::Ready(Ok(()));
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    fn poll_room(&self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
 }
 
-/// Apple has no safe setter for the option in the crates here, and this crate forbids unsafe code, so macOS and iOS
-/// keep the kernel's default unsent buffer.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-pub(crate) fn limit_unsent(_tcp: &TcpStream) {}
+impl AsyncRead for ShallowTcp {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buffer: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for ShallowTcp {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        ready!(self.poll_room(cx))?;
+        Pin::new(&mut self.0).poll_write(cx, bytes)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        slices: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        ready!(self.poll_room(cx))?;
+        Pin::new(&mut self.0).poll_write_vectored(cx, slices)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.0.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
 
 pub(super) async fn tcp_handshake(
     address: SocketAddr,
     exit: Exit,
     config: Arc<rustls::ClientConfig>,
-) -> Result<Handshake<TcpStream>, Error> {
+) -> Result<Handshake<ShallowTcp>, Error> {
     let tcp = exit.tcp(address).await?;
     tcp.set_nodelay(true)?;
-    limit_unsent(&tcp);
-    tls_handshake(tcp, address, config).await
+    tls_handshake(ShallowTcp::new(tcp), address, config).await
 }
 
 pub(super) async fn tls_handshake<S>(io: S, address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Handshake<S>, Error>
@@ -159,8 +228,7 @@ async fn accept(
         tcp::serve(tcp, address, port, handoff.closed()).await;
         return Ok(());
     }
-    limit_unsent(&tcp);
-    take_in(accept_stream(tcp, address, config), handoff).await
+    take_in(accept_stream(ShallowTcp::new(tcp), address, config), handoff).await
 }
 
 fn start<S>(
@@ -244,4 +312,33 @@ async fn next_part(video: &mut Parts, bulk: &mut mpsc::Receiver<Frame>) -> Optio
     }
     *video = bulk.recv().await?.into_parts();
     video.next()
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "ios")))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+
+    /// The reader stands for a slow link: what its end hasn't taken waits in the writer's kernel.
+    #[tokio::test]
+    async fn a_writer_waits_for_what_is_unsent_and_goes_on_once_it_is_sent() {
+        const WRITE: usize = 16 * 1024;
+        const TOTAL: usize = 256 * WRITE;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let near = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (mut far, _) = listener.accept().await.unwrap();
+        let mut near = ShallowTcp::new(near);
+
+        let mut taken = 0;
+        while let Ok(written) = tokio::time::timeout(Duration::from_millis(200), near.write(&[0; WRITE])).await {
+            taken += written.unwrap();
+        }
+        let arrived = far.peek(&mut vec![0; TOTAL]).await.unwrap();
+        assert!(taken - arrived <= UNSENT_LIMIT as usize + WRITE, "{} bytes wait in the kernel", taken - arrived);
+
+        let rest = tokio::spawn(async move { near.write_all(&vec![0; TOTAL - taken]).await });
+        tokio::time::timeout(Duration::from_secs(10), far.read_exact(&mut vec![0; TOTAL])).await.unwrap().unwrap();
+        rest.await.unwrap().unwrap();
+    }
 }

@@ -518,6 +518,19 @@ sockopt_impl!(
     SO_NET_SERVICE_TYPE,
     c_int
 );
+/// Not in libc for Apple's systems.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+const TCP_NOTSENT_LOWAT: c_int = 0x201;
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+sockopt_impl!(
+    /// How many unsent bytes a connection may hold and still be told writable.
+    /// A write is taken all the same.
+    TcpNotSentLowAt,
+    Both,
+    libc::IPPROTO_TCP,
+    TCP_NOTSENT_LOWAT,
+    u32
+);
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 #[cfg(feature = "net")]
 sockopt_impl!(

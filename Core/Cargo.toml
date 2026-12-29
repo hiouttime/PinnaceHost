@@ -49,7 +49,7 @@ zeroize = "1.8"
 turn = "0.17.3"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.26.4", default-features = false, features = ["net", "resource", "uio"] }
+nix = { version = "0.26.4", default-features = false, features = ["net", "poll", "resource", "uio"] }
 
 [target.'cfg(windows)'.dependencies]
 # The network adapters: nix's getifaddrs is Unix only.
@@ -63,8 +63,8 @@ members = ["bindgen", "protocol", "host", "ffi"]
 [patch.crates-io]
 # nix 0.26 uses libc::sockaddr_ctl on iOS, which libc only defines on macOS; see vendor/nix. The patch changes Apple
 # targets only, so libc stays current everywhere else. webrtc-util 0.17.3 needs 0.26.4. It also tells an interface's
-# rate and kind (`baudrate` and `functional_type` in ifaddrs.rs), and sets what a socket carries (`NetServiceType` in
-# sockopt.rs), which no nix does and the crate can't without unsafe.
+# rate and kind (`baudrate` and `functional_type` in ifaddrs.rs), and sets what a socket carries and how much it holds
+# unsent (`NetServiceType` and `TcpNotSentLowAt` in sockopt.rs), which no nix does and the crate can't without unsafe.
 nix = { path = "vendor/nix" }
 # webrtc-ice drops a STUN send not done within 100 ms, which cancels a relayed send's TURN permission request halfway,
 # so a relayed pair never gets a check out; see vendor/webrtc-ice/src/agent/agent_internal.rs, send_stun. It also pairs

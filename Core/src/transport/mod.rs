@@ -46,7 +46,7 @@ pub(crate) use ice::{binding_response, resolve_direct};
 pub use paths::{Active, Paths};
 pub(crate) use paths::{RoundTrips, Sink, Way, clearly_faster};
 pub(crate) use port::{Port, Reply};
-pub(crate) use stream::limit_unsent;
+pub(crate) use stream::ShallowTcp;
 pub(crate) use tcp::listening_candidates;
 
 pub const PORT: u16 = 5988;

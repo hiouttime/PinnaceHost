@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::tcp::OwnedReadHalf;
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
@@ -20,7 +19,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use super::exits::{Exit, exits};
 use super::link::{bind_interface, is_public, mark_screen_sharing, physical_addresses, routed_addresses};
 use super::port::FORGET;
-use super::stream::limit_unsent;
+use super::stream::ShallowTcp;
 use super::{Connection, Inbound, MAX_UDP_PAYLOAD, PORT, PathKind, Paths, Port, Reply, Sink, Way};
 use crate::interfaces;
 
@@ -220,10 +219,9 @@ pub(super) async fn serve(tcp: TcpStream, from: SocketAddr, port: Arc<Port>, end
 }
 
 /// The connection's reading half, and the queue of the task that writes, which ends with the queue.
-fn split(tcp: TcpStream) -> (BufReader<OwnedReadHalf>, mpsc::Sender<Bytes>) {
+fn split(tcp: TcpStream) -> (BufReader<ReadHalf<ShallowTcp>>, mpsc::Sender<Bytes>) {
     let _ = tcp.set_nodelay(true);
-    limit_unsent(&tcp);
-    let (read, write) = tcp.into_split();
+    let (read, write) = tokio::io::split(ShallowTcp::new(tcp));
     let (queue, queued) = mpsc::channel(QUEUED);
     tokio::spawn(write_queued(write, queued));
     (BufReader::with_capacity(BATCH, read), queue)
@@ -252,7 +250,7 @@ fn enqueue(queue: &mpsc::Sender<Bytes>, datagram: &[u8]) {
 }
 
 /// The next datagram; none once the connection ended, or carries something else.
-async fn read_datagram(tcp: &mut BufReader<OwnedReadHalf>) -> Option<Bytes> {
+async fn read_datagram(tcp: &mut BufReader<ReadHalf<ShallowTcp>>) -> Option<Bytes> {
     let length = tcp.read_u16().await.ok().filter(|length| *length <= MAX_UDP_PAYLOAD)?;
     let mut datagram = vec![0; length.into()];
     tcp.read_exact(&mut datagram).await.ok()?;
@@ -264,7 +262,7 @@ struct TcpWay {
     remote: IpAddr,
     queue: mpsc::Sender<Bytes>,
     /// Until the way starts receiving.
-    read: Mutex<Option<BufReader<OwnedReadHalf>>>,
+    read: Mutex<Option<BufReader<ReadHalf<ShallowTcp>>>>,
 }
 
 impl Way for TcpWay {
