@@ -103,7 +103,9 @@ impl ControlRequest {
     pub fn encode(&self) -> Vec<u8> {
         cbor::to_vec(self).expect("a message the profile holds")
     }
+}
 
+impl ControlRequest {
     /// The phases this request may be sent in (section 6). A request outside them is a protocol violation.
     pub fn phases(&self) -> Vec<SessionPhase> {
         use SessionPhase::*;
@@ -164,7 +166,6 @@ impl ControlRequest {
 
 /// The phases of a relay connection, in order (`Host/Protocol/v1.md`, section 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SessionPhase {
     /// From the preambles until `hello`.
     Admission,

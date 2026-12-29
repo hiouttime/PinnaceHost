@@ -100,8 +100,10 @@ struct Inner {
 
 struct State {
     sources: PathSources,
-    /// The last look nearby.
+    /// The last look at the saved addresses.
     near: Option<JoinHandle<()>>,
+    /// The last look on the Tailnet.
+    tailnet: Option<JoinHandle<()>>,
     /// The last look from afar.
     afar: Option<JoinHandle<()>>,
     /// The connections that want ways from afar looked for.
@@ -111,12 +113,6 @@ struct State {
     reached: HashMap<PathChoice, AfarStage>,
     /// The last look from afar found no mailbox that knows the host.
     unknown_afar: bool,
-}
-
-/// Receives progress stages while an approved host updates itself over the `v0` bootstrap stream.
-#[uniffi::export(with_foreign)]
-pub trait UpdateProgress: Send + Sync {
-    fn stage(&self, stage: UpdateStage);
 }
 
 /// How a remote self-update of an approved host over the `v0` bootstrap stream ended.
@@ -165,6 +161,7 @@ impl HostPaths {
             state: Mutex::new(State {
                 sources,
                 near: None,
+                tailnet: None,
                 afar: None,
                 holders: 0,
                 stage: None,
@@ -197,11 +194,6 @@ impl HostPaths {
             Some(address) => Route::Address { address },
             None => Route::Channel { label },
         })
-    }
-
-    /// How far the look from afar has come, while one is under way.
-    pub fn afar_stage(&self) -> Option<AfarProgress> {
-        self.0.state().stage.clone().map(|(stage, channels)| AfarProgress { stage, channels })
     }
 
     /// Looks for the host from afar as well, for up to `within_ms`, and gives the best kind of way it answered over; `None`
@@ -242,10 +234,18 @@ impl HostPaths {
         })
         .await
     }
+}
 
-    /// Updates an approved host over the `v0` bootstrap stream, reporting each stage to `progress`, and once it restarts,
+/// What sessions, the relay and the diagnosis read of the paths, and the looks they ask for.
+impl HostPaths {
+    /// How far the look from afar has come, while one is under way.
+    pub(super) fn afar_stage(&self) -> Option<AfarProgress> {
+        self.0.state().stage.clone().map(|(stage, channels)| AfarProgress { stage, channels })
+    }
+
+    /// Updates an approved host over the `v0` bootstrap stream, telling `on_stage` each stage, and once it restarts,
     /// waits for it to answer again on the relay port.
-    pub async fn update_and_wait(&self, progress: Arc<dyn UpdateProgress>) -> HostUpdateOutcome {
+    pub(super) async fn update_and_wait(&self, on_stage: impl Fn(UpdateStage) + Send + Sync) -> HostUpdateOutcome {
         on_runtime(async {
             let _hold = self.0.hold_afar();
             let stream = match self.0.await_way(true).await {
@@ -260,7 +260,7 @@ impl HostPaths {
             let outcome = loop {
                 match stream.next().await {
                     Ok(Some(stage)) => {
-                        progress.stage(stage);
+                        on_stage(stage);
                         match stage {
                             UpdateStage::Checking => {}
                             UpdateStage::Installing => saw_installing = true,
@@ -291,7 +291,7 @@ impl HostPaths {
             if !matches!(outcome, HostUpdateOutcome::Restarted) {
                 return outcome;
             }
-            progress.stage(UpdateStage::Restarting);
+            on_stage(UpdateStage::Restarting);
             tokio::time::sleep(Duration::from_millis(1600)).await;
             for _ in 0..5 {
                 self.0.look_anew();
@@ -304,10 +304,7 @@ impl HostPaths {
         })
         .await
     }
-}
 
-/// What the relay and the diagnosis read of the paths, and the looks they ask for.
-impl HostPaths {
     /// The phone's network changed: no way is known to reach the host from here, so it is looked for anew.
     pub(super) fn network_changed(&self) {
         pinnace_core::transport::network_changed();
@@ -368,11 +365,12 @@ impl Inner {
 
     fn is_searching(&self) -> bool {
         let state = self.state();
-        under_way(&state.near) || under_way(&state.afar)
+        [&state.near, &state.tailnet, &state.afar].into_iter().any(under_way)
     }
 
     /// Looks for the host at its addresses and on the Tailnet, and from afar too when `from_afar`. A look already under way is
-    /// left to finish.
+    /// left to finish. The Tailnet's is one of its own: an app's first look at the addresses begins before its node is up,
+    /// and may go on for seconds after.
     fn search(self: &Arc<Self>, from_afar: bool) {
         self.look(&mut self.state(), from_afar);
     }
@@ -386,6 +384,16 @@ impl Inner {
             self.group.refresh();
             state.near = Some(tokio::spawn(look_near(self.clone(), sources.clone())));
         }
+        if let Some(tailscale) = sources.tailscale.clone()
+            && sources.choice.includes(PathChoice::Tailnet)
+            && !under_way(&state.tailnet)
+        {
+            log::info!("{}: looking on the Tailnet", self.name);
+            let (group, host_key) = (self.group.clone(), self.host_key.clone());
+            state.tailnet = Some(tokio::spawn(async move {
+                tailscale.node.join(group, host_key, tailscale.ip, "Tailscale".to_owned()).await;
+            }));
+        }
         if !from_afar || under_way(&state.afar) {
             return;
         }
@@ -397,8 +405,8 @@ impl Inner {
     /// Takes out every way there is and looks for the host again. The looks begun before get nowhere, so they stop.
     fn look_anew(self: &Arc<Self>) {
         let mut state = self.state();
-        [&state.near, &state.afar].into_iter().flatten().for_each(JoinHandle::abort);
-        (state.near, state.afar, state.stage) = (None, None, None);
+        [&state.near, &state.tailnet, &state.afar].into_iter().flatten().for_each(JoinHandle::abort);
+        (state.near, state.tailnet, state.afar, state.stage) = (None, None, None, None);
         self.group.clear();
         let from_afar = state.holders > 0;
         self.look(&mut state, from_afar);
@@ -442,25 +450,18 @@ fn under_way(look: &Option<JoinHandle<()>>) -> bool {
     look.as_ref().is_some_and(|look| !look.is_finished())
 }
 
-/// Looks at the host's saved addresses (for the automatic choice) and on the Tailnet, then settles.
+/// Looks at the host's saved addresses (for the automatic choice), then settles.
 async fn look_near(inner: Arc<Inner>, sources: PathSources) {
     // Drops the ways to addresses no longer saved.
     inner.group.keep_addresses(sources.addresses.clone());
     let mut looks = JoinSet::new();
     if sources.choice == PathChoice::Automatic {
-        for address in sources.addresses.clone() {
+        for address in sources.addresses {
             let group = inner.group.clone();
             looks.spawn(async move {
                 let _ = group.add_address(address.host, address.port).await;
             });
         }
-    }
-    if let Some(tailscale) = sources.tailscale.as_ref().filter(|_| sources.choice.includes(PathChoice::Tailnet)) {
-        let (node, ip) = (tailscale.node.clone(), tailscale.ip.clone());
-        let (group, host_key) = (inner.group.clone(), inner.host_key.clone());
-        looks.spawn(async move {
-            node.join(group, host_key, ip, "Tailscale".to_owned()).await;
-        });
     }
     looks.join_all().await;
     inner.group.settled().await;
@@ -502,5 +503,25 @@ mod tests {
         assert_eq!(ip(None, None, true), None);
         // Before the node is connected, the first address is taken for one of the tailnet's.
         assert_eq!(ip(None, None, false).as_deref(), Some("studio.local"));
+    }
+
+    /// An app looks at the addresses as it launches, before its node is up, and silent ones keep that look going.
+    #[tokio::test]
+    async fn the_tailnet_is_looked_at_while_an_earlier_look_at_the_addresses_goes_on() {
+        let state = format!(
+            r#"{{"control_url":"http://127.0.0.1:9","hostname":"phone","machine_key_hex":"{0}","node_key_hex":"{0}",
+            "nl_pub_hex":"{0}","backend_log_id":"","login_name":"","tailnet_name":"","ipv4":null,"ipv6":null,"host_peers":{{}}}}"#,
+            pinnace_core::tailnet::generate_machine_key(),
+        );
+        let node = Tailnet::resume(state).await.unwrap();
+        let sources = PathSources { addresses: vec![], tailscale: None, mailboxes: vec![], choice: PathChoice::Automatic };
+        let paths = HostPaths::new(Identity::generate().unwrap(), Some("host-key".into()), sources.clone()).unwrap();
+        paths.0.state().near = Some(tokio::spawn(std::future::pending()));
+
+        paths.0.search(false);
+        assert!(paths.0.state().tailnet.is_none());
+        paths.set_sources(PathSources { tailscale: Some(TailscaleSource { node, ip: None }), ..sources });
+        paths.0.search(false);
+        assert!(under_way(&paths.0.state().tailnet));
     }
 }

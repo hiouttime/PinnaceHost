@@ -291,11 +291,6 @@ impl Connection {
         self.sender.admit();
     }
 
-    /// Either end calls this as the `session` phase begins, with `sessionReady`.
-    pub fn enter_session(&self) {
-        self.sender.enter_session();
-    }
-
     /// Ends the connection. A `recv` waiting returns `Closed`.
     pub fn close(&self) {
         self.closed.send_replace(true);
@@ -308,6 +303,11 @@ impl Connection {
 }
 
 impl Connection {
+    /// A client calls this as the `session` phase begins, with `sessionReady`.
+    pub(crate) fn enter_session(&self) {
+        self.sender.enter_session();
+    }
+
     /// QUIC's current round-trip estimate in milliseconds; 0 on the stream carrier, which has none.
     pub fn rtt_ms(&self) -> u32 {
         self.sender.rtt().map_or(0, |rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX))

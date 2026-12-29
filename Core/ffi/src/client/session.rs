@@ -90,12 +90,16 @@ impl RelayClient {
     /// `touchBar` snapshots are pushed automatically by hosts that serve them.
     pub async fn begin_session(&self, options: SessionOptions, role: SessionRole) -> Result<SessionStart, ClientError> {
         self.send_request(ControlRequest::BeginSession { options, role });
-        let start = match self.receive_control().await? {
-            ControlResponse::SessionReady { display, video_codec, audio_codec, fixed_display } => {
-                SessionStart { display, fixed_display, video_codec, audio_codec }
+        let start = loop {
+            match self.receive_control().await? {
+                ControlResponse::SessionReady { display, video_codec, audio_codec, fixed_display } => {
+                    break SessionStart { display, fixed_display, video_codec, audio_codec };
+                }
+                ControlResponse::SessionFailed { failure } => return Err(ClientError::HostFailed { failure }),
+                // The host tells its agents' news to every device it let in, so some may have come before the request.
+                ControlResponse::Agent(_) => {}
+                _ => return Err(unexpected()),
             }
-            ControlResponse::SessionFailed { failure } => return Err(ClientError::HostFailed { failure }),
-            _ => return Err(unexpected()),
         };
         self.mark_session_ready();
         Ok(start)

@@ -4,7 +4,7 @@ use super::files::FileStage;
 use super::script::{HostScript, ScriptedHost};
 use super::*;
 use crate::client::stream::{StreamBudget, StreamLevel, StreamSight};
-use crate::codec::{AdmissionRequest, AdmissionResponse};
+use crate::codec::{AdmissionRequest, AdmissionResponse, AgentEvent};
 
 const KEY: &str = "host-key";
 const PASSWORD: &str = "right";
@@ -193,8 +193,11 @@ async fn a_host_in_use_is_left_alone_or_taken_over() {
     let ended = fixture.phase(|phase| matches!(phase, SessionPhase::Ended { .. })).await;
     assert!(matches!(ended, SessionPhase::Ended { error: ClientError::RoleDeclined }));
 
+    fixture.host().await;
     fixture.session.connect();
     fixture.phase(asks).await;
+    // The host tells its agents' news all the while the person takes to choose, which the session's start passes over.
+    fixture.host().await.say(ControlResponse::Agent(AgentEvent::Threads { threads: vec![] }));
     fixture.session.answer_role(Some(SessionRole::Observe));
     let begun = fixture.asked(|request| matches!(request, ControlRequest::BeginSession { .. })).await;
     let ControlRequest::BeginSession { options, role } = begun else { unreachable!() };

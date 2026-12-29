@@ -23,7 +23,7 @@ use self::files::{FileUpload, Files, OutgoingFile};
 use self::unlock::{AuthPrompt, Keeping, Unlock, UnlockState};
 use super::devices::Shortcut;
 use super::display::{StreamArea, display_request, has_room_for_more};
-use super::paths::{AfarProgress, HostPaths, HostUpdateOutcome, UpdateProgress};
+use super::paths::{AfarProgress, HostPaths, HostUpdateOutcome};
 use super::relay::{RelayClient, RelayNews};
 use super::session::{Admitter, PairingAnswer, PairingPrompt, SessionStart};
 use super::stream::StreamChoice;
@@ -394,8 +394,8 @@ impl LiveSession {
             live.reset();
             live.enter(SessionPhase::Updating { stage: UpdateStage::Checking });
             live.run = Some(Running(RUNTIME.spawn(async move {
-                let progress = Arc::new(Updating(core.clone()));
-                match paths.update_and_wait(progress).await {
+                let on_stage = |stage| core.with(|live| live.enter(SessionPhase::Updating { stage }));
+                match paths.update_and_wait(on_stage).await {
                     HostUpdateOutcome::Restarted => core.connect(),
                     outcome => core.with(|live| live.enter(SessionPhase::NotUpdated { outcome })),
                 }
@@ -650,14 +650,6 @@ impl LiveSession {
 impl Drop for LiveSession {
     fn drop(&mut self) {
         self.core.with(Live::reset);
-    }
-}
-
-struct Updating(Arc<Core>);
-
-impl UpdateProgress for Updating {
-    fn stage(&self, stage: UpdateStage) {
-        self.0.with(|live| live.enter(SessionPhase::Updating { stage }));
     }
 }
 

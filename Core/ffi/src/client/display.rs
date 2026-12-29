@@ -36,8 +36,7 @@ pub fn has_room_for_more(area: StreamArea, mode: DisplayMode, has_desktop: bool)
 /// Content. In a smaller one a computer's windows get more points on a finer screen, and an Android device hears the
 /// area as it is, to take its shape. A phone shows a whole desktop at least 1280 points wide: held upright one of 16:10
 /// over the trackpad, sideways one of the area's shape.
-#[uniffi::export]
-pub fn display_request(area: StreamArea, mode: DisplayMode, has_desktop: bool, more_content: bool) -> DisplayRequest {
+pub(super) fn display_request(area: StreamArea, mode: DisplayMode, has_desktop: bool, more_content: bool) -> DisplayRequest {
     let comfortable = (area.scale / 2.0).max(1.0);
     if has_desktop && area.is_phone && mode != DisplayMode::Windowed {
         if area.width < area.height {

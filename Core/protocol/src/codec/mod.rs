@@ -42,7 +42,6 @@ pub fn decode_video_header(header: Vec<u8>) -> Option<VideoHeader> {
     VideoHeader::decode(&header)
 }
 
-#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn decode_receiver_report(payload: Vec<u8>) -> Option<ReceiverReport> {
     ReceiverReport::decode(&payload)
 }
@@ -63,13 +62,11 @@ pub fn decode_file(payload: Vec<u8>) -> Option<FileMessage> {
 }
 
 /// The most bytes one `FileMessage.data` carries.
-#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn max_file_data() -> u32 {
     pinnace_core::wire::MAX_FILE_DATA as u32
 }
 
 /// The most of a file a sender keeps sent past the receiver's last `took` (section 8).
-#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn file_window() -> u64 {
     256 << 10
 }

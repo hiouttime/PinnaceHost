@@ -166,11 +166,6 @@ impl RelayClient {
         self.tell(Command::Keyframe);
     }
 
-    /// Sends an input event. Dropped until the session is ready, as the host has no screen to act on before then.
-    pub fn send_input(&self, event: InputEvent) {
-        self.tell(Command::Input(event));
-    }
-
     /// Sends a picture from the phone's camera, laid out as the host reads it. Dropped until the session is ready.
     pub fn send_video(&self, payload: Vec<u8>) {
         self.tell(Command::Video(payload));
@@ -194,17 +189,6 @@ impl RelayClient {
     /// Ends the relay. The app calls this when it stops waiting on the relay, as cancelling a Swift task doesn't cancel the Rust call.
     pub fn close(&self) {
         self.tell(Command::Fail(ClientError::ConnectionClosed));
-    }
-
-    /// The next control message the host sent. Once the relay has ended, the error that ended it comes first, then
-    /// `ConnectionClosed`.
-    pub async fn receive_control(&self) -> Result<ControlResponse, ClientError> {
-        self.control.lock().await.recv().await.unwrap_or(Err(ClientError::ConnectionClosed))
-    }
-
-    /// The next blob the host sent: the icons, the window and Touch Bar pictures, and the preview. `None` once the relay has ended.
-    pub async fn next_blob(&self) -> Option<Blob> {
-        self.blobs.lock().await.recv().await
     }
 
     /// The key the host presented, once connected.
@@ -245,6 +229,22 @@ impl RelayClient {
 impl RelayClient {
     fn tell(&self, command: Command) {
         let _ = self.commands.send(command);
+    }
+
+    /// Sends an input event. Dropped until the session is ready, as the host has no screen to act on before then.
+    pub(super) fn send_input(&self, event: InputEvent) {
+        self.tell(Command::Input(event));
+    }
+
+    /// The next control message the host sent. Once the relay has ended, the error that ended it comes first, then
+    /// `ConnectionClosed`.
+    pub(super) async fn receive_control(&self) -> Result<ControlResponse, ClientError> {
+        self.control.lock().await.recv().await.unwrap_or(Err(ClientError::ConnectionClosed))
+    }
+
+    /// The next blob the host sent: the icons, the window and Touch Bar pictures, and the preview. `None` once the relay has ended.
+    pub(super) async fn next_blob(&self) -> Option<Blob> {
+        self.blobs.lock().await.recv().await
     }
 
     /// Called once the host says the session is ready: input and reports go out from here, and what was held goes out in
