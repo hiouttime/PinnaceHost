@@ -265,6 +265,17 @@ impl<E> Tell<E> {
     }
 }
 
+/// The coding agents' answers and news come this way, so that none gets between the messages of a session's start.
+impl<E: Send> AgentReplySink for Tell<E> {
+    fn control(&self, response: ControlResponse) {
+        self.response(response);
+    }
+
+    fn blob(&self, blob: Blob) {
+        Tell::blob(self, blob);
+    }
+}
+
 type EventOf<H> = <<H as Host>::Session as Session>::Event;
 type Begun<H> = JoinHandle<Result<(<H as Host>::Session, Start), Failure>>;
 type Checking = Pin<Box<dyn Future<Output = Option<AuthenticationFailure>> + Send>>;
@@ -518,13 +529,13 @@ impl<H: Host> Driver<H> {
                 self.stopped = true;
             }
             ControlRequest::Agent(command) => {
-                let (agents, reply) = (Arc::clone(&self.host.common().agents), Arc::new(self.reply.clone()));
-                let id = self.id;
+                let agents = Arc::clone(&self.host.common().agents);
+                let (id, tell, reply) = (self.id, Arc::new(self.tell.clone()), self.reply.clone());
                 let host = Arc::clone(&self.host);
                 tokio::spawn(async move {
-                    let icons = agents.handle(id, command, reply.clone()).await;
+                    let icons = agents.handle(id, command, tell).await;
                     if !icons.is_empty() {
-                        host.icons(icons, Reply::clone(&reply)).await;
+                        host.icons(icons, reply).await;
                     }
                 });
             }
@@ -577,7 +588,7 @@ impl<H: Host> Driver<H> {
             Step::Refuse(reason) => self.refuse(ControlResponse::Admission(AdmissionResponse::Failed { reason })),
             Step::LetIn => {
                 self.path.admit();
-                self.host.common().connections.admitted(self.id, &self.key, self.reply.clone());
+                self.host.common().connections.admitted(self.id, &self.key, self.tell.clone());
                 self.reply.control(ControlResponse::Hello { host: self.host.describe(&self.key).await });
             }
             Step::Violation => self.stopped = true,
@@ -627,8 +638,10 @@ impl<H: Host> Driver<H> {
         match (&mut self.stage, told) {
             (Stage::Starting { held, .. }, told) => held.push(told),
             (Stage::Running { session, .. }, Told::Event(event)) => session.event(event),
-            (Stage::Running { .. }, Told::Response(response)) => self.reply.control(response),
-            (Stage::Running { .. }, Told::Blob(blob)) => self.reply.blob(blob),
+            // A session that failed to start has sent its last message.
+            (Stage::None, _) if self.closing.is_some() => {}
+            (_, Told::Response(response)) => self.reply.control(response),
+            (_, Told::Blob(blob)) => self.reply.blob(blob),
             (Stage::Running { captures, .. }, Told::Camera(camera)) => {
                 captures.asked_camera |= camera.is_some();
                 captures.camera = camera;

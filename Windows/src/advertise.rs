@@ -39,10 +39,12 @@ pub async fn run(trust: Arc<Trust>, key: String, computer_name: String, port: u1
     let host = local_name(&computer_name);
     let mut window = trust.subscribe_window();
     let mut registered: Option<String> = None;
+    let mut chosen = false;
     loop {
         let is_open = window.borrow_and_update().is_some();
         match (is_open, &registered) {
-            (true, None) => {
+            // Registering it again replaces what it said before. A new code alone changes nothing of it.
+            (true, name) if chosen || name.is_none() => {
                 let addresses = [vec![host.clone()], published_addresses()].concat().join(",");
                 let properties = HashMap::from([("key".to_owned(), key.clone()), ("addresses".to_owned(), addresses)]);
                 let info = ServiceInfo::new(SERVICE, &computer_name, &format!("{host}."), "", port, Some(properties))
@@ -64,10 +66,10 @@ pub async fn run(trust: Arc<Trust>, key: String, computer_name: String, port: u1
             }
             _ => {}
         }
-        tokio::select! {
-            changed = window.changed() => if changed.is_err() { break },
-            () = CHOSEN.notified() => {}
-        }
+        chosen = tokio::select! {
+            changed = window.changed() => if changed.is_err() { break } else { false },
+            () = CHOSEN.notified() => true,
+        };
     }
     if let Some(name) = registered {
         let _ = daemon.unregister(&name);
