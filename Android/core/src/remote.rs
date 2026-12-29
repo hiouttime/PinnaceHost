@@ -51,7 +51,7 @@ struct Cloudflare {
     /// The account's name, while on.
     account: Option<String>,
     /// What the account used of its plan, once the app asked and it was read.
-    usage: Option<Usage>,
+    usage: Option<CloudflareUsage>,
     usage_failure: Option<Failure>,
     failure: Option<StepFailure>,
 }
@@ -69,16 +69,6 @@ struct StepFailure {
     step: &'static str,
     #[serde(flatten)]
     failure: Failure,
-}
-
-/// Rows of D1, and the bytes TURN sent.
-#[derive(Serialize)]
-struct Usage {
-    rows_read_today: u64,
-    rows_written_today: u64,
-    rows_read_this_month: u64,
-    rows_written_this_month: u64,
-    turn_egress_this_month: u64,
 }
 
 #[derive(Deserialize)]
@@ -360,13 +350,6 @@ fn cloudflare(
         };
         StepFailure { step, failure: cloudflare_failure(error) }
     });
-    let usage = usage.map(|usage| Usage {
-        rows_read_today: usage.rows_read_today,
-        rows_written_today: usage.rows_written_today,
-        rows_read_this_month: usage.rows_read_this_month,
-        rows_written_this_month: usage.rows_written_this_month,
-        turn_egress_this_month: usage.turn_egress_this_month,
-    });
     Cloudflare { phase, page, account, usage, usage_failure, failure }
 }
 
@@ -387,6 +370,7 @@ mod tests {
     use pinnace_core::tailnet::TailnetStatus;
     use serde_json::json;
 
+    use pinnace_protocol::cloudflare::{UsageKind, UsageMeter};
     use super::*;
 
     /// The app reads these by name (Connection.kt).
@@ -436,13 +420,8 @@ mod tests {
                 "failure": { "step": "turn_on", "error": "denied", "detail": "access_denied" },
             }),
         );
-        let usage = CloudflareUsage {
-            rows_read_today: 1,
-            rows_written_today: 2,
-            rows_read_this_month: 3,
-            rows_written_this_month: 4,
-            turn_egress_this_month: 5,
-        };
+        let meter = UsageMeter { kind: UsageKind::D1Reads, used: 1, limit: 2, resets: 3 };
+        let usage = CloudflareUsage { free: vec![meter], workers_paid: Vec::new() };
         let on = RemotePhase::On { account_name: "Mine".into() };
         assert_eq!(
             serde_json::to_value(cloudflare(on, None, Some(Ok(usage)), None)).unwrap(),
@@ -451,11 +430,8 @@ mod tests {
                 "page": null,
                 "account": "Mine",
                 "usage": {
-                    "rows_read_today": 1,
-                    "rows_written_today": 2,
-                    "rows_read_this_month": 3,
-                    "rows_written_this_month": 4,
-                    "turn_egress_this_month": 5,
+                    "free": [{ "kind": "d1_reads", "used": 1, "limit": 2, "resets": 3 }],
+                    "workers_paid": [],
                 },
                 "usage_failure": null,
                 "failure": null,

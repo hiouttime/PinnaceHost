@@ -40,8 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import java.text.NumberFormat
-import java.time.LocalDate
-import java.time.ZoneOffset
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Reaching the host through the person's own Cloudflare account. [account] is the account's name, while on. */
@@ -66,13 +65,7 @@ data class Cloudflare(
                 page = json.textOrNull("page"),
                 account = json.textOrNull("account"),
                 usage = json.optJSONObject("usage")?.let {
-                    CloudflareUsage(
-                        rowsReadToday = it.getLong("rows_read_today"),
-                        rowsWrittenToday = it.getLong("rows_written_today"),
-                        rowsReadThisMonth = it.getLong("rows_read_this_month"),
-                        rowsWrittenThisMonth = it.getLong("rows_written_this_month"),
-                        turnEgressThisMonth = it.getLong("turn_egress_this_month"),
-                    )
+                    CloudflareUsage(free = Meter.parse(it.getJSONArray("free")), workersPaid = Meter.parse(it.getJSONArray("workers_paid")))
                 },
                 usageFailure = json.optJSONObject("usage_failure")?.let(Failure::parse),
                 failure = failure?.let(Failure::parse),
@@ -84,14 +77,23 @@ data class Cloudflare(
 
 enum class CloudflarePhase { OFF, CONFIRMING, SIGNING_IN, SETTING_UP, ON, TURNING_OFF }
 
-/** What the account used of its plan: rows of D1, and the bytes TURN sent. */
-data class CloudflareUsage(
-    val rowsReadToday: Long,
-    val rowsWrittenToday: Long,
-    val rowsReadThisMonth: Long,
-    val rowsWrittenThisMonth: Long,
-    val turnEgressThisMonth: Long,
-)
+/** What the account used of the plan it may be on. */
+data class CloudflareUsage(val free: List<Meter>, val workersPaid: List<Meter>)
+
+/** [used] of what the plan includes, until it [resets], in milliseconds since 1970. */
+data class Meter(val title: Int, val used: Long, val limit: Long, val resets: Long) {
+    companion object {
+        fun parse(meters: JSONArray) = List(meters.length()) { index ->
+            val meter = meters.getJSONObject(index)
+            val title = when (meter.getString("kind")) {
+                "d1_reads" -> R.string.usage_d1_reads
+                "d1_writes" -> R.string.usage_d1_writes
+                else -> R.string.usage_turn_traffic
+            }
+            Meter(title, meter.getLong("used"), meter.getLong("limit"), meter.getLong("resets") * 1000)
+        }
+    }
+}
 
 @Composable
 fun CloudflareRow(cloudflare: Cloudflare, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {
@@ -154,7 +156,7 @@ private fun Account(cloudflare: Cloudflare, host: Host) {
         onStopOrDispose {}
     }
     cloudflare.account?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-    cloudflare.usage?.let { usage -> meters(usage, paysForWorkers).forEach { UsageMeter(it) } }
+    cloudflare.usage?.let { usage -> (if (paysForWorkers) usage.workersPaid else usage.free).forEach { UsageMeter(it) } }
     cloudflare.usageFailure?.let { Detail(stringResource(R.string.usage_failed, cloudflareFailure(it)), warning = true) }
     if (cloudflare.usage == null && cloudflare.usageFailure == null) Waiting(stringResource(R.string.reading_usage))
     // Cloudflare doesn't tell the app which plan the account is on, so the person does.
@@ -190,30 +192,6 @@ private fun Account(cloudflare: Cloudflare, host: Host) {
             }
         }
     }
-}
-
-/** [used] of what the plan includes, until it [resets], in milliseconds since 1970. */
-private class Meter(val title: Int, val used: Long, val limit: Long, val resets: Long)
-
-/** As the Mac host counts them: D1 by the day on the free plan and by the month on the paid one, TURN by the month. */
-private fun meters(usage: CloudflareUsage, paysForWorkers: Boolean): List<Meter> {
-    val today = LocalDate.now(ZoneOffset.UTC)
-    fun start(day: LocalDate) = day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-    val tomorrow = start(today.plusDays(1))
-    val nextMonth = start(today.withDayOfMonth(1).plusMonths(1))
-    val turn = Meter(R.string.usage_turn_traffic, usage.turnEgressThisMonth, 1_000_000_000_000, nextMonth)
-    if (paysForWorkers) {
-        return listOf(
-            Meter(R.string.usage_d1_reads, usage.rowsReadThisMonth, 25_000_000_000, nextMonth),
-            Meter(R.string.usage_d1_writes, usage.rowsWrittenThisMonth, 50_000_000, nextMonth),
-            turn,
-        )
-    }
-    return listOf(
-        Meter(R.string.usage_d1_reads, usage.rowsReadToday, 5_000_000, tomorrow),
-        Meter(R.string.usage_d1_writes, usage.rowsWrittenToday, 100_000, tomorrow),
-        turn,
-    )
 }
 
 @Composable

@@ -70,11 +70,7 @@ final class RemoteAccess {
     usageRead = .now
     Task {
       do {
-        let read = try await remote.usage()
-        log.notice(
-          "Usage: D1 \(read.rowsReadToday, privacy: .public) read, \(read.rowsWrittenToday, privacy: .public) written today; TURN \(read.turnEgressThisMonth, privacy: .public) bytes this month"
-        )
-        usage = .success(read)
+        usage = .success(try await remote.usage())
       } catch {
         log.error("Reading Cloudflare usage failed: \(String(describing: error), privacy: .public)")
         usage = .failure(error as? CloudflareError ?? .Network(detail: String(describing: error)))

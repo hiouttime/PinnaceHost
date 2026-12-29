@@ -20,6 +20,9 @@ pub struct Usage {
     pub rows_read_this_month: u64,
     pub rows_written_this_month: u64,
     pub turn_egress_this_month: u64,
+    /// When today and this month end, in seconds since 1970.
+    pub day_ends: u64,
+    pub month_ends: u64,
 }
 
 const QUERY: &str = "query ($account: string!, $today: Date!, $monthStart: Date!) {
@@ -76,7 +79,7 @@ struct Egress {
 
 impl Usage {
     pub async fn fetch(account: &Account, api: &Api) -> Result<Usage, Error> {
-        let days = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() / 86_400);
+        let days = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() / DAY);
         let (year, month, day) = civil(days);
         let variables = serde_json::json!({
             "account": account.id,
@@ -91,8 +94,18 @@ impl Usage {
             rows_read_this_month: groups.month.iter().map(|group| group.sum.rows_read).sum(),
             rows_written_this_month: groups.month.iter().map(|group| group.sum.rows_written).sum(),
             turn_egress_this_month: groups.turn.iter().map(|group| group.sum.egress_bytes).sum(),
+            day_ends: (days + 1) * DAY,
+            month_ends: month_after(days) * DAY,
         })
     }
+}
+
+const DAY: u64 = 86_400;
+
+/// The first day of the next month, counted from 1970-01-01 as `days` is.
+fn month_after(days: u64) -> u64 {
+    let (year, month, _) = civil(days);
+    (days + 1..).find(|next| civil(*next).0 != year || civil(*next).1 != month).unwrap()
 }
 
 /// The date `days` after 1970-01-01, as (year, month, day): Howard Hinnant's `civil_from_days`.
@@ -117,6 +130,12 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(11_016), (2000, 2, 29));
         assert_eq!(civil(20_801), (2026, 12, 14));
+    }
+
+    #[test]
+    fn a_month_ends_as_the_next_begins() {
+        assert_eq!(civil(month_after(11_016)), (2000, 3, 1));
+        assert_eq!(civil(month_after(20_801)), (2027, 1, 1));
     }
 
     #[test]

@@ -131,7 +131,7 @@ struct RemoteSection: View {
         .fixedSize(horizontal: false, vertical: true)
     case .success(let usage):
       VStack(alignment: .leading, spacing: 6) {
-        ForEach(Array(usage.meters(paysForWorkers: remote.paysForWorkers).enumerated()), id: \.offset) { _, item in
+        ForEach(remote.paysForWorkers ? usage.workersPaid : usage.free, id: \.kind) { item in
           VStack(alignment: .leading, spacing: 3) {
             HStack {
               Text(item.title).foregroundStyle(.secondary)

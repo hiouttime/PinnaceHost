@@ -43,26 +43,59 @@ impl From<cloudflare::Error> for CloudflareError {
     }
 }
 
-/// What the account used of what its plan includes: D1 rows today and this month, and the bytes TURN sent this month.
-/// Counts run a few minutes behind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the account used of what its plan includes. Which plan it is on Cloudflare tells no app, so the person says
+/// whether they pay for Workers. Counts run a few minutes behind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CloudflareUsage {
-    pub rows_read_today: u64,
-    pub rows_written_today: u64,
-    pub rows_read_this_month: u64,
-    pub rows_written_this_month: u64,
-    pub turn_egress_this_month: u64,
+    pub free: Vec<UsageMeter>,
+    pub workers_paid: Vec<UsageMeter>,
 }
 
+/// How much of one allowance is used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct UsageMeter {
+    pub kind: UsageKind,
+    pub used: u64,
+    pub limit: u64,
+    /// When it starts over, in seconds since 1970.
+    pub resets: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum UsageKind {
+    D1Reads,
+    D1Writes,
+    /// Bytes, where the others are rows.
+    TurnTraffic,
+}
+
+/// TURN egress free each month, on every plan.
+const FREE_TURN_BYTES: u64 = 1_000_000_000_000;
+
 impl From<Usage> for CloudflareUsage {
+    /// D1 is counted by the day on the free plan and by the month on the paid one, TURN by the month on both.
     fn from(usage: Usage) -> Self {
+        let meters = |reads: (u64, u64), writes: (u64, u64), resets| {
+            let turn = (usage.turn_egress_this_month, FREE_TURN_BYTES);
+            [
+                (UsageKind::D1Reads, reads, resets),
+                (UsageKind::D1Writes, writes, resets),
+                (UsageKind::TurnTraffic, turn, usage.month_ends),
+            ]
+            .map(|(kind, (used, limit), resets)| UsageMeter { kind, used, limit, resets })
+            .into()
+        };
         CloudflareUsage {
-            rows_read_today: usage.rows_read_today,
-            rows_written_today: usage.rows_written_today,
-            rows_read_this_month: usage.rows_read_this_month,
-            rows_written_this_month: usage.rows_written_this_month,
-            turn_egress_this_month: usage.turn_egress_this_month,
+            free: meters((usage.rows_read_today, 5_000_000), (usage.rows_written_today, 100_000), usage.day_ends),
+            workers_paid: meters(
+                (usage.rows_read_this_month, 25_000_000_000),
+                (usage.rows_written_this_month, 50_000_000),
+                usage.month_ends,
+            ),
         }
     }
 }
