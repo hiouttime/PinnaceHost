@@ -95,6 +95,9 @@ pub enum ControlRequest {
         #[serde(with = "cbor::bytes")]
         message: Vec<u8>,
     },
+    /// An ICE offer by the connection itself, for a better way to the host than the one it goes by, answered with
+    /// `ControlResponse.signal`: the JSON a mailbox carries (`Host/Protocol/v1.md`, section 11).
+    Signal(String),
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -112,7 +115,7 @@ impl ControlRequest {
             Self::Admission(_) => vec![Admission],
             Self::BeginSession { .. } => vec![Admitted],
             Self::Leave {} => vec![Admitted, Starting, Session],
-            Self::FetchPreview {} | Self::Agent(_) | Self::BridgeDevice(_) => vec![Admitted, Session],
+            Self::FetchPreview {} | Self::Agent(_) | Self::BridgeDevice(_) | Self::Signal(_) => vec![Admitted, Session],
             Self::TakeControl {}
             | Self::ResizeDisplay(_)
             | Self::SetStream(_)
@@ -157,7 +160,8 @@ impl ControlRequest {
             | Self::CaptureFailed { .. }
             | Self::Agent(AgentCommand::Threads { .. } | AgentCommand::Models { .. })
             | Self::BridgeDevice(_)
-            | Self::Porthole { .. } => false,
+            | Self::Porthole { .. }
+            | Self::Signal(_) => false,
         }
     }
 }
@@ -438,6 +442,8 @@ pub enum ControlResponse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern: Option<VibrationPattern>,
     },
+    /// The ICE answer to the offer of a `ControlRequest.signal`, in the same JSON.
+    Signal(String),
 }
 
 /// A vibration from its beginning, its steps one after another.
@@ -837,6 +843,12 @@ pub struct HostInfo {
     /// other apps.
     #[cfg_attr(feature = "uniffi", uniffi(default = []))]
     pub portholes: Vec<PortholeInfo>,
+    /// The STUN and TURN servers of the person's own, one to an entry as they wrote it: the URL, and for a TURN server
+    /// the user name and password after it. A client looks for the host from afar with them (section 11). The core
+    /// fills them in.
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<String>,
 }
 
 /// A porthole: a desktop app the client draws itself, from data the host gives it, in place of streaming its window.
@@ -1978,6 +1990,7 @@ mod tests {
                     locked: Some(user()),
                     update: Some("0.1.8".into()),
                     portholes: vec![],
+                    servers: vec![],
                 },
             },
             ControlResponse::Admission(AdmissionResponse::PairingRequired {}),
@@ -2396,6 +2409,7 @@ mod tests {
                     locked: None,
                     update: None,
                     portholes: vec![],
+                    servers: vec![],
                 },
             }
         );

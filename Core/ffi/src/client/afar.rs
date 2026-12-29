@@ -18,38 +18,28 @@ use crate::{IceAgent, PathGroup};
 pub type OnStage = Arc<dyn Fn(PathChoice, AfarStage, Vec<String>) + Send + Sync>;
 
 /// What every attempt of one look shares.
-struct Dial {
-    group: Arc<PathGroup>,
-    host_key: String,
-    client_key: String,
-    mailboxes: Vec<Arc<Mailbox>>,
-    servers: Vec<IceServerEntry>,
-    on_stage: OnStage,
+pub struct Dial {
+    pub group: Arc<PathGroup>,
+    pub host_key: String,
+    pub client_key: String,
+    pub mailboxes: Vec<Arc<Mailbox>>,
+    /// The servers to gather with, beside those the mailboxes list.
+    pub servers: Vec<IceServerEntry>,
+    pub on_stage: OnStage,
 }
 
 /// Looks for the host through every mailbox that knows it, for each of `attempts` at once, and joins the path of the
 /// first answer. Returns whether any mailbox knew the host.
-pub async fn join(
-    group: Arc<PathGroup>,
-    host_key: &str,
-    client_key: &str,
-    mailboxes: &[Arc<Mailbox>],
-    attempts: &[PathChoice],
-    on_stage: OnStage,
-) -> bool {
-    let known = knowing(host_key, mailboxes).await;
+pub async fn join(mut dial: Dial, attempts: &[PathChoice]) -> bool {
+    let known = knowing(&dial.host_key, &dial.mailboxes).await;
     if known.is_empty() {
         return false;
     }
-    let servers = cloudflare::merged(&known.iter().flat_map(|(_, servers)| servers.clone()).collect::<Vec<_>>());
-    let dial = Arc::new(Dial {
-        group,
-        host_key: host_key.to_owned(),
-        client_key: client_key.to_owned(),
-        mailboxes: known.into_iter().map(|(mailbox, _)| mailbox).collect(),
-        servers,
-        on_stage,
-    });
+    let (mailboxes, listed): (_, Vec<_>) = known.into_iter().unzip();
+    dial.servers.extend(listed.into_iter().flatten());
+    dial.servers = cloudflare::merged(&dial.servers);
+    dial.mailboxes = mailboxes;
+    let dial = Arc::new(dial);
     let mut looks = JoinSet::new();
     for attempt in attempts.iter().copied() {
         let dial = dial.clone();

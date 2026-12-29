@@ -32,7 +32,16 @@ pub fn start(
         not_signed_in_title: t(T::RedirectNotSignedInTitle).into(),
         not_signed_in_detail: t(T::RedirectNotSignedInDetail).into(),
     };
-    let cloudflare = CloudflareAccess::start(client_id, device_key, page, answerer, connections, surroundings, vault);
+    let cloudflare = CloudflareAccess::start(
+        client_id,
+        device_key,
+        page,
+        answerer,
+        Arc::clone(&pc.common.servers),
+        connections,
+        surroundings,
+        vault,
+    );
     (tailnet, cloudflare)
 }
 

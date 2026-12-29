@@ -83,6 +83,8 @@ final class HostModel {
   @ObservationIgnored private var listener: RelayListener?
   @ObservationIgnored private nonisolated let bridges = DeviceBridges()
   @ObservationIgnored private var afarResponder: AfarResponder?
+  /// The STUN and TURN servers of the person's own.
+  @ObservationIgnored let servers = HostServers.load(vault: SealedVault())
   /// Connecting from afar on the same iCloud account via CloudKit + silent APNs pushes; nil in builds without iCloud.
   @ObservationIgnored private(set) var cloudKitChannel: CloudKitSignalChannel?
   /// Embedded userspace Tailscale / Headscale overlay node; nil without this Mac's key.
@@ -152,7 +154,7 @@ final class HostModel {
       tailscale = TailscaleAccess { [weak self] node in
         self?.listener?.setTailnet(node)
       }
-      let responder = AfarResponder { [weak self] agent, ufrag, pwd in
+      let responder = AfarResponder(servers: servers) { [weak self] agent, ufrag, pwd in
         try await self?.listener?.answer(agent, remoteUfrag: ufrag, remotePwd: pwd)
       }
       afarResponder = responder
@@ -562,7 +564,8 @@ final class HostModel {
     case .porthole(let porthole, let message):
       let operating = controller?.id == link.id()
       portholes.first { $0.info.id == porthole }?.receive(message, from: link.id(), operating: operating)
-    case .admission, .fetchPreview, .beginSession, .captureFailed, .leave, .bridgeDevice, .agent, .stage(.launcher):
+    case .admission, .fetchPreview, .beginSession, .captureFailed, .leave, .bridgeDevice, .agent, .signal,
+      .stage(.launcher):
       // The core's own.
       break
     case .requestKeyframe, .setStream, .text:
@@ -612,7 +615,9 @@ final class HostModel {
   }
 
   private func serve(_ trust: DeviceTrust) {
-    let host = RelayHost(identity: trust.identity, trust: trust.core, agents: MacAgentPlatform(), platform: self)
+    let host = RelayHost(
+      identity: trust.identity, trust: trust.core, servers: servers, agents: MacAgentPlatform(), platform: self
+    )
     let listener = RelayListener(key: trust.identity.key())
     (self.host, self.listener) = (host, listener)
     trust.onPairingWindowChanged = { listener.advertise(pairing: $0) }

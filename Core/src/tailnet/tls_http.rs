@@ -19,7 +19,7 @@ use tokio_rustls::TlsConnector;
 use url::Url;
 
 use super::Error;
-use crate::transport::{Exit, exits, fastest, note_fastest, resolve_a_direct};
+use crate::transport::{Exit, exits, fastest, limit_unsent, note_fastest, resolve_direct};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// How long the way out known to be the fastest has to itself before all are tried again.
@@ -196,9 +196,8 @@ async fn dial_by(
         }
         let ip = match connect_host.parse() {
             Ok(ip) => ip,
-            Err(_) => resolve_a_direct(connect_host, exit)
+            Err(_) => resolve_direct(connect_host, exit, false)
                 .await
-                .map(IpAddr::V4)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no address for {connect_host}")))?,
         };
         exit.tcp(SocketAddr::new(ip, port)).await
@@ -207,6 +206,7 @@ async fn dial_by(
         .await
         .map_err(|_| Error::Io(io::Error::new(io::ErrorKind::TimedOut, format!("connect {connect_host}:{port} timed out"))))??;
     let _ = tcp.set_nodelay(true);
+    limit_unsent(&tcp);
 
     let Some(sni) = tls_server_name else {
         return Ok(Box::new(tcp));

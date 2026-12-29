@@ -67,6 +67,7 @@ impl pinnace_host_common::Host for Host {
             locked: self.locked_user(),
             update: None,
             portholes: vec![],
+            servers: vec![],
         }
     }
 

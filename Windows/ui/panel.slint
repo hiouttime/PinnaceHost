@@ -11,6 +11,7 @@ import { Button, CheckBox, Switch, Spinner, LineEdit } from "std-widgets.slint";
 import {
     Theme, Words, Host, Channel, Way, Glyph, Emblem, Clickable, IconButton, CopyButton, TextButton, PairButton, Card,
     DeviceCard, Divider, Reveal, Row, InstallState, Hint, Mono, TailscaleControls, CloudflareControls,
+    ServersControls,
 } from "common.slint";
 
 // A tab, over the others in the same place. The one going is gone fast and the one coming fades in as it goes, so
@@ -211,6 +212,8 @@ component Connections inherits Tab {
                     }
                 }
             }
+            Divider { }
+            ServersControls { }
         }
     }
 }

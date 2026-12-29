@@ -272,6 +272,7 @@ mod tests {
             locked: None,
             update: None,
             portholes: Vec::new(),
+            servers: vec![],
         };
         let status = HostStatus::Online { host_key: "key".into(), host, preview: Some(vec![1]) };
         found(status, NetworkLink::Local)

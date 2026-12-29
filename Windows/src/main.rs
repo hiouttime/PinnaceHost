@@ -48,7 +48,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use pinnace_core::identity::Identity;
 use pinnace_core::transport::{self, Listener};
-use pinnace_host_common::{CloudflareAccess, TailnetAccess, Trust, load_identity};
+use pinnace_host_common::{CloudflareAccess, Servers, TailnetAccess, Trust, load_identity};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -290,6 +290,7 @@ fn main() -> anyhow::Result<()> {
         computer_name: started.computer_name.clone(),
         tailnet: Arc::clone(&started.tailnet),
         remote: started.remote.clone(),
+        servers: Arc::clone(&started.host.common.servers),
         updater: Arc::clone(&started.host.updater),
         background: options.background || options.mode == Mode::Enable,
         log_file,
@@ -371,7 +372,8 @@ async fn start(options: &Options) -> anyhow::Result<Started> {
     };
     let trust = Trust::load(Arc::new(system::Sealed), Arc::new(password));
     let computer_name = system::computer_name();
-    let host = Pc::new(key.clone(), Arc::clone(&trust), computer_name.clone(), system::user_name());
+    let servers = Servers::load(Arc::new(system::Sealed));
+    let host = Pc::new(key.clone(), Arc::clone(&trust), servers, computer_name.clone(), system::user_name());
     clipboard::watch({
         let hub = Arc::clone(&host.hub);
         move |text| hub.copied(text)

@@ -22,7 +22,7 @@ use super::{Connection, Inbound, InboundQueue, PORT, Writable, echoed};
 const INBOUND: usize = 256;
 /// A way back nothing came by for this long is forgotten: every connection over it has ended by then, as a connection
 /// hears from its peer every 15 seconds and ends after 45 without.
-const FORGET: Duration = Duration::from_secs(120);
+pub(super) const FORGET: Duration = Duration::from_secs(120);
 
 /// A way back to clients other than the UDP socket as the system routes it.
 pub(crate) trait Reply: Send + Sync + 'static {

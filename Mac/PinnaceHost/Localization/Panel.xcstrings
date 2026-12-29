@@ -2610,6 +2610,174 @@
           }
         }
       }
+    },
+    "servers" : {
+      "comment" : "Title of the field for the person's own STUN and TURN servers, in the network status row.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Own STUN/TURN Servers"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义 STUN/TURN 服务器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自訂 STUN/TURN 伺服器"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "独自の STUN/TURN サーバー"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Свои серверы STUN/TURN"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kendi STUN/TURN Sunucularınız"
+          }
+        }
+      }
+    },
+    "serversHint" : {
+      "comment" : "Under the field for STUN and TURN servers: how to write them. The addresses are literal.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "One per line: stun:host:port, or turn:host:port username password. For TCP or TLS, use turn:host:port?transport=tcp or turns:host:port. Your devices learn them the next time they connect."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每行一个：stun:主机:端口，或 turn:主机:端口 用户名 密码。走 TCP 或 TLS 时写 turn:主机:端口?transport=tcp 或 turns:主机:端口。你的设备会在下次连接时获知。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每行一個：stun:主機:連接埠，或 turn:主機:連接埠 使用者名稱 密碼。使用 TCP 或 TLS 時寫 turn:主機:連接埠?transport=tcp 或 turns:主機:連接埠。你的裝置會在下次連線時得知。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 行に 1 つ：stun:ホスト:ポート、または turn:ホスト:ポート ユーザー名 パスワード。TCP や TLS では turn:ホスト:ポート?transport=tcp または turns:ホスト:ポート と入力します。デバイスには次回の接続時に伝わります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "По одному в строке: stun:хост:порт или turn:хост:порт имя пароль. Для TCP или TLS: turn:хост:порт?transport=tcp или turns:хост:порт. Ваши устройства узнают о них при следующем подключении."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Her satıra bir tane: stun:sunucu:port veya turn:sunucu:port kullanıcı parola. TCP ya da TLS için turn:sunucu:port?transport=tcp veya turns:sunucu:port yazın. Cihazlarınız bunları bir sonraki bağlantıda öğrenir."
+          }
+        }
+      }
+    },
+    "serversInvalid" : {
+      "comment" : "Shown when a line of the STUN and TURN servers can't be read. The placeholder is that line.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not a server address: %1$(line)@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不是有效的服务器地址：%1$(line)@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不是有效的伺服器位址：%1$(line)@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サーバーアドレスとして読み取れません：%1$(line)@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не похоже на адрес сервера: %1$(line)@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sunucu adresi değil: %1$(line)@"
+          }
+        }
+      }
+    },
+    "serversSave" : {
+      "comment" : "Button that saves the STUN and TURN servers.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "儲存"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kaydet"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

@@ -17,7 +17,7 @@ use pinnace_protocol::codec::DeviceKind;
 use pinnace_protocol::cloudflare::RemotePhase;
 use pinnace_protocol::nat::NatKind;
 use pinnace_protocol::trust::{PairingWindow, pairing_code_interval};
-use pinnace_host_common::{CloudflareAccess, TailnetAccess, TailnetPhase, Trust};
+use pinnace_host_common::{CloudflareAccess, Servers, TailnetAccess, TailnetPhase, Trust};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{
@@ -97,6 +97,8 @@ pub struct Panel {
     /// Cloudflare, for reaching this PC from afar through the person's own account; none in a build without its
     /// OAuth client.
     pub remote: Option<Arc<CloudflareAccess>>,
+    /// The STUN and TURN servers of the person's own.
+    pub servers: Arc<Servers>,
     pub updater: Arc<Updater>,
     /// Started at sign-in: the panel stays closed until the icon is clicked.
     pub background: bool,
@@ -395,6 +397,7 @@ fn wire(host: &Host, words: &Words, app: &App) {
     host.set_version(env!("CARGO_PKG_VERSION").into());
     host.set_local_name(app.local_name.as_str().into());
     host.set_has_cloudflare(app.panel.remote.is_some());
+    host.set_servers(app.panel.servers.lines().join("\n").into());
     host.set_addresses(ModelRc::from(Rc::clone(&app.address_rows)));
     host.set_devices(ModelRc::from(Rc::clone(&app.device_rows)));
     host.set_code(ModelRc::from(Rc::clone(&app.code_digits)));
@@ -408,6 +411,16 @@ fn wire(host: &Host, words: &Words, app: &App) {
     host.on_tailscale_sign_in(|server, key| {
         let typed = |text: SharedString| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         act(|app| app.panel.tailnet.sign_in(typed(server), typed(key)));
+    });
+    host.on_save_servers(|text| {
+        act(move |app| {
+            let invalid = app.panel.servers.set(&text).err();
+            let host = app.ui.global::<Host>();
+            if invalid.is_none() {
+                host.set_servers(text);
+            }
+            host.set_servers_invalid(invalid.map_or_else(String::new, |line| tf(T::ServersInvalid, line)).into());
+        })
     });
     host.on_tailscale_reopen_page(|| {
         act(|app| {

@@ -65,7 +65,6 @@ pub struct AgentInternal {
 
     // the following variables won't be changed after init_with_defaults()
     pub(crate) insecure_skip_verify: bool,
-    pub(crate) max_binding_requests: u16,
     pub(crate) host_acceptance_min_wait: Duration,
     pub(crate) srflx_acceptance_min_wait: Duration,
     pub(crate) prflx_acceptance_min_wait: Duration,
@@ -130,7 +129,6 @@ impl AgentInternal {
             started_ch_tx: Mutex::new(Some(started_ch_tx)),
 
             //won't change after init_with_defaults()
-            max_binding_requests: 0,
             host_acceptance_min_wait: Duration::from_secs(0),
             srflx_acceptance_min_wait: Duration::from_secs(0),
             prflx_acceptance_min_wait: Duration::from_secs(0),
@@ -412,16 +410,8 @@ impl AgentInternal {
                     continue;
                 }
 
-                if p.binding_request_count.load(Ordering::SeqCst) > self.max_binding_requests {
-                    log::trace!(
-                        "[{}]: max requests reached for pair {}, marking it as failed",
-                        self.get_name(),
-                        p
-                    );
-                    p.state
-                        .store(CandidatePairState::Failed as u8, Ordering::SeqCst);
-                } else {
-                    p.binding_request_count.fetch_add(1, Ordering::SeqCst);
+                // Pinnace: a pair is checked for as long as the agent looks, less and less often, and never given up on.
+                if p.check_due() {
                     let local = p.local.clone();
                     let remote = p.remote.clone();
                     pairs.push((local, remote));

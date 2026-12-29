@@ -66,4 +66,7 @@
     <string name="remove">Remove</string>
     <string name="remove_title">Remove “%1$s”?</string>
     <string name="remove_text">It has to pair again to connect to this device.</string>
+    <string name="servers">Your own STUN/TURN servers</string>
+    <string name="servers_hint">One per line: stun:host:port, or turn:host:port username password. For TCP or TLS, use turn:host:port?transport=tcp or turns:host:port. Your devices learn them the next time they connect.</string>
+    <string name="servers_invalid">Not a server address: %1$s</string>
 </resources>

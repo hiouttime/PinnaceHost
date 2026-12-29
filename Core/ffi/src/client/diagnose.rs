@@ -2,6 +2,7 @@
 //! (`15 s`), and from afar through STUN hole-punching and the Cloudflare TURN relay (`25 s`). Both iOS and Android render
 //! the four rows and summary verdict from `DiagnosisSnapshot` as each attempt settles.
 
+use pinnace_core::cloudflare::IceServerEntry;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -170,14 +171,15 @@ impl LinkDoctor {
         tailscale: Option<TailscaleSource>,
         tailscale_signed_in: bool,
         mailboxes: Vec<DiagnosedMailbox>,
+        servers: Vec<String>,
         environment: DiagnosisEnvironment,
         listener: Arc<dyn DiagnosisListener>,
     ) -> Arc<Self> {
         let _entered = RUNTIME.enter();
-        let has_relay = mailboxes.iter().any(|item| item.relays);
+        let own_relay = servers.iter().filter_map(|line| IceServerEntry::parse(line)).any(|server| server.is_relay());
         let punched_channels: Vec<String> = mailboxes.iter().map(|item| item.name.clone()).collect();
         let relay_channels: Vec<String> =
-            mailboxes.iter().filter(|item| item.relays).map(|item| item.name.clone()).collect();
+            mailboxes.iter().filter(|item| item.relays || own_relay).map(|item| item.name.clone()).collect();
 
         let mut obstacles = HashMap::new();
         if addresses.is_empty() {
@@ -200,7 +202,7 @@ impl LinkDoctor {
             if mailboxes.is_empty() {
                 obstacles.insert(DiagnosisWay::Punched, DiagnosisObstacle::NoChannel);
             }
-            if !has_relay {
+            if relay_channels.is_empty() {
                 obstacles.insert(DiagnosisWay::Relayed, DiagnosisObstacle::NeedsCloudflare);
             }
         }
@@ -239,7 +241,7 @@ impl LinkDoctor {
         if !addresses.is_empty() {
             probes.push((
                 DiagnosisWay::SameNetwork,
-                PathSources { addresses, tailscale: None, mailboxes: Vec::new(), choice: PathChoice::Automatic },
+                PathSources { addresses, tailscale: None, mailboxes: Vec::new(), servers: vec![], choice: PathChoice::Automatic },
                 10_000,
             ));
         }
@@ -250,6 +252,7 @@ impl LinkDoctor {
                     addresses: Vec::new(),
                     tailscale: Some(tailscale),
                     mailboxes: Vec::new(),
+                    servers: vec![],
                     choice: PathChoice::Automatic,
                 },
                 15_000,
@@ -262,6 +265,7 @@ impl LinkDoctor {
                     addresses: Vec::new(),
                     tailscale: None,
                     mailboxes: mailboxes.into_iter().map(|item| item.mailbox).collect(),
+                    servers,
                     choice: PathChoice::Automatic,
                 },
                 25_000,

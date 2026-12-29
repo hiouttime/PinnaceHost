@@ -44,7 +44,6 @@ pub(crate) const DEFAULT_PRFLX_ACCEPTANCE_MIN_WAIT: Duration = Duration::from_mi
 pub(crate) const DEFAULT_RELAY_ACCEPTANCE_MIN_WAIT: Duration = Duration::from_millis(2000);
 
 /// Max binding request before considering a pair failed.
-pub(crate) const DEFAULT_MAX_BINDING_REQUESTS: u16 = 7;
 
 /// The number of bytes that can be buffered before we start to error.
 pub(crate) const MAX_BUFFER_SIZE: usize = 1000 * 1000; // 1MB
@@ -65,6 +64,20 @@ pub type IpFilterFn = Box<dyn (Fn(IpAddr) -> bool) + Send + Sync>;
 
 /// Collects the arguments to `ice::Agent` construction into a single structure, for
 /// future-proofness of the interface.
+/// Connects to a TURN server over TCP, and TLS for `turns:`: a socket that sends and receives whole TURN messages.
+pub type RelayDialer = Arc<
+    dyn Fn(
+            crate::url::Url,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = std::result::Result<Arc<dyn util::Conn + Send + Sync>, util::Error>,
+                    > + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
 #[derive(Default)]
 pub struct AgentConfig {
     pub urls: Vec<Url>,
@@ -114,12 +127,6 @@ pub struct AgentConfig {
     /// Controls how often our internal task loop runs when in the connecting state.
     /// Only useful for testing.
     pub check_interval: Duration,
-
-    /// The max amount of binding requests the agent will send over a candidate pair for validation
-    /// or nomination, if after max_binding_requests the candidate is yet to answer a binding
-    /// request or a nomination we set the pair as failed.
-    pub max_binding_requests: Option<u16>,
-
     pub is_controlling: bool,
 
     /// lite agents do not perform connectivity check and only provide host candidates.
@@ -164,17 +171,14 @@ pub struct AgentConfig {
 
     /// Include loopback addresses in the candidate list.
     pub include_loopback: bool,
+
+    /// Reaches the TURN servers whose URLs say TCP; without one they are skipped.
+    pub relay_dialer: Option<RelayDialer>,
 }
 
 impl AgentConfig {
     /// Populates an agent and falls back to defaults if fields are unset.
     pub(crate) fn init_with_defaults(&self, a: &mut AgentInternal) {
-        if let Some(max_binding_requests) = self.max_binding_requests {
-            a.max_binding_requests = max_binding_requests;
-        } else {
-            a.max_binding_requests = DEFAULT_MAX_BINDING_REQUESTS;
-        }
-
         if let Some(host_acceptance_min_wait) = self.host_acceptance_min_wait {
             a.host_acceptance_min_wait = host_acceptance_min_wait;
         } else {

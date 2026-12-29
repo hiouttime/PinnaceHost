@@ -34,35 +34,46 @@ impl Answering for Answerer {
 /// ignored: one attempt, one ICE agent, one mapping of the NAT.
 pub struct Responder {
     answering: Box<dyn Answering>,
+    /// The STUN and TURN servers of the person's own, as they are now.
+    own: Box<dyn Fn() -> Vec<IceServerEntry> + Send + Sync>,
     seen: Mutex<Vec<(String, Instant)>>,
     /// The host's TURN servers with their credentials, while Cloudflare remote access is on.
     relays: Mutex<Vec<IceServerEntry>>,
 }
 
 impl Responder {
-    /// Answers into the listener `answering` hands agents to.
-    pub fn new(answering: impl Answering + 'static) -> Arc<Self> {
-        Arc::new(Responder { answering: Box::new(answering), seen: Mutex::default(), relays: Mutex::default() })
+    /// Answers into the listener `answering` hands agents to, with the servers `own` gives beside the public ones.
+    pub fn new(
+        answering: impl Answering + 'static,
+        own: impl Fn() -> Vec<IceServerEntry> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Responder {
+            answering: Box::new(answering),
+            own: Box::new(own),
+            seen: Mutex::default(),
+            relays: Mutex::default(),
+        })
     }
 
-    /// Sets the TURN servers the host relays with, or none.
+    /// Sets the account's TURN servers, or none.
     pub fn set_relay_servers(&self, servers: Vec<IceServerEntry>) {
         *self.relays.lock().unwrap_or_else(PoisonError::into_inner) = servers;
     }
 
-    /// The public STUN servers always, and the host's TURN servers only when the phone offered relay candidates:
-    /// relaying is relay to relay, so without them a TURN allocation is never used.
+    /// The STUN servers always, and the TURN servers only when the phone offered relay candidates: relaying is relay to
+    /// relay, so without them a TURN allocation is never used.
     fn servers(&self, offer: &Ice) -> Vec<IceServerEntry> {
+        let mut servers = vec![stun_entry()];
+        servers.extend((self.own)());
+        servers.extend(self.relays.lock().unwrap_or_else(PoisonError::into_inner).clone());
+        let servers = merged(&servers);
         if !offer.has_relay_candidates() {
-            return vec![stun_entry()];
+            return servers.into_iter().filter(|server| server.username.is_none()).collect();
         }
-        let relays = self.relays.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        if !has_relay(&relays) {
+        if !has_relay(&servers) {
             log::info!("Attempt {} offers relay candidates, but this host has no TURN server", short(&offer.attempt));
         }
-        let mut servers = vec![stun_entry()];
-        servers.extend(relays);
-        merged(&servers)
+        servers
     }
 
     /// Answers `offer` from `phone` in a task of its own, so the mailbox goes on being read: gathers candidates, hands
@@ -92,7 +103,10 @@ impl Responder {
     {
         let servers: Vec<_> = self.servers(&offer).iter().flat_map(IceServerEntry::servers).collect();
         let mut agent = IceAgent::gather(&servers, false).await.map_err(|error| error.to_string())?;
-        let candidates = agent.candidates().await;
+        let mut candidates = agent.candidates().await;
+        if !offer.has_relay_candidates() {
+            candidates.extend(transport::listening_candidates());
+        }
         let (ufrag, pwd) = agent.credentials().await;
         if candidates.is_empty() {
             log::info!("Attempt {} via {via}: gathered no candidates", short(&offer.attempt));

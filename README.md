@@ -46,7 +46,7 @@ We open-sourced Pinnace Host and its wire protocol so you can use it with peace 
 - **Native input and clipboard.** Type with your device's own keyboard, autocorrect, voice dictation, and CJK input methods; keyboard focus follows text fields automatically, and copied text syncs both ways. Files sent from your device land straight in Downloads.
 - **Official coding-agent clients.** Connects directly to official coding-agent clients installed on your Mac or PC, keeping their own prompt harnesses, local tools, workspace context, and sign-ins intact while letting you read diffs, answer questions, and approve actions from anywhere.
 - **Camera, microphone, and unlock.** Use your phone's lenses and microphone as a webcam and audio input on your computer—turned on strictly while an app is actively recording. Unlock a locked screen remotely, autofill macOS Touch ID / password prompts with Face ID, and keep physical monitors blacked out with a privacy screen while connected.
-- **Connect from anywhere.** Devices find each other automatically on the local network. Away from home, connect over iCloud P2P hole-punching, an embedded userspace **Tailscale / Headscale** node (no system VPN required), or a mailbox and TURN relay in your own **Cloudflare** account.
+- **Connect from anywhere.** Devices find each other automatically on the local network. Away from home, connect over iCloud P2P hole-punching, an embedded userspace **Tailscale / Headscale** node (no system VPN required), or a mailbox and TURN relay in your own **Cloudflare** account. Where a network drops or slows UDP, it connects directly over TCP or relays over TLS instead, and you can add STUN and TURN servers of your own.
 
 ## Install & Getting Started (Mac)
 

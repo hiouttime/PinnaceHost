@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -23,12 +24,14 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,13 +45,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import org.json.JSONObject
 
-/** The ways other devices reach this one, as the host reports them. [nat] is null while it probes the network. */
-data class Reach(val addresses: List<Address>, val tailscale: Tailscale, val cloudflare: Cloudflare?, val nat: Nat?) {
+/**
+ * The ways other devices reach this one, as the host reports them. [nat] is null while it probes the network; [servers]
+ * are the person's own for STUN and TURN, one to a line, and [serversInvalid] the line given last that isn't one.
+ */
+data class Reach(
+    val addresses: List<Address>,
+    val tailscale: Tailscale,
+    val cloudflare: Cloudflare?,
+    val nat: Nat?,
+    val servers: String,
+    val serversInvalid: String?,
+) {
     companion object {
         fun parse(json: JSONObject): Reach {
             val addresses = json.getJSONArray("addresses")
@@ -57,6 +71,8 @@ data class Reach(val addresses: List<Address>, val tailscale: Tailscale, val clo
                 tailscale = Tailscale.parse(json.getJSONObject("tailscale")),
                 cloudflare = json.optJSONObject("cloudflare")?.let(Cloudflare::parse),
                 nat = json.textOrNull("nat")?.let { Nat.valueOf(it.uppercase()) },
+                servers = json.getString("servers"),
+                serversInvalid = json.textOrNull("servers_invalid"),
             )
         }
     }
@@ -170,6 +186,29 @@ private fun NetworkStatusRow(reach: Reach, host: Host, shape: Shape, open: Boole
             if (strains) TextButton(onClick = { openTab(context, NAT_HELP) }) { Text(stringResource(R.string.nat_improve)) }
             OutlinedButton(onClick = host::probeNetwork, enabled = nat != null) { Text(stringResource(R.string.nat_probe_again)) }
         }
+        Servers(reach, host)
+    }
+}
+
+/** The STUN and TURN servers of the person's own. */
+@Composable
+private fun Servers(reach: Reach, host: Host) {
+    var text by remember(reach.servers) { mutableStateOf(reach.servers) }
+    OutlinedTextField(
+        text,
+        onValueChange = { text = it },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(stringResource(R.string.servers)) },
+        supportingText = {
+            Text(reach.serversInvalid?.let { stringResource(R.string.servers_invalid, it) } ?: stringResource(R.string.servers_hint))
+        },
+        isError = reach.serversInvalid != null,
+        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+        minLines = 2,
+    )
+    Actions {
+        OutlinedButton(onClick = { host.setServers(text) }, enabled = text != reach.servers) { Text(stringResource(R.string.save)) }
     }
 }
 

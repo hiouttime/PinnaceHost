@@ -29,9 +29,12 @@ nonisolated private final class IceLog: LogSink {
 nonisolated final class AfarResponder: Sendable {
   let core: SignalResponder
 
-  init(answerAttempt: @escaping @Sendable (IceAgent, String, String) async throws -> AnswerOutcome?) {
+  init(
+    servers: HostServers,
+    answerAttempt: @escaping @Sendable (IceAgent, String, String) async throws -> AnswerOutcome?
+  ) {
     setLogSink(sink: IceLog.shared)
-    core = SignalResponder(answerer: Answerer(answerAttempt: answerAttempt))
+    core = SignalResponder(answerer: Answerer(answerAttempt: answerAttempt), servers: servers)
   }
 
   /// Answers `offer` in the background, sending the answer over `sendAnswer`.

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use pinnace_core::cloudflare::RedirectPage;
 use pinnace_host_common::agents::DefaultAgentPlatform;
-use pinnace_host_common::{Common, Trust, load_identity};
+use pinnace_host_common::{Common, Servers, Trust, load_identity};
 
 use crate::host::Host;
 use crate::platform::Platform;
@@ -58,12 +58,13 @@ async fn serve(options: Options) -> anyhow::Result<()> {
     let key = identity.key().to_owned();
     let listener = pinnace_host_common::listen(&identity, options.port).await?;
     log::info!("Listening on port {}", listener.local_addr().port());
-    let common = Common::new(key.clone(), trust, Arc::new(DefaultAgentPlatform));
+    let common = Common::new(key.clone(), trust, Servers::load(vault.clone()), Arc::new(DefaultAgentPlatform));
     let reach = Reach::start(
         options.name.clone(),
         key,
         options.redirect_page,
         listener.answerer(),
+        Arc::clone(&common.servers),
         Arc::clone(&common.connections),
         vault,
     );

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use pinnace_core::cloudflare::{self, Responder, SignalBody};
 use pinnace_core::transport::{self, Connection};
 use pinnace_core::wire::{Channel, Frame, UpdateStage};
 use pinnace_protocol::codec::{
@@ -21,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::agents::{AgentHub, AgentPlatform, AgentReplySink};
-use crate::{ADMISSION_TIMEOUT, Admission, CLOSING_TIMEOUT, Connections, Reply, Step, Trust, request_name};
+use crate::{ADMISSION_TIMEOUT, Admission, CLOSING_TIMEOUT, Connections, Reply, Servers, Step, Trust, request_name};
 
 /// 100 ms of sound, which is no use later.
 const AUDIO_QUEUE: usize = 10;
@@ -38,14 +39,15 @@ pub struct Common {
     pub trust: Arc<Trust>,
     pub connections: Arc<Connections>,
     pub agents: Arc<AgentHub>,
+    pub servers: Arc<Servers>,
 }
 
 impl Common {
-    pub fn new(key: String, trust: Arc<Trust>, platform: Arc<dyn AgentPlatform>) -> Self {
+    pub fn new(key: String, trust: Arc<Trust>, servers: Arc<Servers>, platform: Arc<dyn AgentPlatform>) -> Self {
         let connections = Arc::new(Connections::new());
         let agents = AgentHub::new(platform);
         agents.set_sender(connections.clone());
-        Common { key, trust, connections, agents }
+        Common { key, trust, connections, agents, servers }
     }
 
     /// Whether a device other than the one with `except` (any device, for none) watches a coding agent's thread, which
@@ -315,6 +317,8 @@ struct Driver<H: Host> {
     stage: Stage<H>,
     path: transport::Sender,
     reply: Reply,
+    /// Answers the offers that come by the connection itself.
+    responder: Arc<Responder>,
     media: Media,
     /// The queue behind every other, for the host's developer tools, and whether the device asked for them.
     tunnel: mpsc::Sender<Frame>,
@@ -332,7 +336,13 @@ struct Driver<H: Host> {
 }
 
 /// Runs connection `id` until it ends, or `kill` closes it to make room for a newer one.
-pub async fn run<H: Host>(host: Arc<H>, mut connection: Connection, id: u64, mut kill: watch::Receiver<bool>) {
+pub async fn run<H: Host>(
+    host: Arc<H>,
+    responder: Arc<Responder>,
+    mut connection: Connection,
+    id: u64,
+    mut kill: watch::Receiver<bool>,
+) {
     let Common { key: host_key, trust, .. } = host.common();
     let (reply, control_queue) = Reply::channel();
     let (audio, audio_queue) = mpsc::channel(AUDIO_QUEUE);
@@ -366,6 +376,7 @@ pub async fn run<H: Host>(host: Arc<H>, mut connection: Connection, id: u64, mut
         media: Media { path: path.clone(), audio, video, sequence: Arc::default() },
         path,
         reply,
+        responder,
         tunnel,
         bridged: false,
         tell,
@@ -523,6 +534,7 @@ impl<H: Host> Driver<H> {
                 let (host, reply) = (Arc::clone(&self.host), self.reply.clone());
                 tokio::spawn(async move { reply.blob(Blob::Preview { jpeg: host.preview().await }) });
             }
+            ControlRequest::Signal(signal) => self.signal(&signal),
             ControlRequest::Leave {} => {
                 log::info!("Client {} left", self.id);
                 self.left = true;
@@ -562,6 +574,19 @@ impl<H: Host> Driver<H> {
         }
     }
 
+    /// Answers an offer that came by the connection itself, as one from a mailbox.
+    fn signal(&mut self, signal: &str) {
+        let Ok(SignalBody::Offer(offer)) = serde_json::from_str(signal) else {
+            return self.violation("an unreadable offer");
+        };
+        let reply = self.reply.clone();
+        self.responder.answer(offer, self.key.clone(), "the connection".into(), move |answer| async move {
+            let answer = serde_json::to_string(&SignalBody::Answer(answer));
+            reply.control(ControlResponse::Signal(answer.map_err(|error| cloudflare::Error::Malformed(error.to_string()))?));
+            Ok(())
+        });
+    }
+
     fn launcher(&self, cached_icons: Vec<String>) {
         if self.listing.swap(true, Ordering::Relaxed) {
             return;
@@ -589,7 +614,9 @@ impl<H: Host> Driver<H> {
             Step::LetIn => {
                 self.path.admit();
                 self.host.common().connections.admitted(self.id, &self.key, self.tell.clone());
-                self.reply.control(ControlResponse::Hello { host: self.host.describe(&self.key).await });
+                let servers = self.host.common().servers.lines();
+                let host = HostInfo { servers, ..self.host.describe(&self.key).await };
+                self.reply.control(ControlResponse::Hello { host });
             }
             Step::Violation => self.stopped = true,
         }

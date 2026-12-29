@@ -44,6 +44,21 @@ pub struct IceServerEntry {
 }
 
 impl IceServerEntry {
+    /// A server as a person writes it on a line of its own: its URL, and for a TURN server the user name and password
+    /// after it. None when it reads as neither.
+    pub fn parse(line: &str) -> Option<Self> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let (url, sign_in) = words.split_first()?;
+        let (scheme, host) = url.split_once(':')?;
+        let (username, credential) = match (scheme, sign_in) {
+            ("stun", []) => (None, None),
+            ("turn" | "turns", [username, credential]) => (Some((*username).to_owned()), Some((*credential).to_owned())),
+            _ => return None,
+        };
+        let named = !host.is_empty() && !host.starts_with([':', '/', '?']);
+        named.then(|| IceServerEntry { urls: vec![(*url).to_owned()], username, credential })
+    }
+
     /// The entry as the core's ICE agent takes servers, one URL each.
     pub fn servers(&self) -> Vec<crate::transport::IceServer> {
         self.urls
@@ -56,9 +71,13 @@ impl IceServerEntry {
             .collect()
     }
 
-    fn is_relay(&self) -> bool {
-        self.username.is_some() && self.credential.is_some() && self.urls.iter().any(|url| url.starts_with("turn:"))
+    pub fn is_relay(&self) -> bool {
+        self.username.is_some() && self.credential.is_some() && self.urls.iter().any(|url| is_turn(url))
     }
+}
+
+fn is_turn(url: &str) -> bool {
+    url.starts_with("turn:") || url.starts_with("turns:")
 }
 
 /// Public STUN servers both ends map their NAT with (section 11), none needing a sign-in: two in mainland China and
@@ -83,7 +102,7 @@ pub fn merged(entries: &[IceServerEntry]) -> Vec<IceServerEntry> {
             }
         }
         let relays: Vec<String> =
-            entry.urls.iter().filter(|url| url.starts_with("turn:") || url.starts_with("turns:")).cloned().collect();
+            entry.urls.iter().filter(|url| is_turn(url)).cloned().collect();
         if !relays.is_empty() && entry.username.is_some() && entry.credential.is_some() {
             let relay = IceServerEntry { urls: relays, username: entry.username.clone(), credential: entry.credential.clone() };
             if !turn.contains(&relay) {
@@ -315,6 +334,17 @@ mod tests {
         let denied = data_of::<Vec<u8>>(br#"{"data":null,"errors":[{"message":"no access"}]}"#);
         assert!(matches!(denied, Err(Error::Denied(reason)) if reason == "no access"));
         assert!(matches!(data_of::<Vec<u8>>(b"<html>"), Err(Error::Malformed(_))));
+    }
+
+    #[test]
+    fn a_server_is_read_as_a_person_writes_it() {
+        let relay = IceServerEntry::parse(" turns:relay.example.com:5349?transport=tcp  me secret ").unwrap();
+        assert_eq!(relay.urls, ["turns:relay.example.com:5349?transport=tcp"]);
+        assert_eq!((relay.username.as_deref(), relay.credential.as_deref()), (Some("me"), Some("secret")));
+        assert!(IceServerEntry::parse("stun:stun.example.com:3478").is_some());
+        for wrong in ["", "relay.example.com", "turn:relay.example.com", "turn: me secret", "https://example.com"] {
+            assert_eq!(IceServerEntry::parse(wrong), None, "{wrong}");
+        }
     }
 
     #[test]

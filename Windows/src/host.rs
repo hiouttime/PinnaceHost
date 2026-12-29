@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use pinnace_core::wire::UpdateStage;
 use pinnace_host_common::agents::{AgentReplySink, DefaultAgentPlatform};
-use pinnace_host_common::{Common, Link, Reply, Start, Surroundings, Trust, missing_icons};
+use pinnace_host_common::{Common, Link, Reply, Servers, Start, Surroundings, Trust, missing_icons};
 use pinnace_protocol::codec::{
     Blob, ControlResponse, Failure, HostFeature, HostInfo, HostPlatform, HostUser, SessionOptions, SessionRole,
 };
@@ -29,11 +29,11 @@ pub struct Pc {
 }
 
 impl Pc {
-    pub fn new(key: String, trust: Arc<Trust>, computer_name: String, user_name: String) -> Arc<Self> {
+    pub fn new(key: String, trust: Arc<Trust>, servers: Arc<Servers>, computer_name: String, user_name: String) -> Arc<Self> {
         let hub = Hub::new();
         Arc::new(Pc {
             updater: Updater::new(Arc::clone(&hub), Arc::clone(&trust)),
-            common: Common::new(key, trust, Arc::new(DefaultAgentPlatform)),
+            common: Common::new(key, trust, servers, Arc::new(DefaultAgentPlatform)),
             computer_name,
             user_name,
             hub,
@@ -70,6 +70,7 @@ impl pinnace_host_common::Host for Pc {
             locked: self.locked_user(),
             update: self.updater.available(),
             portholes: vec![],
+            servers: vec![],
         }
     }
 

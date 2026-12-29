@@ -75,23 +75,26 @@ impl RemoteAccount {
         self.mailbox().unregister(device_key, api).await
     }
 
-    /// This host's TURN servers with credentials lasting a day, their UDP URLs only (section 11). Cloudflare's UDP port
-    /// 443 is left out: nothing answers there, so an allocation on it never gets a relay address and holds gathering
-    /// open until its retransmissions run out.
+    /// This host's TURN servers with credentials lasting a day, by UDP and, for networks that carry none, by TLS on port
+    /// 443 (section 11). Their other URLs are left out: the more ways to one server, the more allocations nobody uses,
+    /// and on UDP port 443 nothing answers, which holds gathering open until its retransmissions run out.
     pub async fn turn_servers(&self) -> Result<Vec<IceServerEntry>, Error> {
         let made = generate_ice_servers(&self.turn_key.uid, &self.turn_key.secret, TURN_CREDENTIALS).await?;
-        Ok(udp_relays(made))
+        Ok(relays(made))
     }
 }
 
-fn udp_relays(servers: Vec<IceServerEntry>) -> Vec<IceServerEntry> {
+fn relays(servers: Vec<IceServerEntry>) -> Vec<IceServerEntry> {
     servers
         .into_iter()
         .map(|server| IceServerEntry {
             urls: server
                 .urls
                 .into_iter()
-                .filter(|url| url.starts_with("turn:") && url.contains("transport=udp") && !url.contains(":443?"))
+                .filter(|url| match url.starts_with("turns:") {
+                    true => url.contains(":443?"),
+                    false => url.starts_with("turn:") && url.contains("transport=udp") && !url.contains(":443?"),
+                })
                 .collect(),
             ..server
         })
@@ -104,7 +107,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_udp_turn_urls_off_port_443_are_listed() {
+    fn a_turn_server_is_listed_by_udp_and_by_tls_on_port_443() {
         let made = vec![
             IceServerEntry { urls: vec!["stun:stun.cloudflare.com:3478".into()], username: None, credential: None },
             IceServerEntry {
@@ -113,15 +116,16 @@ mod tests {
                     "turn:turn.cloudflare.com:3478?transport=udp".into(),
                     "turn:turn.cloudflare.com:3478?transport=tcp".into(),
                     "turns:turn.cloudflare.com:5349?transport=tcp".into(),
+                    "turns:turn.cloudflare.com:443?transport=tcp".into(),
                     "turn:turn.cloudflare.com:443?transport=udp".into(),
                 ],
                 username: Some("u".into()),
                 credential: Some("c".into()),
             },
         ];
-        let relays = udp_relays(made);
+        let relays = super::relays(made);
         assert_eq!(relays.len(), 1);
-        assert_eq!(relays[0].urls, vec!["turn:turn.cloudflare.com:3478?transport=udp".to_owned()]);
+        assert_eq!(relays[0].urls, ["turn:turn.cloudflare.com:3478?transport=udp", "turns:turn.cloudflare.com:443?transport=tcp"]);
         assert_eq!(relays[0].username.as_deref(), Some("u"));
     }
 

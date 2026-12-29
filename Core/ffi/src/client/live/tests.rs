@@ -67,6 +67,7 @@ impl SessionApp for Desk {
                 locked: self.locked.then(user),
                 update: None,
                 portholes: vec![],
+                servers: vec![],
             },
         };
         let ear = Arc::new(Ear { heard: self.heard.clone(), host: Mutex::default(), greeting: greeting.clone() });

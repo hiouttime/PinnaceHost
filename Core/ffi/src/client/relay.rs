@@ -10,6 +10,7 @@ use pinnace_protocol::video::units_fill;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 
+use super::mailbox::{Exchange, Mailbox};
 use super::paths::{AfarHold, AfarProgress, HostPaths};
 use super::{ClientError, NetworkLink, NetworkSnapshot, NetworkStatus, Route, StreamSample, network_link, rank};
 use crate::codec::{
@@ -126,6 +127,11 @@ impl RelayClient {
             began: Instant::now(),
             afar_hold: finds_afar.then(|| paths.hold_afar()),
             dial: Some(tokio::spawn(dial_host(paths.clone(), finds_afar, commands.clone()))),
+            exchange: Exchange::new({
+                let commands = commands.clone();
+                move |offer| drop(commands.send(Command::Request(offer)))
+            }),
+            improving: None,
             connection: None,
             outbox: None,
             news: None,
@@ -298,6 +304,14 @@ impl Drop for RelayClient {
     }
 }
 
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// The relay's state, owned by its task. Every change to it happens there, in the order the commands came.
 struct Actor {
     paths: Arc<HostPaths>,
@@ -314,6 +328,9 @@ struct Actor {
     afar_hold: Option<AfarHold>,
     /// The dial until it has connected or failed, and aborted if the relay ends first.
     dial: Option<JoinHandle<()>>,
+    /// The look for a better way through the connection itself, while a session runs, and its offer under way.
+    exchange: Arc<Exchange>,
+    improving: Option<AbortOnDrop>,
     connection: Option<Arc<Connection>>,
     /// The queue the frames leave through, drained in order by one task. `None` until connected.
     outbox: Option<UnboundedSender<Frame>>,
@@ -455,6 +472,10 @@ impl Actor {
         for frame in std::mem::take(&mut self.held) {
             self.transmit(frame);
         }
+        if self.finds_afar {
+            let through = Mailbox::connection(self.exchange.clone());
+            self.improving = Some(AbortOnDrop(self.paths.improve(through)));
+        }
     }
 
     fn connected(&mut self, connection: Arc<Connection>) {
@@ -563,6 +584,7 @@ impl Actor {
             return self.fail(ClientError::ProtocolViolation { detail: "Unreadable control message".to_owned() });
         };
         match &response {
+            ControlResponse::Signal(signal) => return self.exchange.answered(signal),
             ControlResponse::SessionReady { video_codec, audio_codec, .. } if !self.codecs_ready => {
                 self.codecs_ready = true;
                 self.listener.codecs(*video_codec, *audio_codec);
@@ -890,6 +912,7 @@ mod tests {
             addresses: vec![SavedAddress { host: "localhost".into(), port: listener.port() }],
             tailscale: None,
             mailboxes: vec![],
+            servers: vec![],
             choice: PathChoice::Automatic,
         };
         let paths = HostPaths::new(Identity::generate().unwrap(), Some(host.key()), sources).unwrap();

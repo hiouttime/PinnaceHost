@@ -183,5 +183,9 @@ mod tests {
         ));
         assert!(matches!(reach(r#"{"command":"cloudflare_usage"}"#), CloudflareUsage));
         assert!(matches!(reach(r#"{"command":"probe_network"}"#), ProbeNetwork));
+        assert!(matches!(
+            reach(r#"{"command":"set_servers","text":"stun:example.com"}"#),
+            SetServers { text } if text == "stun:example.com"
+        ));
     }
 }

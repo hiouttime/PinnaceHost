@@ -37,6 +37,30 @@ impl common::Vault for ForeignVault {
     }
 }
 
+/// The STUN and TURN servers of the person's own (section 11), one per host, shared by its `RelayHost` and its
+/// `SignalResponder`.
+#[derive(uniffi::Object)]
+pub struct HostServers(pub(crate) Arc<common::Servers>);
+
+#[uniffi::export]
+impl HostServers {
+    #[uniffi::constructor]
+    pub fn load(vault: Arc<dyn HostVault>) -> Arc<Self> {
+        Arc::new(HostServers(common::Servers::load(Arc::new(ForeignVault(vault)))))
+    }
+
+    /// Each server as the person wrote it.
+    pub fn lines(&self) -> Vec<String> {
+        self.0.lines()
+    }
+
+    /// Takes the servers in `text`, one to a line, in place of those before. When a line isn't one, nothing changes and
+    /// that line comes back.
+    pub fn set(&self, text: String) -> Option<String> {
+        self.0.set(&text).err()
+    }
+}
+
 /// A device that gave the host's password once.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ApprovedDevice {
@@ -340,12 +364,13 @@ impl RelayHost {
     pub fn new(
         identity: Arc<Identity>,
         trust: Arc<HostTrust>,
+        servers: Arc<HostServers>,
         agents: Arc<dyn AgentPlatform>,
         platform: Arc<dyn HostPlatform>,
     ) -> Arc<Self> {
         let _entered = RUNTIME.enter();
         let trust = Arc::clone(&trust.trust);
-        let common = common::Common::new(identity.key(), trust, Arc::new(ForeignPlatform(agents)));
+        let common = common::Common::new(identity.key(), trust, Arc::clone(&servers.0), Arc::new(ForeignPlatform(agents)));
         Arc::new(RelayHost(Arc::new(Adapter { common, platform })))
     }
 

@@ -12,7 +12,7 @@ use pinnace_core::tailnet::Problem;
 use pinnace_core::transport::Answerer;
 use pinnace_protocol::cloudflare::{CloudflareError, CloudflareUsage, RemoteFailure, RemotePhase};
 use pinnace_protocol::nat::{NatKind, probe_nat};
-use pinnace_host_common::{CloudflareAccess, Connections, Surroundings, TailnetAccess, TailnetPhase, Vault};
+use pinnace_host_common::{CloudflareAccess, Connections, Servers, Surroundings, TailnetAccess, TailnetPhase, Vault};
 use serde::{Deserialize, Serialize};
 
 const HIDDEN_FILE: &str = "hidden-addresses.txt";
@@ -25,6 +25,10 @@ pub struct State {
     cloudflare: Option<Cloudflare>,
     /// What the network lets through, none while it is probed.
     nat: Option<&'static str>,
+    /// The STUN and TURN servers of the person's own, one to a line.
+    servers: String,
+    /// The line that isn't a server, of those the app gave last.
+    servers_invalid: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -87,6 +91,8 @@ pub enum Command {
     /// Reads what the account used of its plan, for the state to have.
     CloudflareUsage,
     ProbeNetwork,
+    /// Takes the servers in `text`, one to a line, in place of those before.
+    SetServers { text: String },
 }
 
 pub struct Reach {
@@ -96,6 +102,8 @@ pub struct Reach {
     cloudflare: Option<Arc<CloudflareAccess>>,
     /// None while the network is probed.
     nat: Mutex<Option<NatKind>>,
+    servers: Arc<Servers>,
+    servers_invalid: Mutex<Option<String>>,
 }
 
 impl Reach {
@@ -105,6 +113,7 @@ impl Reach {
         key: String,
         page: RedirectPage,
         answerer: Answerer,
+        servers: Arc<Servers>,
         connections: Arc<Connections>,
         vault: Arc<dyn Vault>,
     ) -> Arc<Self> {
@@ -112,8 +121,15 @@ impl Reach {
         let tailnet = TailnetAccess::start(Some(answerer.clone()), device.clone(), Arc::clone(&vault));
         let client_id = option_env!("PINNACE_CLOUDFLARE_CLIENT_ID").map(str::to_owned);
         let cloudflare =
-            CloudflareAccess::start(client_id, key, page, Some(answerer), connections, device.clone(), vault);
-        let reach = Arc::new(Reach { device, tailnet, cloudflare, nat: Mutex::new(Some(NatKind::Unknown)) });
+            CloudflareAccess::start(client_id, key, page, Some(answerer), servers.clone(), connections, device.clone(), vault);
+        let reach = Arc::new(Reach {
+            device,
+            tailnet,
+            cloudflare,
+            nat: Mutex::new(Some(NatKind::Unknown)),
+            servers,
+            servers_invalid: Mutex::default(),
+        });
         reach.probe();
         reach
     }
@@ -134,6 +150,8 @@ impl Reach {
                 NatKind::Unknown => "unknown",
                 NatKind::Blocked => "blocked",
             }),
+            servers: self.servers.lines().join("\n"),
+            servers_invalid: self.servers_invalid.lock().unwrap_or_else(PoisonError::into_inner).clone(),
         }
     }
 
@@ -178,6 +196,9 @@ impl Reach {
             }
             Command::CloudflareUsage => self.on_cloudflare(CloudflareAccess::read_usage),
             Command::ProbeNetwork => self.probe(),
+            Command::SetServers { text } => {
+                *self.servers_invalid.lock().unwrap_or_else(PoisonError::into_inner) = self.servers.set(&text).err();
+            }
         }
     }
 

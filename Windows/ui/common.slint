@@ -1,6 +1,6 @@
 // What the tray panel and the welcome guide share: Windows 11's colors, the host's state and words, and what both show.
 
-import { Button, LineEdit, Spinner, Palette } from "std-widgets.slint";
+import { Button, LineEdit, TextEdit, Spinner, Palette } from "std-widgets.slint";
 
 // Windows 11's own flyout colors (WinUI's theme resources), light and dark.
 export global Theme {
@@ -130,6 +130,9 @@ export global Host {
     in property <string> nat-detail;
     in property <bool> nat-improve;
     in property <bool> nat-probing;
+    // The STUN and TURN servers of the person's own as saved, one to a line, and which line just given isn't one.
+    in property <string> servers;
+    in property <string> servers-invalid;
     in property <[Device]> devices;
     in property <Pairing> pairing;
     in property <[string]> code;
@@ -152,6 +155,7 @@ export global Host {
     callback cloudflare-turn-off(bool);
     callback probe;
     callback nat-help;
+    callback save-servers(string);
     callback toggle-pairing;
     callback rename(string, string);
     callback remove(string);
@@ -588,6 +592,36 @@ export component TailscaleControls inherits VerticalLayout {
     }
     if Host.tailscale.error != "": Note {
         text: Host.tailscale.error;
+    }
+}
+
+export component ServersControls inherits VerticalLayout {
+    spacing: 8px;
+    Text {
+        text: Words.t("servers");
+        color: Theme.text;
+        font-size: 12px;
+    }
+    field := TextEdit {
+        height: 72px;
+        wrap: no-wrap;
+        text: Host.servers;
+    }
+    Hint {
+        text: Words.t("serversHint");
+    }
+    if Host.servers-invalid != "": Note {
+        text: Host.servers-invalid;
+    }
+    HorizontalLayout {
+        alignment: end;
+        Button {
+            text: Words.t("serversSave");
+            enabled: field.text != Host.servers;
+            clicked => {
+                Host.save-servers(field.text);
+            }
+        }
     }
 }
 

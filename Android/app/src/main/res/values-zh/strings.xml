@@ -65,4 +65,7 @@
     <string name="remove">移除</string>
     <string name="remove_title">移除「%1$s」？</string>
     <string name="remove_text">移除后，它需要重新配对才能连接这台设备。</string>
+    <string name="servers">自定义 STUN/TURN 服务器</string>
+    <string name="servers_hint">每行一个：stun:主机:端口，或 turn:主机:端口 用户名 密码。走 TCP 或 TLS 时写 turn:主机:端口?transport=tcp 或 turns:主机:端口。你的设备会在下次连接时获知。</string>
+    <string name="servers_invalid">不是有效的服务器地址：%1$s</string>
 </resources>

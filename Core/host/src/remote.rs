@@ -20,7 +20,7 @@ use pinnace_protocol::cloudflare::{
 };
 use tokio::task::AbortHandle;
 
-use crate::{Connections, Vault};
+use crate::{Connections, Servers, Vault};
 
 const TAILNET_STATE_FILE: &str = "tailnet.bin";
 const MACHINE_FILE: &str = "tailnet-machine.bin";
@@ -261,12 +261,13 @@ impl CloudflareAccess {
         device_key: String,
         page: RedirectPage,
         answerer: Option<Answerer>,
+        servers: Arc<Servers>,
         connections: Arc<Connections>,
         surroundings: Arc<dyn Surroundings>,
         vault: Arc<dyn Vault>,
     ) -> Option<Arc<Self>> {
         let client_id = client_id.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty())?;
-        let responder = Responder::new(answerer?);
+        let responder = Responder::new(answerer?, move || servers.entries());
         let saved = vault.read(CLOUDFLARE_FILE).filter(|bytes| !bytes.is_empty());
         let kind = surroundings.kind().to_owned();
         let shown = Arc::<Mutex<Shown>>::default();

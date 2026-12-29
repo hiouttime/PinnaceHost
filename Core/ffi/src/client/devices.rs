@@ -42,6 +42,9 @@ pub struct SavedDevice {
     /// The coding agents installed there, as it last said; `None` before it did.
     pub agent_providers: Option<Vec<String>>,
     pub settings: SessionSettings,
+    /// The STUN and TURN servers of the person's own that the host told of, to look for it from afar with.
+    #[serde(default)]
+    pub servers: Vec<String>,
 }
 
 #[uniffi::export]
@@ -137,6 +140,7 @@ pub fn new_device(
         kind,
         agent_providers: None,
         settings: SessionSettings::default(),
+        servers: Vec::new(),
     }
 }
 
@@ -532,6 +536,7 @@ impl DeviceList {
             device.mac_name = Some(host.computer_name);
             device.kind = Some(host.platform.device_kind());
             device.agent_providers = Some(host.agent_providers);
+            device.servers = host.servers;
             if let Some(key) = key {
                 self.pin(contents, key, &id);
             }
@@ -756,6 +761,7 @@ mod tests {
             locked: None,
             update: None,
             portholes: Vec::new(),
+            servers: vec![],
         };
         list.note_host(info, Some("k".into()), "a".into());
         let saved = &list.devices()[0];

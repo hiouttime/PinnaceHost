@@ -246,6 +246,8 @@ struct HostPanel: View {
             .controlSize(.small)
             .disabled(natProbing)
         }
+        Divider()
+        ServersSection(servers: model.servers)
       }
     }
   }

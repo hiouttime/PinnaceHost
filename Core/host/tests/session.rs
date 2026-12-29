@@ -8,7 +8,7 @@ use pinnace_core::tls::{self, AcceptedKeys};
 use pinnace_core::transport::{Connection, Paths};
 use pinnace_core::wire::{Channel, Frame, UpdateStage};
 use pinnace_host_common::agents::{AgentEventSink, DefaultAgentPlatform};
-use pinnace_host_common::{Approved, Common, Host, Link, Reply, Session, Start, Trust, Vault, listen, serve};
+use pinnace_host_common::{Approved, Common, Host, Link, Reply, Servers, Session, Start, Trust, Vault, listen, serve};
 use pinnace_protocol::codec::{
     AgentEvent, AudioCodec, ControlRequest, ControlResponse, Controller, DeviceKind, DisplayMode, DisplayRequest,
     DisplaySize, Failure, HostInfo, HostPlatform, HostUser, InputEvent, Integer, ReceiverReport, SessionOptions,
@@ -85,6 +85,7 @@ impl Host for Busy {
             locked: None,
             update: None,
             portholes: vec![],
+            servers: vec![],
         }
     }
     async fn user(&self) -> HostUser {
@@ -126,7 +127,8 @@ async fn news_of_agents_never_gets_into_the_start_of_a_session() {
     let trust = Trust::load(Arc::new(Approving(device.key().to_owned())), Arc::new(NoPassword));
     let listener = listen(&host, 0).await.unwrap();
     let port = listener.local_addr().port();
-    let common = Common::new(host.key().to_owned(), trust, Arc::new(DefaultAgentPlatform));
+    let vault: Arc<dyn Vault> = Arc::new(Approving(device.key().to_owned()));
+    let common = Common::new(host.key().to_owned(), trust, Servers::load(vault), Arc::new(DefaultAgentPlatform));
     tokio::spawn(serve(Arc::new(Busy(common)), listener));
 
     let ways = Paths::new(tls::client_config(&device, AcceptedKeys::only([host.key().to_owned()])).unwrap()).unwrap();

@@ -2,13 +2,14 @@
 //! and scoped to their own links, STUN maps the NAT straight over the physical uplink even when a local `utun` proxy
 //! claims the default route or answers DNS with Fake-IPs, and webrtc-ice checks the pairs; the selected pair joins the
 //! client's `Paths` and the host's `Port`, so the QUIC connections that run between them take it when it is the best
-//! way there is, and leave it for a better one.
+//! way there is, and leave it for a better one. An attempt that punches opens TCP connections beside it (see `tcp`).
 
 use std::collections::HashSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -33,8 +34,8 @@ use webrtc_ice::url::Url;
 use webrtc_util::Conn;
 
 use super::exits::{Exit, exits};
-use super::link::{bind_interface, is_fake_ip, is_usable_ip, mark_screen_sharing, physical_addresses};
-use super::{Connection, Error, Inbound, PathKind, Paths, Port, Reply, Sink, Way};
+use super::link::{bind_interface, is_fake_ip, is_public, is_usable_ip, mark_screen_sharing, physical_addresses};
+use super::{Connection, Error, Inbound, PathKind, Paths, Port, Reply, Sink, Way, tcp, turn};
 use crate::interfaces;
 
 /// How long the client checks pairs once it has the answer, when both ends have relay candidates.
@@ -44,7 +45,8 @@ const PUNCH_TIMEOUT: Duration = Duration::from_secs(12);
 /// The host starts checking when it sends its answer, the client only once the answer reached it through a mailbox,
 /// so the host waits this much longer than the client would before it gives up on the attempt.
 const ANSWER_SLACK: Duration = Duration::from_secs(5);
-const GATHER_TIMEOUT: Duration = Duration::from_millis(1500);
+/// A TURN server that UDP doesn't reach takes a TCP and a TLS handshake and two round trips more to allocate.
+const GATHER_TIMEOUT: Duration = Duration::from_secs(3);
 /// Binding requests to a STUN server that hasn't answered go out again at these offsets from the first.
 const STUN_RESENDS: [Duration; 3] = [Duration::ZERO, Duration::from_millis(250), Duration::from_millis(600)];
 /// Two answers classify the NAT at once; with one answer, wait at most `STUN_SETTLE` for a second, and with one way out
@@ -58,6 +60,9 @@ const DIRECT_DNS: [SocketAddr; 2] = [
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 53)),
 ];
 const DNS_TIMEOUT: Duration = Duration::from_millis(800);
+/// The record types asked for.
+const DNS_A: u16 = 1;
+const DNS_AAAA: u16 = 28;
 /// Sockets mapped as server-reflexive candidates, each pairing as flows of its own. A router with several lines puts
 /// each flow on one of them, so more flows find the fastest line more often, and the controlling side nominates the
 /// pair answered soonest. The first is the one that probes a symmetric peer (see `probe_peer`).
@@ -74,9 +79,14 @@ const PROBE_BATCH: usize = 4;
 const PROBE_INTERVAL: Duration = Duration::from_millis(10);
 /// Every unprivileged port: a carrier NAT that allocates port blocks may map a subscriber anywhere. 4500 (IPsec NAT
 /// traversal) is left out.
-const PROBE_PORTS: std::ops::RangeInclusive<u16> = 1024..=65_535;
+const PROBE_PORTS: RangeInclusive<u16> = 1024..=65_535;
+/// The largest block of ports a carrier NAT is taken to give one subscriber. In a round among the 2047 a block may be
+/// in, 96 mapped ports are all but certain to be hit, and within its first 0.3 s 95% of the time.
+const PORT_BLOCK: u16 = 1024;
 /// The RTP component: QUIC runs over the one component ICE checks here.
 const COMPONENT: u16 = 1;
+/// Datagrams that may wait for a selected pair to take them.
+const OUTBOUND: usize = 256;
 /// Larger than any datagram, so none is cut short on its way from the agent.
 const DATAGRAM: usize = 65_536;
 
@@ -110,6 +120,9 @@ pub struct IceAgent {
     /// take it too.
     exit: Exit,
     has_local_relay: bool,
+    /// The sockets to dial the other end over TCP from, unless this agent relays, and what it listed to dial.
+    openings: Vec<tcp::Opening>,
+    tcp_remotes: Mutex<Vec<tcp::Candidate>>,
     /// Set once both ends have relay candidates (`add_pair` pairs relay only with relay).
     can_relay: AtomicBool,
 }
@@ -134,6 +147,7 @@ impl IceAgent {
                 check_interval: Duration::from_millis(150),
                 srflx_acceptance_min_wait: Some(Duration::from_millis(100)),
                 prflx_acceptance_min_wait: Some(Duration::from_millis(200)),
+                relay_dialer: Some(turn::dialer()),
                 ..Default::default()
             })
             .await?,
@@ -155,6 +169,8 @@ impl IceAgent {
         let hosts = gather_hosts(&agent.agent, &interfaces).await?;
         let (mapping, mut initial, exit) = map_nat(&agent.agent, &stun, include_loopback).await?;
         initial.extend(hosts);
+        let openings = if has_local_relay { Vec::new() } else { tcp::Opening::all(include_loopback) };
+        initial.extend(openings.iter().map(tcp::Opening::candidate));
         Ok(IceAgent {
             agent,
             initial,
@@ -162,6 +178,8 @@ impl IceAgent {
             mapping,
             exit,
             has_local_relay,
+            openings,
+            tcp_remotes: Mutex::default(),
             can_relay: AtomicBool::new(false),
         })
     }
@@ -193,9 +211,12 @@ impl IceAgent {
     /// and the other side probes random ports (see `spray` and `probe_peer`). An attempt punches or relays, never
     /// both: the pair an agent selects is final, and it would settle for a relayed one while the probes still run.
     pub async fn add_remote(&self, candidates: &[String], peer: Mapping) -> Result<(), Error> {
-        let remotes = candidates
-            .iter()
-            .map(|candidate| {
+        let (tcp, udp): (Vec<_>, Vec<_>) =
+            candidates.iter().map(|line| (tcp::Candidate::parse(line), line)).partition(|(tcp, _)| tcp.is_some());
+        *self.tcp_remotes.lock().unwrap_or_else(PoisonError::into_inner) = tcp.into_iter().filter_map(|(tcp, _)| tcp).collect();
+        let remotes = udp
+            .into_iter()
+            .map(|(_, candidate)| {
                 let raw = candidate.strip_prefix("candidate:").unwrap_or(candidate);
                 Ok::<_, Error>(Arc::new(unmarshal_candidate(raw)?) as Arc<dyn Candidate + Send + Sync>)
             })
@@ -225,9 +246,33 @@ impl IceAgent {
         if self.can_relay.load(Ordering::Relaxed) { ICE_TIMEOUT } else { PUNCH_TIMEOUT }
     }
 
+    fn tcp_remotes(&self) -> Vec<tcp::Candidate> {
+        std::mem::take(&mut *self.tcp_remotes.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// The controlling side: checks until a pair is selected, then adds it to `paths` as a way to the host, named
-    /// `label`. Whether the host answered over it: a pair that reaches no host, or another one, is taken out again.
-    pub async fn join(self, paths: &Paths, label: String, remote_ufrag: String, remote_pwd: String) -> Result<bool, Error> {
+    /// `label`, and beside it a TCP connection, if one opens. Whether the host answered over either. The connection
+    /// may join the paths after the pair did.
+    pub async fn join(
+        mut self,
+        paths: &Paths,
+        label: String,
+        remote_ufrag: String,
+        remote_pwd: String,
+    ) -> Result<bool, Error> {
+        let (openings, remotes) = (std::mem::take(&mut self.openings), self.tcp_remotes());
+        let mut tcp = JoinSet::new();
+        tcp.spawn(tcp::join(openings, remotes, paths.clone(), label.clone(), PUNCH_TIMEOUT));
+        let paired = self.join_pair(paths, label, remote_ufrag, remote_pwd).await;
+        if let Ok(true) = paired {
+            tcp.detach_all();
+            return Ok(true);
+        }
+        if let Some(Ok(true)) = tcp.join_next().await { Ok(true) } else { paired }
+    }
+
+    /// Whether the host answered over the pair selected: one that reaches no host, or another one, is taken out again.
+    async fn join_pair(self, paths: &Paths, label: String, remote_ufrag: String, remote_pwd: String) -> Result<bool, Error> {
         let timeout = self.check_timeout();
         let (_cancel, cancel) = mpsc::channel(1);
         let conn: Arc<dyn Conn + Send + Sync> =
@@ -246,10 +291,28 @@ impl IceAgent {
         Ok(paths.probed(id).await)
     }
 
-    /// The controlled side: waits for the pair the controlling side selects, then answers the client's datagrams over
-    /// it through `port`, until ICE fails or closes, or the listener that `listening` feeds does. A client lets go of a
-    /// pair it has no use for, and ICE on this side then fails. Gives the selected pair.
+    /// The controlled side: waits for the pair the controlling side selects, and dials it over TCP, then answers the
+    /// client's datagrams through `port`. Gives the selected pair, or without one the address TCP reached.
     pub(super) async fn answer(
+        mut self,
+        remote_ufrag: String,
+        remote_pwd: String,
+        port: Arc<Port>,
+        listening: mpsc::Sender<Connection>,
+    ) -> Result<String, Error> {
+        let (openings, remotes) = (std::mem::take(&mut self.openings), self.tcp_remotes());
+        let within = PUNCH_TIMEOUT + ANSWER_SLACK;
+        let tcp = tokio::spawn(tcp::answer(openings, remotes, port.clone(), listening.clone(), within));
+        let paired = self.answer_pair(remote_ufrag, remote_pwd, port, listening).await;
+        match paired {
+            Err(error) => tcp.await.ok().flatten().map(|remote| format!("TCP to {remote}")).ok_or(error),
+            paired => paired,
+        }
+    }
+
+    /// Answers over the pair until ICE fails or closes, or the listener that `listening` feeds does. A client lets go
+    /// of a pair it has no use for, and ICE on this side then fails.
+    async fn answer_pair(
         self,
         remote_ufrag: String,
         remote_pwd: String,
@@ -325,16 +388,20 @@ impl IceAgent {
 
     /// Probes the symmetric peer's ports from this side's server-reflexive candidate, once the checks start.
     fn probe_peer(&self, remotes: &[Arc<dyn Candidate + Send + Sync>]) {
-        let peer = remotes
+        let mapped: Vec<SocketAddr> = remotes
             .iter()
-            .find(|candidate| candidate.candidate_type() == CandidateType::ServerReflexive)
-            .and_then(|candidate| candidate.address().parse::<IpAddr>().ok());
-        let Some(ip) = peer else {
+            .filter(|candidate| candidate.candidate_type() == CandidateType::ServerReflexive)
+            .filter_map(|candidate| Some(SocketAddr::new(candidate.address().parse().ok()?, candidate.port())))
+            .collect();
+        let Some(first) = mapped.first() else {
             log::info!("NAT Independent with Dependent: the peer has no server-reflexive candidate to probe");
             return;
         };
-        log::info!("probing {PROBE_ROUNDS} rounds of {PROBE_ROUND} random ports at {ip}");
-        self.agent.agent.probe(probe_targets(ip), PROBE_BATCH, PROBE_INTERVAL);
+        let ip = first.ip();
+        let ports: Vec<u16> = mapped.iter().filter(|address| address.ip() == ip).map(SocketAddr::port).collect();
+        let block = port_block(&ports);
+        log::info!("probing {PROBE_ROUNDS} rounds of {PROBE_ROUND} ports at {ip}, the first among {block:?}");
+        self.agent.agent.probe(probe_targets(ip, block), PROBE_BATCH, PROBE_INTERVAL);
     }
 }
 
@@ -398,27 +465,33 @@ async fn gather_hosts(agent: &Agent, interfaces: &[(String, IpAddr)]) -> Result<
 /// server-reflexive candidate on its first answer's mapping, those of the exit to punch from first (see `map_exits`).
 /// None answered leaves nothing to punch with. That exit's first socket classifies the NAT, as any two sockets are
 /// mapped apart. Also returns the exit, for the punch sockets.
+///
+/// IPv6 is mapped only where the links have addresses for it and none of the internet's, as behind a router that
+/// translates them (NAT66): any other is a host candidate as it is. Those come after IPv4's, whose NAT `Mapping` is of.
 async fn map_nat(
     agent: &Agent,
     servers: &[&IceServer],
     include_loopback: bool,
 ) -> Result<(Mapping, Vec<String>, Exit), Error> {
     let exits = |v6| if include_loopback { vec![Exit::System] } else { exits(v6) };
-    let addresses = stun_addresses(servers, include_loopback, &exits(false)).await;
-    let exits = exits(addresses.first().is_some_and(SocketAddr::is_ipv6));
-    let mapped = map_exits(&addresses, &exits).await;
+    let v6: Vec<IpAddr> = physical_addresses(false).into_iter().map(|(_, ip)| ip).filter(IpAddr::is_ipv6).collect();
+    let translated = !v6.is_empty() && !v6.into_iter().any(is_public);
+    let (v4_exits, v6_exits) = (exits(false), exits(true));
+    let [v4, v6] = stun_addresses(servers, include_loopback, &v4_exits, translated).await;
+    let v6 = tokio::spawn(async move { if translated { map_exits(&v6, &v6_exits).await } else { Vec::new() } });
+    let mapped = map_exits(&v4, &v4_exits).await;
     let (mapping, exit) = match mapped.first() {
         Some((exit, sockets)) => (mapping_of(sockets), exit.clone()),
-        None => (Mapping::Unknown, exits[0].clone()),
+        None => (Mapping::Unknown, v4_exits[0].clone()),
     };
+    let v6 = tokio::time::timeout(STUN_SETTLE, v6).await.ok().and_then(Result::ok).unwrap_or_default();
     let mut reflexive = Vec::new();
-    for (exit, sockets) in mapped {
+    for (exit, sockets) in mapped.into_iter().chain(v6) {
         log::info!(
-            "NAT {:?} over {exit}: {:?} from {} sockets and {} STUN servers",
+            "NAT {:?} over {exit}: {:?} from {} sockets",
             mapping_of(&sockets),
             sockets.iter().map(|(_, answers)| answers).collect::<Vec<_>>(),
-            sockets.len(),
-            addresses.len()
+            sockets.len()
         );
         for (socket, answers) in sockets {
             let local = socket.local_addr()?;
@@ -495,11 +568,15 @@ async fn map_sockets(addresses: &[SocketAddr], exit: &Exit) -> Vec<Mapped> {
     mapped
 }
 
-/// Distinct `SocketAddr`s of one address family (IPv4 preferred, IPv6 on IPv6-only links) across `servers`, resolved
-/// concurrently; duplicates and Fake-IP answers are dropped. A name the system resolved to Fake-IPs only is asked of
-/// `DIRECT_DNS` over `exits` in turn. One the system couldn't resolve is asked over those past its own route, and left
-/// unresolved where there are none.
-async fn stun_addresses(servers: &[&IceServer], include_loopback: bool, exits: &[Exit]) -> Vec<SocketAddr> {
+/// The IPv4 and, if `wants_v6`, the IPv6 addresses of `servers`, each once, resolved concurrently; Fake-IP answers are
+/// dropped. A name the system resolved to Fake-IPs only is asked of `DIRECT_DNS` over `exits` in turn. One the system
+/// couldn't resolve is asked over those past its own route, and left unresolved where there are none.
+async fn stun_addresses(
+    servers: &[&IceServer],
+    include_loopback: bool,
+    exits: &[Exit],
+    wants_v6: bool,
+) -> [Vec<SocketAddr>; 2] {
     let allowed = move |ip: IpAddr| (include_loopback && ip.is_loopback()) || is_usable_ip(ip);
     let mut lookups = JoinSet::new();
     for (index, server) in servers.iter().enumerate() {
@@ -526,9 +603,13 @@ async fn stun_addresses(servers: &[&IceServer], include_loopback: bool, exits: &
                     }
                 }
             }
-            if v4.is_none() && (fake || v6.is_none()) {
+            if fake || (v4.is_none() && v6.is_none()) {
                 for exit in exits.iter().filter(|exit| fake || **exit != Exit::System) {
-                    v4 = resolve_a_direct(&url.host, exit).await.map(|ip| SocketAddr::new(IpAddr::V4(ip), url.port));
+                    let ask = async |found: Option<SocketAddr>, wanted, v6| match found {
+                        None if wanted => Some(SocketAddr::new(resolve_direct(&url.host, exit, v6).await?, url.port)),
+                        found => found,
+                    };
+                    (v4, v6) = tokio::join!(ask(v4, true, false), ask(v6, wants_v6, true));
                     if v4.is_some() {
                         break;
                     }
@@ -546,18 +627,15 @@ async fn stun_addresses(servers: &[&IceServer], include_loopback: bool, exits: &
         let mut seen = HashSet::new();
         family.into_iter().filter(|addr| seen.insert(*addr)).collect::<Vec<_>>()
     };
-    let v4 = dedup(resolved.iter().filter_map(|(_, v4, _)| *v4).collect());
-    if !v4.is_empty() {
-        return v4;
-    }
-    dedup(resolved.into_iter().filter_map(|(_, _, v6)| v6).collect())
+    let v4 = resolved.iter().filter_map(|(_, v4, _)| *v4).collect();
+    [dedup(v4), dedup(resolved.into_iter().filter_map(|(_, _, v6)| v6).collect())]
 }
 
-/// Queries `DIRECT_DNS` straight over `exit`, for when `mDNSResponder` is poisoned by a local Fake-IP resolver, or the
-/// system's resolver doesn't know that way out.
-pub(crate) async fn resolve_a_direct(host: &str, exit: &Exit) -> Option<Ipv4Addr> {
+/// Queries `DIRECT_DNS` for an address of `host` in one family, straight over `exit`, for when `mDNSResponder` is
+/// poisoned by a local Fake-IP resolver, or the system's resolver doesn't know that way out.
+pub(crate) async fn resolve_direct(host: &str, exit: &Exit, v6: bool) -> Option<IpAddr> {
     let id: u16 = rand::random();
-    let query = build_dns_a_query(host, id)?;
+    let query = build_dns_query(host, id, v6)?;
     let socket = exit.udp(false).await.ok()?;
     let mut sent = false;
     for resolver in DIRECT_DNS {
@@ -571,7 +649,7 @@ pub(crate) async fn resolve_a_direct(host: &str, exit: &Exit) -> Option<Ipv4Addr
         loop {
             let (len, from) = socket.recv_from(&mut buffer).await.ok()?;
             if DIRECT_DNS.contains(&from)
-                && let Some(ip) = parse_dns_a_response(&buffer[..len], id)
+                && let Some(ip) = parse_dns_response(&buffer[..len], id)
             {
                 return Some(ip);
             }
@@ -582,7 +660,7 @@ pub(crate) async fn resolve_a_direct(host: &str, exit: &Exit) -> Option<Ipv4Addr
     .flatten()
 }
 
-fn build_dns_a_query(host: &str, id: u16) -> Option<Vec<u8>> {
+fn build_dns_query(host: &str, id: u16, v6: bool) -> Option<Vec<u8>> {
     let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty() {
         return None;
@@ -596,7 +674,10 @@ fn build_dns_a_query(host: &str, id: u16) -> Option<Vec<u8>> {
         packet.push(label.len() as u8);
         packet.extend_from_slice(label.as_bytes());
     }
-    packet.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
+    let kind = if v6 { DNS_AAAA } else { DNS_A };
+    packet.push(0x00);
+    packet.extend_from_slice(&kind.to_be_bytes());
+    packet.extend_from_slice(&[0x00, 0x01]);
     (packet.len() <= 512).then_some(packet)
 }
 
@@ -612,7 +693,8 @@ fn skip_dns_name(packet: &[u8], mut offset: usize) -> Option<usize> {
     }
 }
 
-fn parse_dns_a_response(packet: &[u8], expected_id: u16) -> Option<Ipv4Addr> {
+/// The first usable address in an answer to the query `expected_id`.
+fn parse_dns_response(packet: &[u8], expected_id: u16) -> Option<IpAddr> {
     if packet.len() < 12
         || u16::from_be_bytes([packet[0], packet[1]]) != expected_id
         || packet[2] & 0x80 == 0
@@ -635,14 +717,14 @@ fn parse_dns_a_response(packet: &[u8], expected_id: u16) -> Option<Ipv4Addr> {
         offset += 10;
         let rdata = packet.get(offset..offset + rdlen)?;
         offset += rdlen;
-        if rr_type == 1
-            && rr_class == 1
-            && let Ok(octets) = <[u8; 4]>::try_from(rdata)
-        {
-            let ip = Ipv4Addr::from(octets);
-            if is_usable_ip(IpAddr::V4(ip)) {
-                return Some(ip);
-            }
+        let ip = match rr_type {
+            _ if rr_class != 1 => None,
+            DNS_A => <[u8; 4]>::try_from(rdata).ok().map(IpAddr::from),
+            DNS_AAAA => <[u8; 16]>::try_from(rdata).ok().map(IpAddr::from),
+            _ => None,
+        };
+        if let Some(ip) = ip.filter(|ip| is_usable_ip(*ip)) {
+            return Some(ip);
         }
     }
     None
@@ -725,13 +807,31 @@ fn classify(mapped: &[SocketAddr]) -> Mapping {
     if rest.iter().all(|address| address == first) { Mapping::Independent } else { Mapping::Dependent }
 }
 
-/// Rounds of distinct random ports in `PROBE_PORTS`, `PROBE_ROUND` each. Sequential prediction is not tried: NATs
-/// randomize (RFC 6056), and a carrier's is shared by many subscribers whose mappings interleave.
-fn probe_targets(ip: IpAddr) -> Vec<SocketAddr> {
-    let span = usize::from(PROBE_PORTS.end() - PROBE_PORTS.start()) + 1;
-    (0..PROBE_ROUNDS)
-        .flat_map(|_| rand::seq::index::sample(&mut rand::rng(), span, PROBE_ROUND).into_iter())
-        .map(|offset| PROBE_PORTS.start() + offset as u16)
+/// Where a carrier NAT that gives each subscriber a block of ports may map this one's others, by the `ports` it mapped
+/// so far: any block of `PORT_BLOCK` that holds them all. None when they are further apart, or one alone.
+fn port_block(ports: &[u16]) -> Option<RangeInclusive<u16>> {
+    let (min, max) = (*ports.iter().min()?, *ports.iter().max()?);
+    let near = ports.len() > 1 && max - min < PORT_BLOCK;
+    near.then(|| {
+        let from = (max - (PORT_BLOCK - 1).min(max)).max(*PROBE_PORTS.start());
+        from..=min.saturating_add(PORT_BLOCK - 1)
+    })
+}
+
+/// Rounds of distinct random ports, `PROBE_ROUND` each: the first in `block`, if the peer's NAT seems to have one, and
+/// the others in all of `PROBE_PORTS`. Sequential prediction is not tried: NATs randomize (RFC 6056), and a carrier's
+/// is shared by many subscribers whose mappings interleave.
+fn probe_targets(ip: IpAddr, block: Option<RangeInclusive<u16>>) -> Vec<SocketAddr> {
+    let round = |ports: RangeInclusive<u16>| {
+        let span = usize::from(ports.end() - ports.start()) + 1;
+        let offsets = rand::seq::index::sample(&mut rand::rng(), span, PROBE_ROUND.min(span));
+        offsets.into_iter().map(move |offset| ports.start() + offset as u16)
+    };
+    block
+        .into_iter()
+        .chain(std::iter::repeat(PROBE_PORTS))
+        .take(PROBE_ROUNDS)
+        .flat_map(round)
         .filter(|port| *port != 4500)
         .map(|port| SocketAddr::new(ip, port))
         .collect()
@@ -802,9 +902,10 @@ impl Selected {
     }
 }
 
-/// Queues datagrams for a selected pair, whose send waits: a task hands them over, until the queue is let go of.
-fn outbound(conn: Arc<dyn Conn + Send + Sync>) -> mpsc::UnboundedSender<Bytes> {
-    let (queue, mut queued) = mpsc::unbounded_channel::<Bytes>();
+/// Queues datagrams for a selected pair, whose send waits: a task hands them over, until the queue is let go of. One
+/// the queue has no room for is dropped, as a full socket buffer drops one.
+fn outbound(conn: Arc<dyn Conn + Send + Sync>) -> mpsc::Sender<Bytes> {
+    let (queue, mut queued) = mpsc::channel::<Bytes>(OUTBOUND);
     tokio::spawn(async move {
         while let Some(datagram) = queued.recv().await {
             let _ = conn.send(&datagram).await;
@@ -817,7 +918,7 @@ fn outbound(conn: Arc<dyn Conn + Send + Sync>) -> mpsc::UnboundedSender<Bytes> {
 struct PairWay {
     kind: PathKind,
     remote: IpAddr,
-    outbound: mpsc::UnboundedSender<Bytes>,
+    outbound: mpsc::Sender<Bytes>,
     conn: Arc<dyn Conn + Send + Sync>,
     agent: Closing,
 }
@@ -845,7 +946,7 @@ impl Way for PairWay {
     }
 
     fn send(&self, datagram: &[u8]) {
-        let _ = self.outbound.send(Bytes::copy_from_slice(datagram));
+        let _ = self.outbound.try_send(Bytes::copy_from_slice(datagram));
     }
 
     fn kind(&self) -> PathKind {
@@ -865,12 +966,12 @@ impl Way for PairWay {
 /// A selected pair as a host's way back to the client.
 struct PairReply {
     kind: PathKind,
-    outbound: mpsc::UnboundedSender<Bytes>,
+    outbound: mpsc::Sender<Bytes>,
 }
 
 impl Reply for PairReply {
     fn reply(&self, _: SocketAddr, datagram: &[u8]) -> io::Result<()> {
-        let _ = self.outbound.send(Bytes::copy_from_slice(datagram));
+        let _ = self.outbound.try_send(Bytes::copy_from_slice(datagram));
         Ok(())
     }
 
@@ -938,7 +1039,7 @@ mod tests {
     #[test]
     fn probes_rounds_of_distinct_unprivileged_ports() {
         let ip = "1.2.3.4".parse().unwrap();
-        let targets = probe_targets(ip);
+        let targets = probe_targets(ip, None);
         assert!(targets.len() >= (PROBE_ROUND - 1) * PROBE_ROUNDS);
         assert!(targets.iter().all(|target| target.ip() == ip && target.port() >= 1024 && target.port() != 4500));
         let mut round: Vec<u16> = targets[..PROBE_ROUND - 1].iter().map(SocketAddr::port).collect();
@@ -948,9 +1049,21 @@ mod tests {
     }
 
     #[test]
+    fn a_peer_with_a_block_of_ports_is_probed_there_first() {
+        assert_eq!(port_block(&[20_100, 20_500, 20_130, 20_900]), Some(19_877..=21_123));
+        assert_eq!(port_block(&[1030, 1040]), Some(1024..=2053));
+        assert_eq!(port_block(&[65_000, 65_100]), Some(64_077..=65_535));
+        assert_eq!(port_block(&[20_100, 30_000]), None);
+        assert_eq!(port_block(&[20_100]), None);
+        let targets = probe_targets("1.2.3.4".parse().unwrap(), Some(20_000..=22_046));
+        assert!(targets[..PROBE_ROUND].iter().all(|target| (20_000..=22_046).contains(&target.port())));
+        assert!(targets[PROBE_ROUND..].iter().any(|target| target.port() > 22_046));
+    }
+
+    #[test]
     fn encodes_and_parses_direct_dns_a_answers() {
-        let query = build_dns_a_query("stun.hitv.com.", 0x4242).unwrap();
-        assert!(build_dns_a_query("", 1).is_none());
+        let query = build_dns_query("stun.hitv.com.", 0x4242, false).unwrap();
+        assert!(build_dns_query("", 1, false).is_none());
 
         // Response carrying a Fake-IP A record, a CNAME with pointer compression, and then a real public A record.
         let mut reply = query.clone();
@@ -964,8 +1077,8 @@ mod tests {
         // Answer 3: Real A record 36.155.132.3.
         reply.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 36, 155, 132, 3]);
 
-        assert_eq!(parse_dns_a_response(&reply, 0x9999), None);
-        assert_eq!(parse_dns_a_response(&reply, 0x4242), Some(Ipv4Addr::new(36, 155, 132, 3)));
+        assert_eq!(parse_dns_response(&reply, 0x9999), None);
+        assert_eq!(parse_dns_response(&reply, 0x4242), Some(Ipv4Addr::new(36, 155, 132, 3).into()));
     }
 
     #[test]

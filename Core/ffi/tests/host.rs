@@ -4,14 +4,16 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use pinnace_core::cloudflare::{Ice, SignalBody, SignalMapping};
 use pinnace_core::wire::{Channel, UpdateStage};
 use pinnace_ffi::agents::{AgentError, AgentPlatform};
+use pinnace_ffi::cloudflare::{decode_signal, encode_signal};
 use pinnace_ffi::client::agents::{AgentConnections, AgentChange, AgentDevice, AgentDevices, AgentDial, AgentLink};
 use pinnace_ffi::client::paths::{HostPaths, PathSources};
 use pinnace_ffi::client::relay::{RelayClient, RelayListener};
 use pinnace_ffi::client::{ClientError, PathChoice};
 use pinnace_ffi::host::{
-    HostBridge, HostPlatform, HostReply, HostSession, HostTrust, HostVault, RelayHost, SessionError, SessionLink, BegunSession,
+    HostBridge, HostPlatform, HostReply, HostServers, HostSession, HostTrust, HostVault, RelayHost, SessionError, SessionLink, BegunSession,
     SessionViewers, UpdateReport,
 };
 use pinnace_ffi::trust::LoginPassword;
@@ -98,6 +100,7 @@ impl HostPlatform for Desk {
             locked: None,
             update: None,
             portholes: vec![],
+            servers: vec![],
         }
     }
     async fn is_on_account(&self, _: String) -> bool {
@@ -176,7 +179,8 @@ async fn host() -> Fixture {
     let trust = HostTrust::load(Arc::new(Nowhere), Arc::new(Login));
     let seen = Seen::default();
     let desk = Desk { viewers: SessionViewers::new(), seen: seen.clone() };
-    let host = RelayHost::new(identity.clone(), trust.clone(), Arc::new(Agents), Arc::new(desk));
+    let servers = HostServers::load(Arc::new(Nowhere));
+    let host = RelayHost::new(identity.clone(), trust.clone(), servers, Arc::new(Agents), Arc::new(desk));
     let listener = Listener::bind(identity.clone(), 0).await.unwrap();
     tokio::spawn({
         let listener = listener.clone();
@@ -355,6 +359,26 @@ async fn an_admitted_device_asks_without_a_session() {
     assert_eq!(decode_blob(preview.payload), Some(Blob::Preview { jpeg: vec![0xff, 0xd8] }));
 }
 
+/// The connection carries an offer and its answer as a mailbox does.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_is_answered_by_the_connection_itself() {
+    let host = host().await;
+    let phone = Device::paired(&host, "Phone").await;
+    let offer = Ice {
+        attempt: "a".repeat(32),
+        ufrag: "ufrag".into(),
+        pwd: "a password of its own".into(),
+        candidates: vec!["candidate:1 1 udp 1694498815 203.0.113.9 50000 typ srflx raddr 0.0.0.0 rport 0".into()],
+        nat: SignalMapping::Independent,
+    };
+    phone.send(ControlRequest::Signal(encode_signal(SignalBody::Offer(offer.clone())))).await;
+    let ControlResponse::Signal(signal) = phone.control().await else { panic!("the host answers") };
+    let Some(SignalBody::Answer(answer)) = decode_signal(signal) else { panic!("an answer") };
+    assert_eq!(answer.attempt, offer.attempt);
+    phone.send(ControlRequest::Signal("an offer in name only".into())).await;
+    assert!(phone.next().await.is_none());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn strangers_and_protocol_errors_end_the_connection() {
     let host = host().await;
@@ -390,6 +414,7 @@ impl AgentDevices for Saved {
             addresses: vec![SavedAddress { host: "127.0.0.1".into(), port: self.port }],
             tailscale: None,
             mailboxes: vec![],
+            servers: vec![],
             choice: PathChoice::Automatic,
         };
         let paths = HostPaths::new(self.identity.clone(), Some(self.host.clone()), sources).unwrap();

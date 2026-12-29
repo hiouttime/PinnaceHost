@@ -11,10 +11,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use pinnace_core::cloudflare::IceServerEntry;
 use pinnace_core::transport::PORT;
 use tokio::task::{JoinHandle, JoinSet};
 
-use super::afar::{self, OnStage};
+use super::afar::{self, Dial, OnStage};
 use super::mailbox::Mailbox;
 use super::{AfarStage, ClientError, PathChoice, Route, rank};
 use crate::{
@@ -24,6 +25,10 @@ use crate::{
 
 /// A look from afar waits this long first: a way nearby that answers in the meantime makes it unneeded.
 const AFAR_AFTER: Duration = Duration::from_millis(250);
+/// How long a connection goes by a way worse than a punched hole before it looks for a better one, twice as long after
+/// each look, and at most this long.
+const IMPROVE_AFTER: Duration = Duration::from_secs(10);
+const IMPROVE_EVERY: Duration = Duration::from_secs(300);
 /// How often `reach` checks whether its looks are still under way.
 const REACH_POLL: Duration = Duration::from_millis(200);
 
@@ -41,6 +46,9 @@ pub struct PathSources {
     /// The mailboxes ICE offers go through, to a host known by the host key.
     #[uniffi(default = [])]
     pub mailboxes: Vec<Arc<Mailbox>>,
+    /// The STUN and TURN servers of the person's own, as the host told them (`SavedDevice.servers`).
+    #[uniffi(default = [])]
+    pub servers: Vec<String>,
     /// Automatic tries every way. Punched and relayed try only from afar, with that kind of candidate. Tailnet tries only the Tailnet.
     pub choice: PathChoice,
 }
@@ -336,6 +344,11 @@ impl HostPaths {
         self.0.search(from_afar);
     }
 
+    /// `Inner::improve`, until the handle is aborted.
+    pub(super) fn improve(&self, connection: Arc<Mailbox>) -> JoinHandle<()> {
+        tokio::spawn(self.0.clone().improve(connection))
+    }
+
     pub(super) fn hold_afar(&self) -> AfarHold {
         self.0.hold_afar()
     }
@@ -428,6 +441,37 @@ impl Inner {
         Ok(())
     }
 
+    fn dial(&self, host_key: &str, sources: &PathSources, mailboxes: Vec<Arc<Mailbox>>, on_stage: OnStage) -> Dial {
+        Dial {
+            group: self.group.clone(),
+            host_key: host_key.to_owned(),
+            client_key: self.client_key.clone(),
+            mailboxes,
+            servers: sources.servers.iter().filter_map(|line| IceServerEntry::parse(line)).collect(),
+            on_stage,
+        }
+    }
+
+    /// Tries now and then for a way at least as good as a punched hole, by offers through `connection`, for as long as
+    /// the one it goes by is worse. What kept a hole from being punched, a carrier's limits or a mailbox too slow for
+    /// the NAT, may be gone by then; and the connection carries the answer in one round trip.
+    async fn improve(self: Arc<Self>, connection: Arc<Mailbox>) {
+        let mut wait = IMPROVE_AFTER;
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(IMPROVE_EVERY);
+            let sources = self.state().sources.clone();
+            let punched = rank(self.group.best()) <= rank(Some(PathKind::Punched));
+            if punched || under_way(&self.state().afar) || !sources.choice.includes(PathChoice::Punched) {
+                continue;
+            }
+            let Some(host_key) = &self.host_key else { return };
+            log::info!("{}: looking for a better way through the connection", self.name);
+            let dial = self.dial(host_key, &sources, vec![connection.clone()], Arc::new(|_, _, _| {}));
+            afar::join(dial, &[sources.choice]).await;
+        }
+    }
+
     fn record_stage(&self, attempt: PathChoice, stage: AfarStage, channels: Vec<String>) {
         let mut state = self.state();
         state.reached.insert(attempt, stage);
@@ -480,8 +524,8 @@ async fn look_afar(inner: Arc<Inner>, sources: PathSources) {
         let stage_inner = inner.clone();
         let on_stage: OnStage =
             Arc::new(move |attempt, stage, channels| stage_inner.record_stage(attempt, stage, channels));
-        let known =
-            afar::join(inner.group.clone(), host_key, &inner.client_key, &sources.mailboxes, &attempts, on_stage).await;
+        let dial = inner.dial(host_key, &sources, sources.mailboxes.clone(), on_stage);
+        let known = afar::join(dial, &attempts).await;
         inner.state().unknown_afar = !known;
     }
     inner.state().stage = None;

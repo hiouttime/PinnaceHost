@@ -282,6 +282,7 @@ fn tailnet_relay(node: Arc<Tailnet>, ip: &str, identity: Arc<Identity>) -> Optio
         addresses: Vec::new(),
         tailscale: Some(TailscaleSource { node, ip: Some(ip.to_owned()) }),
         mailboxes: Vec::new(),
+        servers: vec![],
         choice: PathChoice::Automatic,
     };
     let paths = HostPaths::new(identity, None, sources).ok()?;

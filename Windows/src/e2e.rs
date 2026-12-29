@@ -16,7 +16,7 @@ use pinnace_protocol::codec::{
     decode_response, decode_video_header,
 };
 use pinnace_ffi::{Connection, Frame, Identity, PathGroup};
-use pinnace_host_common::{Trust, Vault};
+use pinnace_host_common::{Servers, Trust, Vault};
 
 use crate::host::Pc;
 use crate::system::PasswordCheck;
@@ -101,7 +101,8 @@ async fn start_host() -> (Arc<Pc>, Arc<Trust>, String, u16) {
     let identity = pinnace_core::identity::Identity::generate().unwrap();
     let key = identity.key().to_owned();
     let trust = Trust::load(Arc::new(Nowhere), Arc::new(PasswordCheck(|password| password == PASSWORD)));
-    let host = Pc::new(key.clone(), Arc::clone(&trust), "Test PC".into(), "tester".into());
+    let servers = Servers::load(Arc::new(Nowhere));
+    let host = Pc::new(key.clone(), Arc::clone(&trust), servers, "Test PC".into(), "tester".into());
     let listener = pinnace_host_common::listen(&identity, 0).await.unwrap();
     let port = listener.local_addr().port();
     tokio::spawn(pinnace_host_common::serve(Arc::clone(&host), listener));

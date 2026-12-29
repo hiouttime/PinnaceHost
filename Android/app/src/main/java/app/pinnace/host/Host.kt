@@ -100,6 +100,9 @@ class Host(context: Context) {
     /** Finds out again what the network lets through. */
     fun probeNetwork() = send(JSONObject().put("command", "probe_network"))
 
+    /** Has the host map its NAT and relay with the STUN and TURN servers in [text], one to a line. */
+    fun setServers(text: String) = send(JSONObject().put("command", "set_servers").put("text", text))
+
     /** Signs in to Tailscale or the control [server], with [authKey] or else at the page the state then has. */
     fun tailscaleSignIn(server: String?, authKey: String?) =
         send(JSONObject().put("command", "tailscale_sign_in").putOpt("server", server).putOpt("auth_key", authKey))

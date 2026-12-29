@@ -479,6 +479,7 @@ mod tests {
                 locked: None,
                 update: None,
                 portholes: vec![],
+                servers: vec![],
             },
         }
     }

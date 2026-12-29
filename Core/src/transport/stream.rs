@@ -13,9 +13,9 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, client};
 
 use super::exits::Exit;
 use super::{
-    Accepted, Carrier, Connection, Error, Handoff, Link, Port, Preamble, QUEUE, Received, Route, Sender, Tasks,
-    UpdateRequest, UpdateStream, client_preamble, client_update_preamble, connection, host_preamble, read_frames,
-    take_in, write_frame,
+    Accepted, Carrier, Connection, Error, HANDSHAKE_TIMEOUT, Handoff, Link, Port, Preamble, QUEUE, Received, Route,
+    Sender, Tasks, UpdateRequest, UpdateStream, client_preamble, client_update_preamble, connection, host_preamble,
+    read_frames, take_in, tcp, write_frame,
 };
 use crate::tls::{SERVER_NAME, check_alpn, peer_key};
 use crate::wire::{Channel, Frame, Parts, Peer};
@@ -98,7 +98,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Handshake<S> {
 /// takes the video in and hides a slow link from `Sender::video_in_flight`, so the picture queues behind it. Best effort:
 /// a socket that refuses the option keeps the kernel's default buffer.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn limit_unsent(tcp: &TcpStream) {
+pub(crate) fn limit_unsent(tcp: &TcpStream) {
     const UNSENT_LIMIT: u32 = 32 * 1024;
     let _ = socket2::SockRef::from(tcp).set_tcp_notsent_lowat(UNSENT_LIMIT);
 }
@@ -106,7 +106,7 @@ fn limit_unsent(tcp: &TcpStream) {
 /// Apple has no safe setter for the option in the crates here, and this crate forbids unsafe code, so macOS and iOS
 /// keep the kernel's default unsent buffer.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn limit_unsent(_tcp: &TcpStream) {}
+pub(crate) fn limit_unsent(_tcp: &TcpStream) {}
 
 pub(super) async fn tcp_handshake(
     address: SocketAddr,
@@ -140,9 +140,27 @@ pub(super) async fn serve(listener: TcpListener, config: Arc<rustls::ServerConfi
         if tcp.local_addr().is_ok_and(|local| port.ignores(local.ip())) || tcp.set_nodelay(true).is_err() {
             continue;
         }
-        limit_unsent(&tcp);
-        tokio::spawn(take_in(accept_stream(tcp, address, config.clone()), handoff.clone()));
+        tokio::spawn(accept(tcp, address, config.clone(), handoff.clone(), port.clone()));
     }
+}
+
+/// Takes in one TCP client: a session of the stream carrier, or a way for the port's QUIC.
+async fn accept(
+    tcp: TcpStream,
+    address: SocketAddr,
+    config: Arc<rustls::ServerConfig>,
+    handoff: Handoff,
+    port: Arc<Port>,
+) -> Result<(), Error> {
+    let is_way = tokio::time::timeout(HANDSHAKE_TIMEOUT, tcp::is_way(&tcp))
+        .await
+        .map_err(|_| Error::HandshakeTimeout(HANDSHAKE_TIMEOUT))??;
+    if is_way {
+        tcp::serve(tcp, address, port, handoff.closed()).await;
+        return Ok(());
+    }
+    limit_unsent(&tcp);
+    take_in(accept_stream(tcp, address, config), handoff).await
 }
 
 fn start<S>(
