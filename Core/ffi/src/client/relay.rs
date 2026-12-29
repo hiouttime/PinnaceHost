@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use pinnace_protocol::video::units_fill;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::mailbox::{Exchange, Mailbox};
 use super::paths::{AfarHold, AfarProgress, HostPaths};
@@ -131,7 +131,7 @@ impl RelayClient {
                 let commands = commands.clone();
                 move |offer| drop(commands.send(Command::Request(offer)))
             }),
-            improving: None,
+            improving: JoinSet::new(),
             connection: None,
             outbox: None,
             news: None,
@@ -304,14 +304,6 @@ impl Drop for RelayClient {
     }
 }
 
-struct AbortOnDrop(JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// The relay's state, owned by its task. Every change to it happens there, in the order the commands came.
 struct Actor {
     paths: Arc<HostPaths>,
@@ -330,7 +322,7 @@ struct Actor {
     dial: Option<JoinHandle<()>>,
     /// The look for a better way through the connection itself, while a session runs, and its offer under way.
     exchange: Arc<Exchange>,
-    improving: Option<AbortOnDrop>,
+    improving: JoinSet<()>,
     connection: Option<Arc<Connection>>,
     /// The queue the frames leave through, drained in order by one task. `None` until connected.
     outbox: Option<UnboundedSender<Frame>>,
@@ -474,7 +466,7 @@ impl Actor {
         }
         if self.finds_afar {
             let through = Mailbox::connection(self.exchange.clone());
-            self.improving = Some(AbortOnDrop(self.paths.improve(through)));
+            self.improving.spawn(self.paths.improve(through));
         }
     }
 

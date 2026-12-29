@@ -337,9 +337,9 @@ impl HostPaths {
         self.0.search(from_afar);
     }
 
-    /// `Inner::improve`, until the handle is aborted.
-    pub(super) fn improve(&self, connection: Arc<Mailbox>) -> JoinHandle<()> {
-        tokio::spawn(self.0.clone().improve(connection))
+    /// `Inner::improve`, for as long as it is polled.
+    pub(super) fn improve(&self, connection: Arc<Mailbox>) -> impl Future<Output = ()> + use<> {
+        self.0.clone().improve(connection)
     }
 
     pub(super) fn hold_afar(&self) -> AfarHold {

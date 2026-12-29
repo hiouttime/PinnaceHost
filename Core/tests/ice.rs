@@ -23,8 +23,7 @@ fn control(payload: &[u8]) -> Frame {
 }
 
 /// A host and a client, each with a gathered agent over loopback, the candidates exchanged both ways but TCP's, which
-/// would race the pair. The host is told
-/// the client's mapping is `client_mapping` when given, its own otherwise.
+/// would race the pair. The host is told the client's mapping is `client_mapping` when given, its own otherwise.
 async fn gathered_pair(
     servers: &[IceServer],
     client_mapping: Option<Mapping>,

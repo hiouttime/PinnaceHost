@@ -8,8 +8,7 @@ use std::collections::HashSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::ops::RangeInclusive;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -33,10 +32,9 @@ use webrtc_ice::state::ConnectionState;
 use webrtc_ice::url::Url;
 use webrtc_util::Conn;
 
-use super::exits::{Exit, exits};
-use super::link::{bind_interface, is_fake_ip, is_public, is_usable_ip, mark_screen_sharing, physical_addresses};
+use super::exits::{Exit, exits, hold_to_link};
+use super::link::{is_fake_ip, is_public, is_usable_ip, mark_screen_sharing, physical_addresses};
 use super::{Connection, Error, Inbound, PathKind, Paths, Port, Reply, Sink, Way, tcp, turn};
-use crate::interfaces;
 
 /// How long the client checks pairs once it has the answer, when both ends have relay candidates.
 const ICE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -122,9 +120,9 @@ pub struct IceAgent {
     has_local_relay: bool,
     /// The sockets to dial the other end over TCP from, unless this agent relays, and what it listed to dial.
     openings: Vec<tcp::Opening>,
-    tcp_remotes: Mutex<Vec<tcp::Candidate>>,
+    tcp_remotes: Vec<tcp::Candidate>,
     /// Set once both ends have relay candidates (`add_pair` pairs relay only with relay).
-    can_relay: AtomicBool,
+    can_relay: bool,
 }
 
 impl IceAgent {
@@ -179,8 +177,8 @@ impl IceAgent {
             exit,
             has_local_relay,
             openings,
-            tcp_remotes: Mutex::default(),
-            can_relay: AtomicBool::new(false),
+            tcp_remotes: Vec::new(),
+            can_relay: false,
         })
     }
 
@@ -210,13 +208,12 @@ impl IceAgent {
     /// punch by birthday collision: the symmetric side sprays sockets toward the other's server-reflexive candidate,
     /// and the other side probes random ports (see `spray` and `probe_peer`). An attempt punches or relays, never
     /// both: the pair an agent selects is final, and it would settle for a relayed one while the probes still run.
-    pub async fn add_remote(&self, candidates: &[String], peer: Mapping) -> Result<(), Error> {
-        let (tcp, udp): (Vec<_>, Vec<_>) =
-            candidates.iter().map(|line| (tcp::Candidate::parse(line), line)).partition(|(tcp, _)| tcp.is_some());
-        *self.tcp_remotes.lock().unwrap_or_else(PoisonError::into_inner) = tcp.into_iter().filter_map(|(tcp, _)| tcp).collect();
-        let remotes = udp
-            .into_iter()
-            .map(|(_, candidate)| {
+    pub async fn add_remote(&mut self, candidates: &[String], peer: Mapping) -> Result<(), Error> {
+        self.tcp_remotes = candidates.iter().filter_map(|candidate| tcp::Candidate::parse(candidate)).collect();
+        let remotes = candidates
+            .iter()
+            .filter(|candidate| tcp::Candidate::parse(candidate).is_none())
+            .map(|candidate| {
                 let raw = candidate.strip_prefix("candidate:").unwrap_or(candidate);
                 Ok::<_, Error>(Arc::new(unmarshal_candidate(raw)?) as Arc<dyn Candidate + Send + Sync>)
             })
@@ -225,9 +222,7 @@ impl IceAgent {
         // with relay candidates alone, one without them with the rest alone.
         let remotes: Vec<_> =
             remotes.into_iter().filter(|remote| (remote.candidate_type() == CandidateType::Relay) == self.has_local_relay).collect();
-        if self.has_local_relay && !remotes.is_empty() {
-            self.can_relay.store(true, Ordering::Relaxed);
-        }
+        self.can_relay = self.has_local_relay && !remotes.is_empty();
         // In the order sent: the other side's first server-reflexive candidate is the one that probes.
         for remote in &remotes {
             self.agent.agent.add_remote_candidate_now(remote).await;
@@ -243,11 +238,7 @@ impl IceAgent {
     /// How long checks may run before the attempt is given up: longer with relay pairs, whose TURN permissions take
     /// a while.
     fn check_timeout(&self) -> Duration {
-        if self.can_relay.load(Ordering::Relaxed) { ICE_TIMEOUT } else { PUNCH_TIMEOUT }
-    }
-
-    fn tcp_remotes(&self) -> Vec<tcp::Candidate> {
-        std::mem::take(&mut *self.tcp_remotes.lock().unwrap_or_else(PoisonError::into_inner))
+        if self.can_relay { ICE_TIMEOUT } else { PUNCH_TIMEOUT }
     }
 
     /// The controlling side: checks until a pair is selected, then adds it to `paths` as a way to the host, named
@@ -260,7 +251,7 @@ impl IceAgent {
         remote_ufrag: String,
         remote_pwd: String,
     ) -> Result<bool, Error> {
-        let (openings, remotes) = (std::mem::take(&mut self.openings), self.tcp_remotes());
+        let (openings, remotes) = (std::mem::take(&mut self.openings), std::mem::take(&mut self.tcp_remotes));
         let mut tcp = JoinSet::new();
         tcp.spawn(tcp::join(openings, remotes, paths.clone(), label.clone(), PUNCH_TIMEOUT));
         let paired = self.join_pair(paths, label, remote_ufrag, remote_pwd).await;
@@ -300,7 +291,7 @@ impl IceAgent {
         port: Arc<Port>,
         listening: mpsc::Sender<Connection>,
     ) -> Result<String, Error> {
-        let (openings, remotes) = (std::mem::take(&mut self.openings), self.tcp_remotes());
+        let (openings, remotes) = (std::mem::take(&mut self.openings), std::mem::take(&mut self.tcp_remotes));
         let within = PUNCH_TIMEOUT + ANSWER_SLACK;
         let tcp = tokio::spawn(tcp::answer(openings, remotes, port.clone(), listening.clone(), within));
         let paired = self.answer_pair(remote_ufrag, remote_pwd, port, listening).await;
@@ -417,24 +408,17 @@ fn server_url(server: &IceServer) -> Result<Url, webrtc_ice::Error> {
 /// reaches the link's own subnet alone, as past it a NAT makes it a server-reflexive one (see `map_nat`), and an IPv6
 /// one takes the network that runs over its link.
 async fn gather_hosts(agent: &Agent, interfaces: &[(String, IpAddr)]) -> Result<Vec<String>, Error> {
-    let exits = exits(true);
     let mut hosts = Vec::with_capacity(interfaces.len());
     for (name, ip) in interfaces {
         let Ok(socket) = UdpSocket::bind(SocketAddr::new(*ip, 0)).await else { continue };
         mark_screen_sharing(&socket);
-        if !ip.is_loopback()
-            && let Some(index) = interfaces::index_of(name)
-        {
-            let _ = bind_interface(&socket, index, ip.is_ipv6());
+        if !ip.is_loopback() {
             #[cfg(target_os = "android")]
             super::link::keep_to_subnet(&socket, name, *ip);
-            if ip.is_ipv6()
-                && let Some(Err(error)) = exits.iter().find_map(|exit| match exit {
-                    Exit::Network(network) if network.link == *name => Some(network.hold(&socket)),
-                    _ => None,
-                })
+            if (ip.is_ipv6() || !cfg!(target_os = "android"))
+                && let Err(error) = hold_to_link(&socket, name, ip.is_ipv6())
             {
-                log::warn!("an IPv6 candidate can't be put on {name}: {error}");
+                log::warn!("a candidate can't be put on {name}: {error}");
             }
         }
         let port = socket.local_addr()?.port();
@@ -813,7 +797,7 @@ fn port_block(ports: &[u16]) -> Option<RangeInclusive<u16>> {
     let (min, max) = (*ports.iter().min()?, *ports.iter().max()?);
     let near = ports.len() > 1 && max - min < PORT_BLOCK;
     near.then(|| {
-        let from = (max - (PORT_BLOCK - 1).min(max)).max(*PROBE_PORTS.start());
+        let from = max.saturating_sub(PORT_BLOCK - 1).max(*PROBE_PORTS.start());
         from..=min.saturating_add(PORT_BLOCK - 1)
     })
 }

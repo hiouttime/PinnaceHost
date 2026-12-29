@@ -7,21 +7,20 @@ use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::Range;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf};
 use tokio::net::{TcpSocket, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
-use super::exits::{Exit, exits};
-use super::link::{bind_interface, is_public, mark_screen_sharing, physical_addresses, routed_addresses};
+use super::exits::{exits, hold_to_link};
+use super::link::{is_public, mark_screen_sharing, physical_addresses, routed_addresses};
 use super::port::FORGET;
 use super::stream::ShallowTcp;
 use super::{Connection, Inbound, MAX_UDP_PAYLOAD, PORT, PathKind, Paths, Port, Reply, Sink, Way};
-use crate::interfaces;
 
 /// Datagrams that may wait for the connection. QUIC takes one dropped past that for loss and slows down, where a longer
 /// queue would only make every datagram late.
@@ -36,13 +35,12 @@ const TLS_HANDSHAKE: u8 = 0x16;
 /// for good.
 const REDIAL: Range<u64> = 50..250;
 
-/// Whether a connection to port 5988 is a way, and not the stream carrier's. None is taken off it.
+/// Whether a connection to port 5988 is a way, and not the stream carrier's. Nothing is taken off it. One that closed
+/// without a byte counts as a way, which then ends at once.
 pub(super) async fn is_way(tcp: &TcpStream) -> io::Result<bool> {
     let mut first = [0];
-    match tcp.peek(&mut first).await? {
-        0 => Err(io::ErrorKind::UnexpectedEof.into()),
-        _ => Ok(first[0] != TLS_HANDSHAKE),
-    }
+    tcp.peek(&mut first).await?;
+    Ok(first[0] != TLS_HANDSHAKE)
 }
 
 /// A TCP candidate (RFC 6544 section 4.5), in the SDP form of section 11.
@@ -64,10 +62,10 @@ impl Candidate {
     }
 
     fn line(self) -> String {
-        // The preferences of RFC 6544 section 4.2, for whoever reads them: nothing here ranks by them.
-        let (foundation, priority, kind) = if self.passive { (1, 2_124_414_975, "passive") } else { (2, 2_120_220_671, "so") };
         let (ip, port) = (self.address.ip(), self.address.port());
-        format!("candidate:{foundation} 1 tcp {priority} {ip} {port} typ host tcptype {kind}")
+        let kind = if self.passive { "passive" } else { "so" };
+        // The form asks for a foundation and a priority, which nothing goes by.
+        format!("candidate:1 1 tcp 1 {ip} {port} typ host tcptype {kind}")
     }
 }
 
@@ -129,18 +127,7 @@ fn bind(link: &str, address: SocketAddr) -> io::Result<TcpSocket> {
     let socket = if v6 { TcpSocket::new_v6()? } else { TcpSocket::new_v4()? };
     mark_screen_sharing(&socket);
     socket.bind(address)?;
-    if !address.ip().is_loopback() {
-        if let Some(index) = interfaces::index_of(link) {
-            bind_interface(&socket, index, v6)?;
-        }
-        for exit in exits(v6) {
-            if let Exit::Network(network) = exit
-                && network.link == link
-            {
-                network.hold(&socket)?;
-            }
-        }
-    }
+    hold_to_link(&socket, link, v6)?;
     Ok(socket)
 }
 
@@ -261,14 +248,13 @@ async fn read_datagram(tcp: &mut BufReader<ReadHalf<ShallowTcp>>) -> Option<Byte
 struct TcpWay {
     remote: IpAddr,
     queue: mpsc::Sender<Bytes>,
-    /// Until the way starts receiving.
-    read: Mutex<Option<BufReader<ReadHalf<ShallowTcp>>>>,
+    read: Mutex<BufReader<ReadHalf<ShallowTcp>>>,
 }
 
 impl Way for TcpWay {
     fn receive(self: Arc<Self>, sink: Sink) -> Option<JoinHandle<()>> {
-        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner).take()?;
         Some(tokio::spawn(async move {
+            let mut read = self.read.lock().await;
             while let Some(datagram) = read_datagram(&mut read).await {
                 if !sink.deliver(datagram).await {
                     return;
@@ -316,7 +302,7 @@ impl Paths {
         let remote = tcp.peer_addr()?;
         let key = format!("tcp {remote} from {}", tcp.local_addr()?);
         let (read, queue) = split(tcp);
-        let way = TcpWay { remote: remote.ip(), queue, read: Mutex::new(Some(read)) };
+        let way = TcpWay { remote: remote.ip(), queue, read: Mutex::new(read) };
         let id = self.add(key, label, Arc::new(way), false);
         Ok(self.probed(id).await)
     }
@@ -325,6 +311,7 @@ impl Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::exits::Exit;
 
     #[test]
     fn candidates_are_read_as_they_are_written() {

@@ -526,8 +526,8 @@ impl IceAgent {
     /// Adds the other side's candidates, as `candidates` returned them, and its mapping, as `mapping` did.
     pub(crate) async fn add_remote(&self, candidates: Vec<String>, mapping: Mapping) -> Result<(), PinnaceError> {
         on_runtime(async {
-            let agent = self.agent.lock().await;
-            Ok(agent.as_ref().ok_or_else(used_agent)?.add_remote(&candidates, mapping).await?)
+            let mut agent = self.agent.lock().await;
+            Ok(agent.as_mut().ok_or_else(used_agent)?.add_remote(&candidates, mapping).await?)
         })
         .await
     }

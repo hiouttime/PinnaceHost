@@ -1,9 +1,9 @@
 //! Section 2: a client's ways to one host, and the one QUIC endpoint that runs over all of them. A way is a saved
-//! address, an ICE pair, a TCP connection or a Tailnet peer. Each is confirmed by a handshake of its own, with the host's pinned key, so
-//! an address another host answers at is never used. The first way confirmed carries the first connection. From then
-//! on every datagram of every connection goes over the best confirmed way: one confirmed later that ranks better takes
-//! over with the next datagram, and the host follows, as QUIC migrates a connection whose datagrams come from a new
-//! address. The connections see none of it: to quinn the host is at one made-up address.
+//! address, an ICE pair, a TCP connection or a Tailnet peer. Each is confirmed by a handshake of its own, with the
+//! host's pinned key, so an address another host answers at is never used. The first way confirmed carries the first
+//! connection. From then on every datagram of every connection goes over the best confirmed way: one confirmed later
+//! that ranks better takes over with the next datagram, and the host follows, as QUIC migrates a connection whose
+//! datagrams come from a new address. The connections see none of it: to quinn the host is at one made-up address.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt::{self, Debug, Formatter};

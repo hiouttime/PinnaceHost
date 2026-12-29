@@ -22,6 +22,7 @@ use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 use super::link::{
     AsSocket, bind_interface, links, mark_screen_sharing, network_changed, reach_neighbour, routed_addresses, routed_link,
 };
+use crate::interfaces::index_of;
 
 /// At most this many ways out are used, as each takes sockets of its own and is asked everything the others are.
 const MAX_EXITS: usize = 3;
@@ -124,6 +125,15 @@ fn in_order(mut physical: Vec<Exit>, routed: Option<&str>) -> Vec<Exit> {
     physical.insert(at, Exit::System);
     physical.truncate(MAX_EXITS);
     physical
+}
+
+/// Keeps `socket` to the link called `name`, whatever holds the system's route.
+pub(super) fn hold_to_link(socket: &impl AsSocket, name: &str, v6: bool) -> io::Result<()> {
+    if let Some(index) = index_of(name) {
+        bind_interface(socket, index, v6)?;
+    }
+    let networks = NETWORKS.read().unwrap_or_else(PoisonError::into_inner);
+    networks.iter().find(|network| network.link == name).map_or(Ok(()), |network| network.hold(socket))
 }
 
 #[derive(Debug, Clone, PartialEq)]

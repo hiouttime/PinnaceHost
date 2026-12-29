@@ -808,10 +808,9 @@ impl Agent {
                 };
                 let (client, relay_conn, rel_addr, rel_port) = match allocated {
                     Ok(allocated) => {
-                        by_udp.send_if_modified(|answered| {
-                            *answered |= url.proto == ProtoType::Udp;
-                            *answered
-                        });
+                        if url.proto == ProtoType::Udp {
+                            by_udp.send_replace(true);
+                        }
                         allocated
                     }
                     Err(err) => {

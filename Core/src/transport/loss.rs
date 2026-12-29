@@ -19,14 +19,7 @@ const ONE_RUN: Duration = Duration::from_millis(5);
 const RUNS: [u64; 5] = [1, 2, 4, 8, 16];
 
 /// How often what was lost is told, when anything was.
-const TELL_EVERY: Duration = Duration::from_secs(5);
-
-/// Loss above this share, of at least `LIMITED_PACKETS`, while no more than `LIMITED_QUEUE` waits on the path, looks
-/// like a carrier's rate limiter, which drops what is over its rate at once: a link that is merely narrow queues before
-/// it drops.
-const LIMITED_LOSS: f64 = 0.08;
-const LIMITED_PACKETS: u64 = 100;
-const LIMITED_QUEUE: Duration = Duration::from_millis(20);
+const TELL_EVERY: Duration = Duration::from_secs(10);
 
 /// What a connection lost. A packet that came so late that QUIC had given it up counts too.
 #[derive(Clone, Default)]
@@ -123,29 +116,16 @@ impl Controller for Counting {
     }
 }
 
-fn looks_limited(lost: u64, sent: u64, queue: Duration) -> bool {
-    sent >= LIMITED_PACKETS && lost as f64 > sent as f64 * LIMITED_LOSS && queue <= LIMITED_QUEUE
-}
-
 /// Tells what `connection` has lost since it began, whenever that grew, until it closes.
 pub(super) async fn tell(connection: quinn::Connection) {
-    let (mut told, mut sent) = (0, 0);
+    let mut told = 0;
     while connection.close_reason().is_none() {
         tokio::time::sleep(TELL_EVERY).await;
         let path = connection.stats().path;
-        let (lost_now, sent_now) = (path.lost_packets - told, path.sent_packets - sent);
-        (told, sent) = (path.lost_packets, path.sent_packets);
-        if lost_now == 0 {
+        if path.lost_packets == told {
             continue;
         }
-        let queue = connection.rtt().saturating_sub(connection.min_rtt());
-        if looks_limited(lost_now, sent_now, queue) {
-            log::warn!(
-                "the path looks rate-limited: lost {lost_now} of {sent_now} packets in {} s with {} ms queued",
-                TELL_EVERY.as_secs(),
-                queue.as_millis()
-            );
-        }
+        told = path.lost_packets;
         let Ok(counting) = connection.congestion_state().into_any().downcast::<Counting>() else { return };
         let mut losses = counting.losses;
         losses.close(counting.packet);
@@ -166,16 +146,6 @@ mod tests {
     use quinn::congestion::BbrConfig;
 
     use super::*;
-
-    #[test]
-    fn a_limiter_drops_without_a_queue() {
-        let ms = Duration::from_millis;
-        assert!(looks_limited(450, 1000, ms(1)));
-        // A narrow link, a stray loss, and too few packets to tell.
-        assert!(!looks_limited(450, 1000, ms(75)));
-        assert!(!looks_limited(20, 1000, ms(1)));
-        assert!(!looks_limited(30, 60, ms(1)));
-    }
 
     #[test]
     fn a_run_told_in_two_parts_is_one() {

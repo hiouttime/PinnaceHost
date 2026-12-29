@@ -43,8 +43,6 @@ pub(crate) const DEFAULT_PRFLX_ACCEPTANCE_MIN_WAIT: Duration = Duration::from_mi
 /// Wait time before nominating a relay candidate.
 pub(crate) const DEFAULT_RELAY_ACCEPTANCE_MIN_WAIT: Duration = Duration::from_millis(2000);
 
-/// Max binding request before considering a pair failed.
-
 /// The number of bytes that can be buffered before we start to error.
 pub(crate) const MAX_BUFFER_SIZE: usize = 1000 * 1000; // 1MB
 
@@ -62,8 +60,6 @@ pub(crate) fn default_candidate_types() -> Vec<CandidateType> {
 pub type InterfaceFilterFn = Box<dyn (Fn(&str) -> bool) + Send + Sync>;
 pub type IpFilterFn = Box<dyn (Fn(IpAddr) -> bool) + Send + Sync>;
 
-/// Collects the arguments to `ice::Agent` construction into a single structure, for
-/// future-proofness of the interface.
 /// Connects to a TURN server over TCP, and TLS for `turns:`: a socket that sends and receives whole TURN messages.
 pub type RelayDialer = Arc<
     dyn Fn(
@@ -78,6 +74,8 @@ pub type RelayDialer = Arc<
         + Sync,
 >;
 
+/// Collects the arguments to `ice::Agent` construction into a single structure, for
+/// future-proofness of the interface.
 #[derive(Default)]
 pub struct AgentConfig {
     pub urls: Vec<Url>,
@@ -127,6 +125,7 @@ pub struct AgentConfig {
     /// Controls how often our internal task loop runs when in the connecting state.
     /// Only useful for testing.
     pub check_interval: Duration,
+
     pub is_controlling: bool,
 
     /// lite agents do not perform connectivity check and only provide host candidates.
