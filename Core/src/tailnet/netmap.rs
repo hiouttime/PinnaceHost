@@ -38,6 +38,7 @@ impl TailnetNode {
             }
             tokio::select! {
                 () = tokio::time::sleep(backoff) => {}
+                () = self.netmap_wanted.notified() => {}
                 _ = closed.changed() => if *closed.borrow() { return },
             }
             backoff = (backoff * 2).min(Duration::from_secs(15));

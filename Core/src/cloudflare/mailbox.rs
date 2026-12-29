@@ -101,6 +101,15 @@ pub struct ListedHost {
     pub online: bool,
 }
 
+impl ListedHost {
+    /// The host in a `row`, or nil when it can't be read.
+    fn read(row: serde_json::Value) -> Option<Self> {
+        let row: HostRow = serde_json::from_value(row).ok()?;
+        let addresses = serde_json::from_str(&row.addresses).ok()?;
+        Some(ListedHost { key: row.key, name: row.name, addresses, online: row.age <= STALE_AFTER.as_secs() as i64 })
+    }
+}
+
 /// The mailbox: the database, in the account it is in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mailbox {
@@ -141,6 +150,7 @@ struct HostRow {
 impl Mailbox {
     pub const DATABASE_NAME: &str = "pinnace";
 
+    /// Makes the tables, the hosts' anew: every host there writes its row again within a `HEARTBEAT`.
     pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS signal (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   recipient TEXT NOT NULL,
@@ -150,7 +160,8 @@ impl Mailbox {
 );
 CREATE INDEX IF NOT EXISTS signal_recipient ON signal (recipient);
 CREATE INDEX IF NOT EXISTS signal_created ON signal (created);
-CREATE TABLE IF NOT EXISTS host (
+DROP TABLE IF EXISTS host;
+CREATE TABLE host (
   key TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   addresses TEXT NOT NULL,
@@ -208,9 +219,9 @@ CREATE TABLE IF NOT EXISTS host (
     }
 
     /// Lists `host` as one phones can ask through the mailbox, with the STUN and TURN servers they may use to reach it,
-    /// making the tables first when there are none: a host does this when it starts remote access, every hour after
-    /// with fresh TURN credentials, and every `HEARTBEAT` between, so its row follows its name and addresses and its
-    /// `seen` says it still answers.
+    /// making the tables first when there are none or the hosts' has an older structure: a host does this when it
+    /// starts remote access, every hour after with fresh TURN credentials, and every `HEARTBEAT` between, so its row
+    /// follows its name and addresses and its `seen` says it still answers.
     pub async fn register(&self, host: &AccountHost, ice_servers: &[IceServerEntry], api: &Api) -> Result<(), Error> {
         let addresses: Vec<&String> = host.addresses.iter().take(3).collect();
         let params = [
@@ -222,7 +233,8 @@ CREATE TABLE IF NOT EXISTS host (
         let insert = "INSERT INTO host (key, name, addresses, iceServers, seen) VALUES (?1, ?2, ?3, ?4, unixepoch()) ON CONFLICT (key) DO UPDATE SET \
                       name = excluded.name, addresses = excluded.addresses, iceServers = excluded.iceServers, seen = excluded.seen";
         match api.query::<IgnoredAny>(insert, &params, &self.database, &self.account).await {
-            Err(Error::Denied(reason)) if reason.to_lowercase().contains("no such table") => {
+            // D1 has no `PRAGMA user_version` to keep the structure's version in, so the refusal is what tells.
+            Err(Error::Denied(reason)) if reason.contains("no such table") || reason.contains("has no column named") => {
                 let _: Vec<IgnoredAny> = api.query(Self::SCHEMA, &[], &self.database, &self.account).await?;
                 let _: Vec<IgnoredAny> = api.query(insert, &params, &self.database, &self.account).await?;
                 Ok(())
@@ -254,17 +266,10 @@ CREATE TABLE IF NOT EXISTS host (
     /// The hosts that can be asked through the mailbox, with whether each wrote its heartbeat within `STALE_AFTER`,
     /// leaving out a row that can't be read.
     pub async fn hosts(&self, api: &Api) -> Result<Vec<ListedHost>, Error> {
-        let rows: Vec<HostRow> = api
+        let rows: Vec<serde_json::Value> = api
             .query("SELECT key, name, addresses, unixepoch() - seen AS age FROM host", &[], &self.database, &self.account)
             .await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| {
-                let addresses = serde_json::from_str(&row.addresses).ok()?;
-                let online = row.age <= STALE_AFTER.as_secs() as i64;
-                Some(ListedHost { key: row.key, name: row.name, addresses, online })
-            })
-            .collect())
+        Ok(rows.into_iter().filter_map(ListedHost::read).collect())
     }
 }
 
@@ -294,5 +299,17 @@ mod tests {
         assert!(row(r#"{"type":"hello","attempt":"a","ufrag":"u","pwd":"p","candidates":[],"nat":"unknown"}"#).envelope().is_none());
         assert!(row(r#"{"type":"offer","attempt":"a","ufrag":"u","pwd":"p","candidates":[]}"#).envelope().is_none());
         assert!(row(r#"{"type":"offer","attempt":"a","ufrag":"u","pwd":"p","candidates":[],"nat":"unknown"}"#).envelope().is_some());
+    }
+
+    #[test]
+    fn a_host_is_online_by_its_age_and_left_out_when_its_row_cannot_be_read() {
+        let online = |addresses: &str, age: serde_json::Value| {
+            let row = serde_json::json!({ "key": "k", "name": "n", "addresses": addresses, "age": age });
+            ListedHost::read(row).map(|host| host.online)
+        };
+        assert_eq!(online("[]", 180.into()), Some(true));
+        assert_eq!(online("[]", 181.into()), Some(false));
+        assert_eq!(online("a.local", 0.into()), None);
+        assert_eq!(online("[]", serde_json::Value::Null), None);
     }
 }

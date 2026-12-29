@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import IOKit
 import Network
 import OpenDirectory
 import PinnaceHostKit
@@ -45,6 +46,14 @@ nonisolated enum LocalMac {
   /// This Mac's name, as in its Sharing settings.
   static var name: String {
     SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
+  }
+
+  /// This Mac's hardware UUID, the same whatever its name or key, so a new key isn't taken for another Mac.
+  static var machine: String? {
+    let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+    defer { IOObjectRelease(service) }
+    return IORegistryEntryCreateCFProperty(service, "IOPlatformUUID" as CFString, kCFAllocatorDefault, 0)?
+      .takeRetainedValue() as? String
   }
 
   /// This Mac's name on its own network, such as `studio.local`, which follows it as its IP address changes.

@@ -751,6 +751,27 @@ async fn udp_lane_replaces_defunct_socket_and_backs_off_repeated_failures() {
 }
 
 #[tokio::test]
+async fn a_dial_ends_the_pause_between_tries_at_the_control_server() {
+    // A control server that hangs up on every try.
+    let control = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let url = format!("http://{}", control.local_addr().unwrap());
+    let node = TailnetNode::new(TailnetState::new(Some(&url), "phone", ""), [vec![None], vec![None]]).unwrap();
+    let looping = Arc::clone(&node);
+    node.lock_tasks().push(tokio::spawn(async move { looping.run_control_loop().await }));
+    for _ in 0..2 {
+        drop(control.accept().await.unwrap());
+    }
+
+    // The next try is two seconds away, but a dial needs the netmap now.
+    let paths = Paths::new(tls::client_config(&Identity::generate().unwrap(), AcceptedKeys::Any).unwrap()).unwrap();
+    let dialing = Arc::clone(&node);
+    let dial = tokio::spawn(async move { dialing.join(&paths, None, None, "tailnet").await });
+    tokio::time::timeout(Duration::from_secs(1), control.accept()).await.expect("it tries at once").unwrap();
+    dial.abort();
+    node.close();
+}
+
+#[tokio::test]
 async fn a_lane_for_another_way_out_follows_the_ones_there_are() {
     use super::overlay::UdpLane;
     use crate::transport::{Exit, Network};

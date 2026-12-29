@@ -317,6 +317,7 @@ impl CloudflareSession {
                 name: host.name,
                 addresses: host.addresses,
                 kind: None,
+                machine: None,
                 online: host.online,
             })
             .collect())

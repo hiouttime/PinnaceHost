@@ -209,6 +209,8 @@ pub struct TailnetNode {
     derp_ev_tx: mpsc::Sender<DerpEvent>,
     map_update_notify: Notify,
     netmap_ready: Notify,
+    /// A dial waits for the netmap: the control loop tries again at once, rather than after its pause.
+    netmap_wanted: Notify,
     /// Asks for the DERP regions to be measured again, as the netmap or the network changed.
     netcheck_notify: Notify,
     /// STUN answers the data plane received, for the measuring round that sent the requests.
@@ -272,6 +274,7 @@ impl TailnetNode {
             derp_ev_tx,
             map_update_notify: Notify::new(),
             netmap_ready: Notify::new(),
+            netmap_wanted: Notify::new(),
             netcheck_notify: Notify::new(),
             stun_tx,
             status_tx: watch::Sender::new(status),

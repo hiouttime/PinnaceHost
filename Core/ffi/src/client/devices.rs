@@ -33,6 +33,8 @@ pub struct SavedDevice {
     pub host_key: Option<String>,
     /// The key it advertised before pairing, trusted for nothing but telling whether two entries are one host.
     pub hint_key: Option<String>,
+    /// The machine an account said `host_key` belongs to, which finds this entry again once that machine has a new key.
+    pub machine: Option<String>,
     /// The person typed `addresses`, so what the accounts list doesn't replace them.
     pub custom_addresses: bool,
     /// The name the host gives itself.
@@ -80,6 +82,7 @@ impl SavedDevice {
     fn of(host: AccountHost) -> Self {
         let mut device = new_device(String::new(), addresses(&host.addresses), None, given(&host.name), host.kind);
         device.host_key = Some(host.key);
+        device.machine = host.machine;
         device
     }
 
@@ -90,6 +93,7 @@ impl SavedDevice {
         }
         self.mac_name = self.mac_name.take().or(other.mac_name);
         self.kind = self.kind.or(other.kind);
+        self.machine = self.machine.take().or(other.machine);
         self.agent_providers = self.agent_providers.take().or(other.agent_providers);
         self.custom_addresses |= other.custom_addresses;
         for address in other.addresses {
@@ -100,6 +104,10 @@ impl SavedDevice {
     }
 
     fn pin(&mut self, key: String) {
+        // Another key may be another machine's, until an account says whose it is.
+        if self.host_key.as_ref() != Some(&key) {
+            self.machine = None;
+        }
         self.host_key = Some(key);
         self.hint_key = None;
     }
@@ -132,6 +140,7 @@ pub fn new_device(
         addresses,
         host_key: None,
         hint_key,
+        machine: None,
         custom_addresses: false,
         mac_name,
         kind,
@@ -287,6 +296,8 @@ pub struct AccountHost {
     pub addresses: Vec<String>,
     /// What it is, where the account says so.
     pub kind: Option<DeviceKind>,
+    /// The machine it runs on, the same whatever its key. Only iCloud says so, where nobody but the person can write.
+    pub machine: Option<String>,
     /// It has shown itself there lately.
     pub online: bool,
 }
@@ -474,7 +485,9 @@ impl DeviceList {
     }
 
     /// Saves each host an account lists, or brings the one already saved up to date. With `replaces_addresses`, those of
-    /// a host that is online replace the ones the person didn't type; else they only fill in where there are none.
+    /// a host that is online replace the ones the person didn't type; else they only fill in where there are none. A
+    /// machine with a new key stays the one entry it was, and a host that isn't online is never added, as it may be a
+    /// machine's old key.
     pub fn add_account_hosts(&self, hosts: Vec<AccountHost>, replaces_addresses: bool) {
         self.change(|contents| {
             for host in hosts {
@@ -486,9 +499,14 @@ impl DeviceList {
                 let index = devices
                     .iter()
                     .position(|device| device.host_key.as_ref() == Some(&host.key))
+                    .or_else(|| {
+                        devices.iter().position(|device| device.machine.is_some() && device.machine == host.machine)
+                    })
                     .or_else(|| devices.iter().position(|device| device.may_be(&host, &addresses)));
                 let Some(index) = index else {
-                    devices.push(SavedDevice::of(host));
+                    if host.online {
+                        devices.push(SavedDevice::of(host));
+                    }
                     continue;
                 };
                 let device = &mut devices[index];
@@ -499,6 +517,11 @@ impl DeviceList {
                 device.mac_name = given(&host.name).or(device.mac_name.take());
                 device.kind = device.kind.or(host.kind);
                 device.pin(host.key);
+                let Some(machine) = host.machine else { continue };
+                device.machine = Some(machine.clone());
+                let id = device.id.clone();
+                // Another account may have listed the new key first, as an entry of its own.
+                self.fold(contents, &id, |device| device.machine.as_ref() == Some(&machine));
             }
         });
     }
@@ -569,22 +592,28 @@ impl DeviceList {
         });
     }
 
-    /// Gives the device `id` its proven `key`. Any other entry with that key was the same host all along: `id` stays, for
-    /// the session running to it, and takes in the other, and its place if that was higher.
+    /// Gives the device `id` its proven `key`, and folds any other entry with that key into it.
     fn pin(&self, contents: &mut Contents, key: String, id: &str) {
         if contents.local.as_ref() == Some(&key) {
             return self.drop_where(contents, |device| device.id == id);
         }
-        let Some(mut index) = contents.devices.iter().position(|device| device.id == id) else { return };
+        let Some(device) = contents.find_mut(id) else { return };
+        device.pin(key.clone());
         contents.deleted.remove(&key);
+        self.fold(contents, id, |device| device.host_key.as_ref() == Some(&key));
+    }
+
+    /// Every other entry that `is_same` finds was the same host as the device `id` all along: `id` stays, for the session
+    /// running to it, and takes in the others, and the place of one that was higher.
+    fn fold(&self, contents: &mut Contents, id: &str, is_same: impl Fn(&SavedDevice) -> bool) {
+        let Some(mut index) = contents.devices.iter().position(|device| device.id == id) else { return };
         let mut kept = contents.devices.remove(index);
-        while let Some(other) = contents.devices.iter().position(|device| device.host_key.as_ref() == Some(&key)) {
+        while let Some(other) = contents.devices.iter().position(&is_same) {
             let dropped = contents.devices.remove(other);
-            index = if other < index { other } else { index };
+            index = index.min(other);
             self.passwords.merge(dropped.id.clone(), id.to_owned());
             kept.absorb(dropped);
         }
-        kept.pin(key);
         contents.devices.insert(index, kept);
     }
 }
@@ -644,7 +673,8 @@ mod tests {
 
     fn host(key: &str, name: &str, addresses: &[&str]) -> AccountHost {
         let addresses = addresses.iter().map(|&address| address.into()).collect();
-        AccountHost { key: key.into(), name: name.into(), addresses, kind: Some(DeviceKind::Mac), online: true }
+        let kind = Some(DeviceKind::Mac);
+        AccountHost { key: key.into(), name: name.into(), addresses, kind, machine: None, online: true }
     }
 
     fn ids(list: &DeviceList) -> Vec<String> {
@@ -732,6 +762,41 @@ mod tests {
         assert_eq!(devices[1].addresses, [at("mine")]);
         assert_eq!(devices[2].host_key.as_deref(), Some("u"));
         assert_eq!(devices.len(), 3);
+    }
+
+    #[test]
+    fn a_machine_with_a_new_key_stays_one_entry() {
+        let (list, passwords) = list(vec![SavedDevice { name: "Desk".into(), ..device("a", "a.local", Some("1")) }]);
+        let on_icloud = |key: &str| {
+            let host = AccountHost { machine: Some("m".into()), ..host(key, "Studio", &["a.local"]) };
+            list.add_account_hosts(vec![host], true);
+        };
+        on_icloud("1");
+        on_icloud("2");
+        assert_eq!(ids(&list), ["a"]);
+        assert_eq!(list.devices()[0].host_key.as_deref(), Some("2"));
+        // Tailscale lists the next key before iCloud says whose it is.
+        list.add_account_hosts(vec![host("3", "Studio", &["100.64.0.1"])], false);
+        assert_eq!(list.devices().len(), 2);
+        on_icloud("3");
+        let devices = list.devices();
+        assert_eq!(devices.len(), 1);
+        assert_eq!((devices[0].name.as_str(), devices[0].host_key.as_deref()), ("Desk", Some("3")));
+        assert_eq!(*passwords.0.lock().unwrap(), [format!("a to {}", devices[0].id)]);
+        // Cloudflare still has the row of an old key.
+        list.add_account_hosts(vec![AccountHost { online: false, ..host("1", "Studio", &["a.local"]) }], true);
+        assert_eq!(list.devices().len(), 1);
+    }
+
+    #[test]
+    fn an_entry_paired_with_another_machine_stays_with_it() {
+        let (list, _) = list(vec![device("a", "a.local", None)]);
+        let on_icloud = || vec![AccountHost { machine: Some("m".into()), ..host("1", "Studio", &["a.local"]) }];
+        list.add_account_hosts(on_icloud(), true);
+        list.set_host_key("2".into(), "a".into());
+        list.add_account_hosts(on_icloud(), true);
+        let keys: Vec<_> = list.devices().into_iter().filter_map(|device| device.host_key).collect();
+        assert_eq!(keys, ["2", "1"]);
     }
 
     #[test]

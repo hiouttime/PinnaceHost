@@ -67,7 +67,13 @@ final class DeviceTrust {
         self?.refresh()
       }
     }
-    Task { await syncAccount() }
+    // Again every day, or a Mac that stays on with nothing changing would be deleted from the account as gone.
+    Task { [weak self] in
+      while self != nil {
+        await self?.syncAccount()
+        try? await Task.sleep(for: .seconds(DeviceDirectory.heartbeat))
+      }
+    }
     watchForChanges()
   }
 
@@ -157,7 +163,8 @@ final class DeviceTrust {
       repeat {
         needsResync = false
         let own = DeviceDirectory.Entry(
-          key: identity.key(), role: .host, name: LocalMac.name, addresses: LocalMac.addresses, kind: .mac
+          key: identity.key(), role: .host, name: LocalMac.name, addresses: LocalMac.addresses, kind: .mac,
+          machine: LocalMac.machine
         )
         do {
           let listed = try await directory.sync(publishing: own)

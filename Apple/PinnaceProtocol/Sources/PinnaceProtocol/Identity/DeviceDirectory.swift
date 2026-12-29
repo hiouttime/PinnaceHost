@@ -60,6 +60,11 @@ extension CKDatabase {
 /// The devices on one iCloud account that run Pinnace, kept in the account's private CloudKit database. Devices listed
 /// there trust each other without asking: only the account's owner can write to it, and only apps signed by the team
 /// that owns the container can read it.
+///
+/// Each device writes its record again every `heartbeat`, and any device deletes the records of those that no longer do,
+/// as when Pinnace was removed. When a record was last written is CloudKit's own word (`modificationDate`), compared only
+/// with that of other records, so a device whose clock is wrong deletes nothing. A host whose key changed deletes the
+/// records of its old keys at once: only it knows they were its own.
 public actor DeviceDirectory {
   public enum Role: String, Codable, Sendable {
     case host, client
@@ -74,33 +79,45 @@ public actor DeviceDirectory {
     /// such as `studio.local`, then its IP addresses there. Empty for a client.
     public var addresses: [String]
     public var kind: DeviceKind
+    /// The machine a host runs on, the same whatever its key; nil for a client.
+    public var machine: String?
 
-    public init(key: String, role: Role, name: String, addresses: [String], kind: DeviceKind = .iphone) {
+    public init(
+      key: String, role: Role, name: String, addresses: [String], kind: DeviceKind = .iphone, machine: String? = nil
+    ) {
       self.key = key
       self.role = role
       self.name = name
       self.addresses = addresses
       self.kind = kind
+      self.machine = machine
     }
 
     public var accountHost: AccountHost? {
-      role == .host ? AccountHost(key: key, name: name, addresses: addresses, kind: kind, online: true) : nil
+      guard role == .host else { return nil }
+      return AccountHost(key: key, name: name, addresses: addresses, kind: kind, machine: machine, online: true)
     }
   }
 
+  /// How often, in seconds, a device writes its record again with nothing new in it. Each write wakes the account's other
+  /// devices with a push, so far less often than a host's row in the Cloudflare mailbox.
+  public static let heartbeat: TimeInterval = 86_400
+  /// How long before the newest record one was last written for its device to be gone.
+  private static let staleAfter = 7 * heartbeat
   private static let zone = CKRecordZone.ID(zoneName: "Devices")
   private static let subscriptionPrefix = "pinnace.devices"
   private static var subscriptionID: String { "\(subscriptionPrefix).\(Bundle.main.bundleIdentifier ?? "app")" }
   private let database: CKDatabase
   private var zoneReady = false
   private var subscribed = false
-  /// This device as it was last listed, so it is written again only when something about it changed.
+  /// This device as it was last listed, so it is written again only when something about it changed or a heartbeat is due.
   private var published: Entry?
   /// When `published` was last written, which the panels show.
   private var publishedAt: Date?
   /// Cached zone state for incremental `recordZoneChanges(inZoneWith:since:)` fetches.
   private var changeToken: CKServerChangeToken?
-  private var entriesByKey: [String: Entry] = [:]
+  /// The devices by their keys, with when CloudKit last took each one's record.
+  private var listed: [String: (entry: Entry, seen: Date)] = [:]
 
   /// `containerIdentifier` has to be among the app's entitlements, or CloudKit ends the app.
   public init(containerIdentifier: String) {
@@ -136,9 +153,9 @@ public actor DeviceDirectory {
     subscribed = true
   }
 
-  /// Publishes `own` when changed and reads the devices on the account, with the changes since the last
-  /// `CKServerChangeToken`. Both run at once, so a launch waits for one round trip to CloudKit rather than two. Also
-  /// returns when `own` was last published, which the panels show.
+  /// Publishes `own` when changed or due and reads the devices on the account, with the changes since the last
+  /// `CKServerChangeToken`. Both run at once, so a launch waits for one round trip to CloudKit rather than two. Then
+  /// deletes the devices that are gone. Also returns when `own` was last published, which the panels show.
   public func sync(publishing own: Entry) async throws -> (entries: [Entry], publishedAt: Date?) {
     let config = CKOperation.Configuration()
     config.qualityOfService = .userInitiated
@@ -150,16 +167,26 @@ public actor DeviceDirectory {
   private func syncConfigured(
     publishing own: Entry, db: CKDatabase
   ) async throws -> (entries: [Entry], publishedAt: Date?) {
-    async let written: Void = publishIfChanged(own, to: db)
+    async let written: Void = publishIfDue(own, to: db)
     async let read: Void = fetchChanges(from: db)
     _ = try await (written, read)
     // A read that ran before the write may not list it yet.
-    entriesByKey[own.key] = own
-    return (entriesByKey.values.sorted { $0.key < $1.key }, publishedAt)
+    listed[own.key, default: (own, .distantPast)].entry = own
+    let newest = listed.values.map(\.seen).max() ?? .distantPast
+    let gone = listed.filter { key, device in
+      let isOwnOldKey = own.machine != nil && device.entry.machine == own.machine
+      return key != own.key && (isOwnOldKey || device.seen < newest - Self.staleAfter)
+    }.map(\.key)
+    if !gone.isEmpty {
+      gone.forEach { listed[$0] = nil }
+      // One that can't be deleted now is read, and deleted, again at the next launch.
+      _ = try? await db.modifyRecords(saving: [], deleting: gone.map { CKRecord.ID(recordName: $0, zoneID: Self.zone) })
+    }
+    return (listed.values.map(\.entry).sorted { $0.key < $1.key }, publishedAt)
   }
 
-  private func publishIfChanged(_ own: Entry, to db: CKDatabase) async throws {
-    guard own != published else { return }
+  private func publishIfDue(_ own: Entry, to db: CKDatabase) async throws {
+    if own == published, let publishedAt, publishedAt + Self.heartbeat > .now { return }
     try await publish(own, to: db)
     published = own
     publishedAt = .now
@@ -172,7 +199,7 @@ public actor DeviceDirectory {
     } catch let error as CKError where error.code == .zoneNotFound {
       zoneReady = false
       changeToken = nil
-      entriesByKey.removeAll()
+      listed.removeAll()
       try await ensureZone(in: db)
       try await db.saveRecords([Self.makeRecord(for: own)])
     }
@@ -184,6 +211,7 @@ public actor DeviceDirectory {
     record["name"] = own.name
     record["addresses"] = own.addresses
     record["kind"] = own.kind.tag
+    record["machine"] = own.machine
     return record
   }
 
@@ -198,13 +226,13 @@ public actor DeviceDirectory {
       try await pullZoneChanges(from: db)
     } catch let error as CKError where error.code == .changeTokenExpired {
       changeToken = nil
-      entriesByKey.removeAll()
+      listed.removeAll()
       try await pullZoneChanges(from: db)
     } catch let error as CKError where error.code == .zoneNotFound {
       zoneReady = false
       published = nil
       changeToken = nil
-      entriesByKey.removeAll()
+      listed.removeAll()
     }
   }
 
@@ -214,20 +242,22 @@ public actor DeviceDirectory {
     while moreComing {
       let changes = try await db.recordZoneChanges(inZoneWith: Self.zone, since: token)
       for deletion in changes.deletions {
-        entriesByKey.removeValue(forKey: deletion.recordID.recordName)
+        listed[deletion.recordID.recordName] = nil
       }
       for (id, result) in changes.modificationResultsByID {
-        guard let record = try? result.get().record,
+        guard let record = try? result.get().record, let seen = record.modificationDate,
               let role = (record["role"] as? String).flatMap(Role.init),
               let kind = (record["kind"] as? String).flatMap(DeviceKind.init(tag:))
         else { continue }
-        entriesByKey[id.recordName] = Entry(
+        let entry = Entry(
           key: id.recordName,
           role: role,
           name: record["name"] as? String ?? "",
           addresses: record["addresses"] as? [String] ?? [],
-          kind: kind
+          kind: kind,
+          machine: record["machine"] as? String
         )
+        listed[id.recordName] = (entry, seen)
       }
       token = changes.changeToken
       moreComing = changes.moreComing

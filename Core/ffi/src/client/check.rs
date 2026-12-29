@@ -244,7 +244,7 @@ async fn account_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<Account
         }
         _ => return None,
     };
-    Some(AccountHost { key, name, addresses: vec![peer.ip.clone()], kind: Some(kind), online: true })
+    Some(AccountHost { key, name, addresses: vec![peer.ip.clone()], kind: Some(kind), machine: None, online: true })
 }
 
 async fn pairing_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<NearbyHost> {

@@ -94,6 +94,7 @@ impl TailnetNode {
         if self.status_tx.borrow().connected {
             return;
         }
+        self.netmap_wanted.notify_one();
         if tokio::time::timeout(NETMAP_READY_WAIT, notified).await.is_err() {
             log::warn!("Tailnet dial: still no netmap after {} s", NETMAP_READY_WAIT.as_secs());
         }
