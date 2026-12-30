@@ -21,8 +21,6 @@ final class HostModel {
   let trust: DeviceTrust?
   private(set) var relayPort: UInt16?
   private(set) var relayFailure: RelayFailure?
-  /// Displays ColorSync keeps that aren't connected, once there are enough to make apps hang coming forward; else 0.
-  private(set) var disconnectedDisplays = 0
   private let apps = AppLauncher()
   /// The Mac's own displays, Dock and keyboard layout while phones use it.
   private let desk = MacDesk()
@@ -160,14 +158,6 @@ final class HostModel {
         hasSessions: { [weak self] in self?.hasSessions ?? false },
         responder: responder
       )
-    }
-    Task {
-      let count = await Task.detached(priority: .utility) { VirtualDisplay.disconnectedColorSyncDisplays() }.value
-      // The host's own displays account for at most 4, real ones a few more. With 4 an app coming forward right after
-      // a display change hung about 1 s, with 181 about 10 s.
-      guard count > 16 else { return log.notice("ColorSync keeps \(count) disconnected displays") }
-      log.error("ColorSync keeps \(count) disconnected displays; apps coming forward will hang for seconds")
-      disconnectedDisplays = count
     }
     // A display coming, going or changing size needs its cover to follow.
     Task {

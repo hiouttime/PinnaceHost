@@ -7,6 +7,9 @@
 //! scaled, so the phone gets a display of its own shape with text as large as Windows allows, drawn no finer than the
 //! phone shows it.
 //!
+//! Mirrored (`DisplayMode::FullScreen`), it is the PC's primary monitor, the only one Windows gives the desktop's icons
+//! and the taskbar's clock and tray (`set_primary`); otherwise the PC's own is.
+//!
 //! The driver keeps a display only while someone pings it (its watchdog, 3 s by default): one that this host left
 //! behind, as when it crashed, goes away on its own.
 //!
@@ -29,12 +32,13 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_TYPE,
-    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo,
-    DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
-    SDC_APPLY, SDC_TOPOLOGY_EXTEND, SetDisplayConfig,
+    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo,
+    GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
+    SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_EXTEND, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_OPERATION_IN_PROGRESS, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, LUID,
+    CloseHandle, ERROR_OPERATION_IN_PROGRESS, GENERIC_READ, GENERIC_WRITE, HANDLE, LUID, WIN32_ERROR,
 };
 use windows::Win32::Graphics::Gdi::{
     CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT,
@@ -47,6 +51,7 @@ use windows::Win32::System::IO::DeviceIoControl;
 use windows::core::{GUID, HSTRING, PCWSTR};
 
 use crate::capture::{self, Stage};
+use crate::plug_sounds;
 
 /// The driver's device interface, `SUVDA_INTERFACE_GUID` in its `sudovda-ioctl.h`.
 const INTERFACE: GUID = GUID::from_u128(0xe5bcc234_1e0c_418a_a0d4_ef8b7501414d);
@@ -123,6 +128,20 @@ static MADE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub fn is_ours(name: &str) -> bool {
     MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().any(|made| made == name)
 }
+
+/// The GDI name of the PC's own primary monitor, as it was when a display was last made.
+static OWN_PRIMARY: Mutex<String> = Mutex::new(String::new());
+
+/// Where the PC's own primary monitor is: at the desktop's origin, unless the phone's display has taken that.
+pub fn own_origin() -> (i32, i32) {
+    let primary = OWN_PRIMARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let own: Vec<_> = capture::stages().into_iter().filter(|(name, _)| !is_ours(name)).collect();
+    own.iter()
+        .find(|(name, _)| *name == *primary)
+        .or(own.first())
+        .map_or((0, 0), |(_, stage)| (stage.left, stage.top))
+}
+
 /// How long a removed display's handles on the driver get to close before its adapter is disabled.
 const ADAPTER_IDLE: Duration = Duration::from_secs(2);
 /// The longest side a display is made with, in points: 4096 pixels, past the biggest tablet's.
@@ -354,6 +373,8 @@ pub struct VirtualDisplay {
     mode: (u32, u32, u32),
     /// The place in `SCALES` of the scaling it is made at: 100 % or 200 %, as many pixels a point as it has.
     scale: i32,
+    /// Windows wouldn't change the primary monitor, which is tried again each look and logged once.
+    refused: bool,
     pinging: Arc<AtomicBool>,
     /// Its hold on the adapter, let go after the display is removed.
     _claim: Claim,
@@ -361,9 +382,21 @@ pub struct VirtualDisplay {
 
 impl VirtualDisplay {
     /// Makes a display for a phone of `points`, `pixels_per_point` (1 or 2) of them, at `fps`, as monitor `slot` (0 or
-    /// 1) of the two this host has. Slow: Windows takes a second or two to show it. Call off the async threads.
-    pub fn create(points: DisplaySize, pixels_per_point: u32, fps: u32, slot: usize) -> anyhow::Result<Self> {
+    /// 1) of the two this host has, the PC's primary one when `primary`. Slow: Windows takes a second or two to show it.
+    /// Call off the async threads.
+    pub fn create(
+        points: DisplaySize,
+        pixels_per_point: u32,
+        fps: u32,
+        slot: usize,
+        primary: bool,
+    ) -> anyhow::Result<Self> {
         let started = Instant::now();
+        // Before the display comes, as Windows may remember it as the primary one.
+        let at_origin = |(name, stage): &(String, Stage)| (stage.left, stage.top) == (0, 0) && !is_ours(name);
+        if let Some((name, _)) = capture::stages().into_iter().find(at_origin) {
+            *OWN_PRIMARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = name;
+        }
         let claim = Claim::take()?;
         let driver = Arc::new(Driver::open()?);
         let monitor = MONITORS[slot % MONITORS.len()];
@@ -385,6 +418,7 @@ impl VirtualDisplay {
         // The watchdog counts from the first ping on, so pinging starts before the display is there.
         start_pinging(Arc::clone(&driver), Arc::clone(&pinging));
         let mut added = AddOut::default();
+        plug_sounds::hush();
         // The driver of an adapter just enabled opens before Windows has set the adapter up, and makes none until then.
         while let Err(error) = driver.request(ADD_DISPLAY, Some(&params), Some(&mut added)) {
             if error.code() != ERROR_OPERATION_IN_PROGRESS.to_hresult() || started.elapsed() >= ADAPTER_STARTS {
@@ -392,6 +426,7 @@ impl VirtualDisplay {
                 anyhow::bail!("SudoVDA made no display: {error}");
             }
             std::thread::sleep(Duration::from_millis(100));
+            plug_sounds::hush();
         }
         // From here, dropping it removes the display again.
         let mut display = VirtualDisplay {
@@ -403,6 +438,7 @@ impl VirtualDisplay {
             mode: (width, height, params.refresh_rate),
             // 200 % is the fifth step.
             scale: if pixels_per_point == 2 { 4 } else { 0 },
+            refused: false,
             pinging,
             _claim: claim,
         };
@@ -413,6 +449,7 @@ impl VirtualDisplay {
         set_mode(&name, width, height, params.refresh_rate);
         let scale = set_scale(source, display.scale);
         display.stage = wait_for_stage(&name, width, height, scale)?;
+        display.settle(primary);
         log::info!(
             "Made a {width}x{height} display at {} % for the phone's {}x{} points, {name}, in {} ms",
             (display.stage.scale * 100.0).round(),
@@ -433,26 +470,57 @@ impl VirtualDisplay {
         crate::capture::stage_named(&self.name)
     }
 
-    /// Where the display is now, put back in its own mode and scaling if Windows changed them, as it does when another
-    /// display comes or goes. Slow when it has to: call off the async threads.
-    pub fn settle(&mut self) -> Option<Stage> {
+    /// Where the display is now, put back in its own mode and scaling, and as the primary one or not, if Windows changed
+    /// them, as it does when another display comes or goes. Slow when it has to: call off the async threads.
+    pub fn settle(&mut self, primary: bool) -> Option<Stage> {
         let now = self.stage_now()?;
         let (width, height, fps) = self.mode;
-        if (now.width, now.height) == (width, height) && (now.scale - self.stage.scale).abs() < 0.01 {
-            self.stage = now;
-            return Some(now);
+        let kept = (now.width, now.height) == (width, height) && (now.scale - self.stage.scale).abs() < 0.01;
+        self.stage = if kept {
+            now
+        } else {
+            log::info!(
+                "Windows made {} {}x{} at {} %; putting it back to {width}x{height}",
+                self.name,
+                now.width,
+                now.height,
+                (now.scale * 100.0).round()
+            );
+            set_mode(&self.name, width, height, fps);
+            let scale = set_scale(self.source, self.scale);
+            wait_for_stage(&self.name, width, height, scale).ok()?
+        };
+        if self.set_primary(primary) {
+            self.stage = self.stage_now()?;
         }
-        log::info!(
-            "Windows made {} {}x{} at {} %; putting it back to {width}x{height}",
-            self.name,
-            now.width,
-            now.height,
-            (now.scale * 100.0).round()
-        );
-        set_mode(&self.name, width, height, fps);
-        let scale = set_scale(self.source, self.scale);
-        self.stage = wait_for_stage(&self.name, width, height, scale).ok()?;
         Some(self.stage)
+    }
+
+    /// Makes the display the PC's primary monitor, or gives that back to the PC's own. Whether the monitors moved.
+    pub fn set_primary(&mut self, primary: bool) -> bool {
+        let place = (self.stage.left, self.stage.top);
+        // The primary monitor is the one at the desktop's origin.
+        let origin = match (primary, place) {
+            (true, place) => place,
+            (false, (0, 0)) => own_origin(),
+            (false, _) => return false,
+        };
+        if origin == (0, 0) {
+            return false;
+        }
+        match move_origin(origin) {
+            Ok(()) => {
+                log::info!("The {} monitor is the primary one now", if primary { "phone's" } else { "PC's own" });
+                self.refused = false;
+                true
+            }
+            Err(error) => {
+                if !std::mem::replace(&mut self.refused, true) {
+                    log::warn!("Windows keeps its primary monitor for now: {error}");
+                }
+                false
+            }
+        }
     }
 
     /// The display's source once Windows shows it: its adapter and id, and its GDI name, such as `\\.\DISPLAY5`.
@@ -481,6 +549,7 @@ impl VirtualDisplay {
 
 impl Drop for VirtualDisplay {
     fn drop(&mut self) {
+        plug_sounds::hush();
         let params = RemoveParams { monitor: self.monitor };
         if let Err(error) = self.driver.request::<_, ()>(REMOVE_DISPLAY, Some(&params), None) {
             log::warn!("SudoVDA didn't remove the phone's display: {error}; its watchdog will");
@@ -512,28 +581,50 @@ pub fn pixels_per_point(scale: f64) -> u32 {
     if scale >= 1.25 { 2 } else { 1 }
 }
 
-/// The active source showing target `target` of adapter `adapter`, with its GDI name.
-fn source_of(adapter: LUID, target: u32) -> Option<((LUID, u32), String)> {
+/// The displays on the desktop: which source each shows, and the modes and places of both.
+fn active_config() -> windows::core::Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
     let (mut path_count, mut mode_count) = (0u32, 0u32);
     // SAFETY: the arrays are as long as the counts given; the counts come back as what was filled.
     unsafe {
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count) != ERROR_SUCCESS {
-            return None;
-        }
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count).ok()?;
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
-        if QueryDisplayConfig(
+        QueryDisplayConfig(
             QDC_ONLY_ACTIVE_PATHS,
             &mut path_count,
             paths.as_mut_ptr(),
             &mut mode_count,
             modes.as_mut_ptr(),
             None,
-        ) != ERROR_SUCCESS
-        {
-            return None;
-        }
+        )
+        .ok()?;
         paths.truncate(path_count as usize);
+        modes.truncate(mode_count as usize);
+        Ok((paths, modes))
+    }
+}
+
+/// Moves the desktop's origin to `left`, `top`, which makes the monitor there the primary one: all move together, so each
+/// stays where it is beside the others. Windows remembers it for this set of monitors. It may adjust the arrangement, and
+/// refuses the exact one while the phone's display is replaced by another.
+fn move_origin((left, top): (i32, i32)) -> windows::core::Result<()> {
+    let (paths, mut modes) = active_config()?;
+    for mode in modes.iter_mut().filter(|mode| mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+        // SAFETY: a source's mode, as its type says.
+        let position = unsafe { &mut mode.Anonymous.sourceMode.position };
+        position.x -= left;
+        position.y -= top;
+    }
+    let flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE;
+    // SAFETY: the paths and modes live for the call.
+    WIN32_ERROR(unsafe { SetDisplayConfig(Some(&paths), Some(&modes), flags) } as u32).ok()
+}
+
+/// The active source showing target `target` of adapter `adapter`, with its GDI name.
+fn source_of(adapter: LUID, target: u32) -> Option<((LUID, u32), String)> {
+    let (paths, _) = active_config().ok()?;
+    // SAFETY: `name` starts with its header, whose size says how long it is.
+    unsafe {
         let path = paths.iter().find(|path| {
             path.targetInfo.adapterId.LowPart == adapter.LowPart
                 && path.targetInfo.adapterId.HighPart == adapter.HighPart
@@ -660,24 +751,34 @@ mod tests {
         assert_eq!(size_of::<ScaleSet>(), 24);
     }
 
-    /// Makes a display on this PC, which needs SudoVDA and a desktop: `cargo test -- --ignored`.
-    #[test]
-    #[ignore]
-    fn a_display_of_the_phones_shape_comes_and_goes() {
-        // As the host runs: in physical pixels, with the log on.
-        // SAFETY: before any window or monitor query of this test.
+    const WIDE: DisplaySize = DisplaySize { width: Integer(1180), height: Integer(820) };
+    const TALL: DisplaySize = DisplaySize { width: Integer(393), height: Integer(852) };
+
+    /// In physical pixels, with the log on.
+    fn run_as_the_host() {
+        // SAFETY: before any window or monitor query of the test.
         unsafe {
             let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
                 windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
             );
         }
         let _ = env_logger::builder().is_test(true).filter_level(log::LevelFilter::Debug).try_init();
-        let wide = DisplaySize { width: Integer(1180), height: Integer(820) };
-        let display = VirtualDisplay::create(wide, 2, 60, 0).expect("a display");
+    }
+
+    /// The PC's plug sounds are put back before the test's process ends.
+    fn wait_for_plug_sounds() {
+        std::thread::sleep(plug_sounds::LASTS + Duration::from_secs(1));
+    }
+
+    /// Makes a display on this PC, which needs SudoVDA and a desktop: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_display_of_the_phones_shape_comes_and_goes() {
+        run_as_the_host();
+        let display = VirtualDisplay::create(WIDE, 2, 60, 0, false).expect("a display");
         assert_eq!((display.stage().width, display.stage().height), (2360, 1640));
         // The phone turns: the other slot's display, in the other shape, comes before this one goes.
-        let tall = DisplaySize { width: Integer(393), height: Integer(852) };
-        let turned = VirtualDisplay::create(tall, 2, 60, 1).expect("a turned display");
+        let turned = VirtualDisplay::create(TALL, 2, 60, 1, false).expect("a turned display");
         println!("{:?} then {:?}", display.stage(), turned.stage());
         assert_eq!((turned.stage().width, turned.stage().height), (786, 1704));
         let wide_left = display.stage().left;
@@ -686,7 +787,7 @@ mod tests {
         let mut turned = turned;
         let deadline = Instant::now() + Duration::from_secs(3);
         let moved = loop {
-            let now = turned.settle();
+            let now = turned.settle(false);
             if now.is_some_and(|now| now.left == wide_left) || Instant::now() >= deadline {
                 break now;
             }
@@ -695,5 +796,46 @@ mod tests {
         println!("after the first went: {moved:?}");
         assert_eq!(moved.map(|stage| (stage.left, stage.width, stage.height)), Some((wide_left, 786, 1704)));
         drop(turned);
+        wait_for_plug_sounds();
+    }
+
+    /// As above, on a PC with a monitor of its own: the primary one goes to the phone's display and back.
+    #[test]
+    #[ignore]
+    fn a_mirrored_display_is_the_primary_one() {
+        run_as_the_host();
+        // Long enough for Explorer to follow, and for Windows to change its mind.
+        let place = |display: &VirtualDisplay, what: &str| {
+            std::thread::sleep(Duration::from_secs(3));
+            println!("{what}: {:?}", capture::stages());
+            let stage = display.stage_now().expect("the display is on the desktop");
+            (stage.left, stage.top)
+        };
+        // Another test's display may still be going.
+        std::thread::sleep(Duration::from_secs(2));
+        let before = capture::stages();
+        let mut display = VirtualDisplay::create(WIDE, 2, 60, 0, true).expect("a display");
+        assert_eq!((display.stage().left, display.stage().top), (0, 0), "at once");
+        assert_eq!(place(&display, "mirrored"), (0, 0));
+        assert_ne!(own_origin(), (0, 0));
+        display.settle(false);
+        assert_ne!(place(&display, "extended"), (0, 0));
+        assert_eq!(own_origin(), (0, 0));
+        display.settle(true);
+        assert_eq!(place(&display, "mirrored again"), (0, 0));
+        // The phone turns: the display that takes over is the primary one, and stays it once this one goes.
+        let mut turned = VirtualDisplay::create(TALL, 2, 60, 1, true).expect("a turned display");
+        assert_eq!(place(&turned, "turned"), (0, 0));
+        drop(display);
+        std::thread::sleep(Duration::from_secs(1));
+        println!("as the first one went: {:?}", capture::stages());
+        turned.settle(true);
+        assert_eq!(place(&turned, "after the first one went"), (0, 0));
+        let started = Instant::now();
+        assert!(turned.set_primary(false));
+        println!("given back in {} ms", started.elapsed().as_millis());
+        drop(turned);
+        wait_for_plug_sounds();
+        assert_eq!(capture::stages(), before, "the PC's own monitors are as they were");
     }
 }

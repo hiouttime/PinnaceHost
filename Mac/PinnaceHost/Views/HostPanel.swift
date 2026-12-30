@@ -431,10 +431,6 @@ struct HostPanel: View {
         Divider()
         toggleRow("arrow.triangle.2.circlepath", .Updates.automaticUpdates, isOn: Bindable(updater).automaticallyUpdates)
       }
-
-      if model.disconnectedDisplays > 0 {
-        WarningText(text: .Panel.leftoverDisplays(count: model.disconnectedDisplays))
-      }
     }
   }
 

@@ -1,7 +1,7 @@
 //! The PC's taskbar on the phone's display. Hidden while the phone shows a window there: the phone has a launcher of its
 //! own, and the bar would only take room from the window. Shown when the display is a desktop of its own (full screen,
-//! extended), as any desktop has one. Only a secondary display's bar is touched, never the one on the PC's own monitor,
-//! and it goes with the display, so nothing has to bring it back.
+//! extended), as any desktop has one. Only a secondary display's bar is touched, never the primary one, which is on the
+//! phone's display in full screen; and it goes with the display, so nothing has to bring it back.
 
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -65,8 +65,8 @@ pub fn show_on(stage: Stage) {
     }
 }
 
-/// The secondary taskbars on the display `stage` is, and that display. None on the PC's own monitor, whose bar is the
-/// primary one.
+/// The secondary taskbars on the display `stage` is, and that display. None on the primary monitor, whose bar is another
+/// kind.
 fn bars_on(stage: Stage) -> Option<(HMONITOR, Vec<HWND>)> {
     // SAFETY: plain queries on windows that may be gone, which then match nothing.
     unsafe {

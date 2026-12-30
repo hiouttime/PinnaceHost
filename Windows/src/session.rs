@@ -38,6 +38,8 @@ pub struct Session {
     mode: DisplayMode,
     options: StreamOptions,
     video_codec: VideoCodec,
+    /// Whether the device decodes 4:4:4.
+    full_chroma: bool,
     /// Whether the device takes Opus, the only sound this host sends: AAC-ELD has no encoder on Windows.
     opus: bool,
     /// Whether the device has a microphone to give, and this PC a loopback pair to play it into.
@@ -65,7 +67,7 @@ impl Session {
         options: SessionOptions,
         role: SessionRole,
     ) -> Result<(Session, Start), Failure> {
-        let SessionOptions { display, stream, video_codecs, audio_codecs, captures, .. } = options;
+        let SessionOptions { display, stream, video_codecs, audio_codecs, captures, full_chroma, .. } = options;
         let opus = audio_codecs.contains(&AudioCodec::Opus);
         if !opus && !audio_codecs.contains(&AudioCodec::AacEld) {
             return Err(Failure::UnsupportedCodecs {});
@@ -93,6 +95,7 @@ impl Session {
             mode,
             options: stream,
             video_codec,
+            full_chroma,
             opus,
             gives_microphone: captures.contains(&CaptureSource::Microphone) && crate::microphone::available(),
             operating: false,
@@ -115,6 +118,7 @@ impl Session {
         self.streamer = Some(stream::start(stream::Config {
             stage: self.stage,
             codec: self.video_codec,
+            full_chroma: self.full_chroma,
             max_bitrate: self.options.max_bitrate.0,
             max_fps: fps(&self.options),
             media: self.link.media.clone(),

@@ -1,6 +1,5 @@
 //! The GPU's own video encoder, through Media Foundation: NVENC, Quick Sync or AMF behind a hardware MFT, fed NV12 from
-//! the GPU itself (`gpu`) or from memory, writing H.264 or HEVC in Annex B, which this turns into the length-prefixed
-//! units of a video packet with a keyframe's parameter sets first (section 7).
+//! the GPU itself (`gpu`) or from memory, writing H.264 or HEVC.
 //!
 //! Hardware MFTs are asynchronous: each asks for a picture (`METransformNeedInput`) and says when one is encoded
 //! (`METransformHaveOutput`) through its events. The stream encodes one picture at a time, so `encode` hands one over
@@ -10,6 +9,7 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use pinnace_protocol::codec::VideoCodec;
+use pinnace_protocol::video::units;
 use windows::Win32::Foundation::{LUID, VARIANT_TRUE};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::{
@@ -42,11 +42,12 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0_0, VT_BOOL, VT_UI4};
 use windows::core::{GUID, Interface, PWSTR};
 
-use crate::encode::{Encoded, Yuv420};
+use crate::encode::{TextureEncoder, Yuv420};
 use crate::gpu::Converter;
+use crate::units::{Encoded, Packer, is_parameter_set};
 
-/// How long a picture may take to come out of the encoder before the encoder counts as stuck.
-const STALL: Duration = Duration::from_secs(2);
+/// How long a picture may take to come out of an encoder before that counts as stuck.
+pub const STALL: Duration = Duration::from_secs(2);
 
 /// COM on this thread, for as long as it lives: undone on drop only if this one did it.
 pub struct Com(bool);
@@ -268,14 +269,12 @@ pub struct Encoder {
     transform: IMFTransform,
     events: IMFMediaEventGenerator,
     codec_api: ICodecAPI,
-    codec: VideoCodec,
     name: String,
     width: usize,
     height: usize,
     /// `METransformNeedInput`s not yet answered with a picture.
     need_input: u32,
-    /// The parameter sets the encoder last wrote, for a keyframe that comes without them.
-    parameter_sets: Vec<Vec<u8>>,
+    packer: Packer,
     started: Instant,
     frame_duration: i64,
     _com: Com,
@@ -293,7 +292,7 @@ impl Encoder {
         gpu: Option<&Converter>,
     ) -> anyhow::Result<Self> {
         let com = Com::new();
-        let candidates = hardware_encoders(codec, gpu.map(Converter::adapter))?;
+        let candidates = hardware_encoders(codec, gpu.map(|gpu| gpu.adapter))?;
         if candidates.is_empty() {
             anyhow::bail!("no hardware {codec:?} encoder");
         }
@@ -305,12 +304,11 @@ impl Encoder {
                         transform,
                         events,
                         codec_api,
-                        codec,
                         name,
                         width,
                         height,
                         need_input: 0,
-                        parameter_sets: Vec::new(),
+                        packer: Packer::new(codec),
                         started: Instant::now(),
                         frame_duration: 10_000_000 / i64::from(fps.max(1)),
                         _com: com,
@@ -344,7 +342,7 @@ impl Encoder {
             let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
             if let Some(gpu) = gpu {
                 anyhow::ensure!(attributes.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) != 0, "takes no Direct3D textures");
-                transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.manager().as_raw() as usize)?;
+                transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.manager.as_raw() as usize)?;
             }
             let codec_api: ICodecAPI = transform.cast()?;
             // Low delay first; an encoder without it gets constant bitrate. Neither is required: the bitrate still
@@ -399,20 +397,6 @@ impl Encoder {
         }
     }
 
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn codec(&self) -> VideoCodec {
-        self.codec
-    }
-
-    /// Changes the bitrate on the go, with no keyframe. `false` when the encoder won't.
-    pub fn set_bitrate(&mut self, bitrate: u32) -> bool {
-        // SAFETY: a COM call on a live interface, the variant living for it.
-        unsafe { self.codec_api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variant_u32(bitrate)) }.is_ok()
-    }
-
     /// Waits until `deadline` for the encoder's next event; `true` if it was `METransformHaveOutput`.
     fn next_event(&mut self, deadline: Instant) -> anyhow::Result<bool> {
         loop {
@@ -464,19 +448,6 @@ impl Encoder {
         self.encode_buffer(&buffer, keyframe)
     }
 
-    /// Encodes `picture`, an NV12 texture of the encoder's size on the device it was opened with, as a keyframe when
-    /// `keyframe`.
-    pub fn encode_texture(&mut self, picture: &ID3D11Texture2D, keyframe: bool) -> anyhow::Result<Option<Encoded>> {
-        // SAFETY: COM calls on live interfaces; the buffer holds the texture for as long as it lives.
-        let buffer = unsafe {
-            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, picture, 0, false)?;
-            // It starts out as empty, whatever the texture holds.
-            buffer.SetCurrentLength(buffer.GetMaxLength()?)?;
-            buffer
-        };
-        self.encode_buffer(&buffer, keyframe)
-    }
-
     fn encode_buffer(&mut self, buffer: &IMFMediaBuffer, keyframe: bool) -> anyhow::Result<Option<Encoded>> {
         let deadline = Instant::now() + STALL;
         while self.need_input == 0 {
@@ -511,8 +482,7 @@ impl Encoder {
         }
     }
 
-    /// Takes what the encoder has, as length-prefixed units with a keyframe's parameter sets first. `None` when it
-    /// had nothing after all, as when its output's type changed.
+    /// Takes what the encoder has. `None` when it had nothing after all, as when its output's type changed.
     fn collect(&mut self) -> anyhow::Result<Option<Encoded>> {
         // SAFETY: COM calls on live interfaces; the output sample, ours or the encoder's, is taken back out of the
         // buffer struct so that it is released, and so are any events it carries.
@@ -559,28 +529,43 @@ impl Encoder {
             buffer.Unlock()?;
             (bytes, sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0)
         };
-        if self.parameter_sets.is_empty() {
-            self.parameter_sets = self.sequence_header();
+        if self.packer.parameter_sets.is_empty() && let Ok(header) = self.sequence_header() {
+            self.packer.pack(&header, false);
         }
-        Ok(packetize(self.codec, &annex_b, clean_point, &mut self.parameter_sets))
+        Ok(self.packer.pack(&annex_b, clean_point))
     }
 
     /// The parameter sets the output type carries, if it does.
-    fn sequence_header(&self) -> Vec<Vec<u8>> {
+    fn sequence_header(&self) -> windows::core::Result<Vec<u8>> {
         // SAFETY: COM calls on a live interface; the blob is read into memory of its size.
         unsafe {
-            let Ok(output) = self.transform.GetOutputCurrentType(0) else { return Vec::new() };
-            let Ok(size) = output.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) else { return Vec::new() };
-            let mut header = vec![0u8; size as usize];
-            if output.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut header, None).is_err() {
-                return Vec::new();
-            }
-            annex_b_units(&header)
-                .into_iter()
-                .filter(|unit| is_parameter_set(self.codec, unit))
-                .map(<[u8]>::to_vec)
-                .collect()
+            let output = self.transform.GetOutputCurrentType(0)?;
+            let mut header = vec![0u8; output.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER)? as usize];
+            output.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut header, None)?;
+            Ok(header)
         }
+    }
+}
+
+impl TextureEncoder for Encoder {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn encode_texture(&mut self, picture: &ID3D11Texture2D, keyframe: bool) -> anyhow::Result<Option<Encoded>> {
+        // SAFETY: COM calls on live interfaces; the buffer holds the texture for as long as it lives.
+        let buffer = unsafe {
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, picture, 0, false)?;
+            // It starts out as empty, whatever the texture holds.
+            buffer.SetCurrentLength(buffer.GetMaxLength()?)?;
+            buffer
+        };
+        self.encode_buffer(&buffer, keyframe)
+    }
+
+    fn set_bitrate(&mut self, bitrate: u32) -> anyhow::Result<()> {
+        // SAFETY: a COM call on a live interface, the variant living for it.
+        Ok(unsafe { self.codec_api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variant_u32(bitrate)) }?)
     }
 }
 
@@ -597,98 +582,6 @@ impl Drop for Encoder {
     }
 }
 
-/// The units of an Annex B stream, past their start codes, without the zeros that may trail them.
-pub fn annex_b_units(stream: &[u8]) -> Vec<&[u8]> {
-    let mut starts = Vec::new();
-    let mut index = 0;
-    while index + 3 <= stream.len() {
-        if stream[index] == 0 && stream[index + 1] == 0 && stream[index + 2] == 1 {
-            starts.push(index + 3);
-            index += 3;
-        } else {
-            index += 1;
-        }
-    }
-    let mut units = Vec::new();
-    for (position, &start) in starts.iter().enumerate() {
-        let end = starts.get(position + 1).map_or(stream.len(), |next| next - 3);
-        let mut unit = &stream[start..end.max(start)];
-        while let Some((&0, rest)) = unit.split_last() {
-            unit = rest;
-        }
-        if !unit.is_empty() {
-            units.push(unit);
-        }
-    }
-    units
-}
-
-fn unit_type(codec: VideoCodec, unit: &[u8]) -> u8 {
-    match codec {
-        VideoCodec::Hevc => (unit[0] >> 1) & 0x3f,
-        VideoCodec::H264 => unit[0] & 0x1f,
-    }
-}
-
-/// VPS, SPS or PPS.
-fn is_parameter_set(codec: VideoCodec, unit: &[u8]) -> bool {
-    match codec {
-        VideoCodec::Hevc => matches!(unit_type(codec, unit), 32..=34),
-        VideoCodec::H264 => matches!(unit_type(codec, unit), 7 | 8),
-    }
-}
-
-/// A picture a decoder can start from: IDR (H.264); BLA, IDR or CRA (HEVC).
-fn is_random_access(codec: VideoCodec, unit: &[u8]) -> bool {
-    match codec {
-        VideoCodec::Hevc => matches!(unit_type(codec, unit), 16..=21),
-        VideoCodec::H264 => unit_type(codec, unit) == 5,
-    }
-}
-
-fn is_delimiter(codec: VideoCodec, unit: &[u8]) -> bool {
-    match codec {
-        VideoCodec::Hevc => unit_type(codec, unit) == 35,
-        VideoCodec::H264 => unit_type(codec, unit) == 9,
-    }
-}
-
-/// One encoded picture in Annex B to a video packet's units: access unit delimiters left out, and a keyframe's
-/// parameter sets first, in VPS, SPS, PPS order, from `known` when the picture came without them. `known` keeps the
-/// newest the encoder wrote.
-pub fn packetize(
-    codec: VideoCodec,
-    annex_b: &[u8],
-    clean_point: bool,
-    known: &mut Vec<Vec<u8>>,
-) -> Option<Encoded> {
-    let units: Vec<&[u8]> = annex_b_units(annex_b).into_iter().filter(|unit| !is_delimiter(codec, unit)).collect();
-    let keyframe = clean_point || units.iter().any(|unit| is_random_access(codec, unit));
-    let mut written: Vec<&[u8]> = units.iter().copied().filter(|unit| is_parameter_set(codec, unit)).collect();
-    if !written.is_empty() {
-        *known = written.iter().map(|unit| unit.to_vec()).collect();
-    }
-    let picture: Vec<&[u8]> = units.iter().copied().filter(|unit| !is_parameter_set(codec, unit)).collect();
-    if picture.is_empty() {
-        return None;
-    }
-    let mut ordered: Vec<&[u8]> = Vec::new();
-    if keyframe {
-        if written.is_empty() {
-            written = known.iter().map(Vec::as_slice).collect();
-        }
-        written.sort_by_key(|unit| unit_type(codec, unit));
-        ordered.extend(written);
-    }
-    ordered.extend(picture);
-    let mut packed = Vec::with_capacity(ordered.iter().map(|unit| 4 + unit.len()).sum());
-    for unit in ordered {
-        packed.extend_from_slice(&(unit.len() as u32).to_be_bytes());
-        packed.extend_from_slice(unit);
-    }
-    Some(Encoded { units: packed, keyframe })
-}
-
 /// Opens the GPU's encoder for `codec` at a small size and encodes one picture through it, to learn before a session
 /// names its codec whether the encoder really works here. The encoder's name when it does.
 pub fn probe(codec: VideoCodec) -> anyhow::Result<String> {
@@ -696,63 +589,14 @@ pub fn probe(codec: VideoCodec) -> anyhow::Result<String> {
     let mut encoder = Encoder::open(codec, width, height, 2_000_000, 30, None)?;
     let picture = Yuv420::nv12(width, height);
     let encoded = encoder.encode(&picture, true)?.ok_or_else(|| anyhow::anyhow!("the test picture didn't come out"))?;
-    let units = crate::encode::units(&encoded.units).ok_or_else(|| anyhow::anyhow!("the test picture doesn't parse"))?;
-    anyhow::ensure!(
-        encoded.keyframe && is_parameter_set(codec, units[0]),
-        "the test keyframe doesn't start with its parameter sets"
-    );
+    let led = units(&encoded.units).is_some_and(|units| is_parameter_set(codec, units[0]));
+    anyhow::ensure!(encoded.keyframe && led, "the test keyframe doesn't start with its parameter sets");
     Ok(encoder.name().to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn kinds(codec: VideoCodec, encoded: &Encoded) -> Vec<u8> {
-        crate::encode::units(&encoded.units).unwrap().iter().map(|unit| unit_type(codec, unit)).collect()
-    }
-
-    #[test]
-    fn annex_b_splits_on_both_start_codes() {
-        let stream = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 0, 1, 0x65, 4, 5, 0];
-        assert_eq!(annex_b_units(&stream), vec![&[0x67, 1, 2][..], &[0x68, 3][..], &[0x65, 4, 5][..]]);
-        assert!(annex_b_units(&[1, 2, 3]).is_empty());
-    }
-
-    #[test]
-    fn a_keyframe_gets_its_parameter_sets_first_even_when_the_encoder_left_them_out() {
-        let mut known = Vec::new();
-        // AUD, SPS, PPS, IDR, as an encoder may write them: the AUD goes, the rest stays in order.
-        let first = [0, 0, 0, 1, 0x09, 0xf0, 0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 3];
-        let encoded = packetize(VideoCodec::H264, &first, false, &mut known).unwrap();
-        assert!(encoded.keyframe);
-        assert_eq!(kinds(VideoCodec::H264, &encoded), [7, 8, 5]);
-        // A later IDR alone comes with the ones written before.
-        let later = [0, 0, 0, 1, 0x65, 4];
-        let encoded = packetize(VideoCodec::H264, &later, false, &mut known).unwrap();
-        assert_eq!(kinds(VideoCodec::H264, &encoded), [7, 8, 5]);
-        // A P picture stays on its own.
-        let p = [0, 0, 1, 0x41, 5];
-        let encoded = packetize(VideoCodec::H264, &p, false, &mut known).unwrap();
-        assert!(!encoded.keyframe);
-        assert_eq!(kinds(VideoCodec::H264, &encoded), [1]);
-    }
-
-    #[test]
-    fn hevc_parameter_sets_go_vps_sps_pps() {
-        let mut known = Vec::new();
-        // SEI, SPS, VPS, PPS, IDR_W_RADL, out of order on purpose.
-        let stream = [
-            0, 0, 0, 1, 0x4e, 1, 9, 0, 0, 0, 1, 0x42, 1, 7, 0, 0, 0, 1, 0x40, 1, 6, 0, 0, 0, 1, 0x44, 1, 8, 0, 0, 0, 1,
-            0x26, 1, 5,
-        ];
-        let encoded = packetize(VideoCodec::Hevc, &stream, false, &mut known).unwrap();
-        assert!(encoded.keyframe);
-        assert_eq!(kinds(VideoCodec::Hevc, &encoded), [32, 33, 34, 39, 19]);
-        // TRAIL_R is no keyframe.
-        let encoded = packetize(VideoCodec::Hevc, &[0, 0, 1, 0x02, 1, 4], false, &mut known).unwrap();
-        assert!(!encoded.keyframe);
-    }
 
     /// The GPU's encoders, on a PC that has them: `cargo test -- --ignored`.
     #[test]
@@ -772,7 +616,7 @@ mod tests {
             for index in 0..60 {
                 let keyframe = index == 0 || index == 30;
                 let encoded = encoder.encode(&picture, keyframe).unwrap().expect("each picture comes out");
-                let units = crate::encode::units(&encoded.units).unwrap();
+                let units = units(&encoded.units).unwrap();
                 if keyframe {
                     assert!(encoded.keyframe, "picture {index} is a keyframe");
                     assert!(is_parameter_set(codec, units[0]), "led by its parameter sets");
@@ -782,13 +626,13 @@ mod tests {
                     keyframes += 1;
                 }
             }
-            assert!(encoder.set_bitrate(4_000_000), "the bitrate changes on the go");
+            encoder.set_bitrate(4_000_000).expect("the bitrate changes on the go");
             println!("{codec:?}: 60 pictures in {:?}, {keyframes} keyframes", started.elapsed());
             if let Some(path) = std::env::var_os("PINNACE_GPU_DUMP") {
                 // One keyframe in Annex B, for ffprobe to read its VUI.
                 let encoded = encoder.encode(&picture, true).unwrap().unwrap();
                 let mut annex_b = Vec::new();
-                for unit in crate::encode::units(&encoded.units).unwrap() {
+                for unit in units(&encoded.units).unwrap() {
                     annex_b.extend_from_slice(&[0, 0, 0, 1]);
                     annex_b.extend_from_slice(unit);
                 }

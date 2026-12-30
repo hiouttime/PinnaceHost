@@ -242,6 +242,20 @@ impl VideoStream {
 pub fn hevc_coded_size(sps: &[u8]) -> Option<(u32, u32)> {
     let rbsp = unescape_rbsp(sps.get(2..)?);
     let mut bits = Bits { bytes: &rbsp, at: 0 };
+    if read_hevc_chroma_format(&mut bits)? == 3 {
+        bits.skip(1)?;
+    }
+    let (width, height) = (bits.exp_golomb()?, bits.exp_golomb()?);
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// The `chroma_format_idc` an HEVC SPS gives: 1 for 4:2:0, 3 for 4:4:4.
+pub fn hevc_chroma_format(sps: &[u8]) -> Option<u32> {
+    read_hevc_chroma_format(&mut Bits { bytes: &unescape_rbsp(sps.get(2..)?), at: 0 })
+}
+
+/// Reads an HEVC SPS from its start through its `chroma_format_idc`.
+fn read_hevc_chroma_format(bits: &mut Bits) -> Option<u32> {
     bits.skip(4)?;
     let sub_layers = bits.read(3)? as usize;
     bits.skip(1)?;
@@ -257,11 +271,7 @@ pub fn hevc_coded_size(sps: &[u8]) -> Option<(u32, u32)> {
         bits.skip(if profile { 88 } else { 0 } + if level { 8 } else { 0 })?;
     }
     bits.exp_golomb()?;
-    if bits.exp_golomb()? == 3 {
-        bits.skip(1)?;
-    }
-    let (width, height) = (bits.exp_golomb()?, bits.exp_golomb()?);
-    (width > 0 && height > 0).then_some((width, height))
+    bits.exp_golomb()
 }
 
 /// The picture size an H.264 SPS gives, accounting for frame cropping.
@@ -411,6 +421,15 @@ mod tests {
 
     fn HEVC_SPS_1080p() -> [u8; 42] {
         HEVC_SPS_1080P
+    }
+
+    #[test]
+    fn an_hevc_sps_tells_its_chroma() {
+        assert_eq!(hevc_chroma_format(&HEVC_SPS_1080P), Some(1));
+        // The last byte's bits are the SPS's number, 0, and the format, 3: `1 00100`.
+        let full = [0x42, 1, 1, 4, 8, 0, 0, 3, 0, 0x9e, 0x28, 0, 0, 3, 0, 0, 0x78, 0b1001_0000];
+        assert_eq!(hevc_chroma_format(&full), Some(3));
+        assert_eq!(hevc_chroma_format(&full[..17]), None);
     }
 
     #[test]

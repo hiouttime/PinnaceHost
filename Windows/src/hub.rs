@@ -9,9 +9,10 @@
 //! PC draws nothing to capture.
 //!
 //! While the stage is a display of the phone's own, the PC's own monitors are covered (`cover`), unless the phone shows
-//! it as extended: nobody at the PC sees what the phone does there. When the connection drops, the stage stays as it
-//! is, covered, for `HOLD_TIME` or until someone uses the PC itself; the phone that comes back meanwhile finds it as it
-//! was. The PC is locked again when the last phone is gone, if it was locked when the first came.
+//! it as extended: nobody at the PC sees what the phone does there. In full screen it is the PC's primary monitor too, so
+//! the phone has the desktop's icons and the whole taskbar. When the connection drops, the stage stays as it is, covered,
+//! for `HOLD_TIME` or until someone uses the PC itself; the phone that comes back meanwhile finds it as it was. The PC is
+//! locked again when the last phone is gone, if it was locked when the first came.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -159,11 +160,21 @@ impl Hub {
             }
         }
         let _making = self.making.lock().await;
+        {
+            let mut inner = self.inner();
+            // The first phone, unless it is the one the stage was held for, back. Before its display moves the desktop.
+            if inner.viewers.is_empty() && inner.held.take().is_none() {
+                let mut point = POINT::default();
+                // SAFETY: a plain query.
+                inner.pointer_home = unsafe { GetCursorPos(&mut point) }.ok().map(|()| point);
+                inner.relocks = screen_locked() || inner.relocking.is_some_and(|until| Instant::now() < until);
+            }
+        }
         if self.inner().stage.is_none() {
             let spare = self.inner().spare.take();
             let hub = Arc::clone(self);
             let shape = (request.size, pixels_per_point(request.scale));
-            let made = tokio::task::spawn_blocking(move || hub.make_stage(spare, shape, fps))
+            let made = tokio::task::spawn_blocking(move || hub.make_stage(spare, shape, request.mode, fps))
                 .await
                 .map_err(|error| error.to_string())?;
             let mut inner = self.inner();
@@ -184,13 +195,6 @@ impl Hub {
         }
         let mut inner = self.inner();
         let stage = inner.stage.expect("made above");
-        // The first phone, unless it is the one the stage was held for, back.
-        if inner.viewers.is_empty() && inner.held.take().is_none() {
-            let mut point = POINT::default();
-            // SAFETY: a plain query.
-            inner.pointer_home = unsafe { GetCursorPos(&mut point) }.ok().map(|()| point);
-            inner.relocks = screen_locked() || inner.relocking.is_some_and(|until| Instant::now() < until);
-        }
         let viewer =
             Viewer { key: link.key.clone(), name: link.name.clone(), tell: link.tell.clone(), own: () };
         let controller = inner.viewers.join(link.id, viewer, operate);
@@ -204,13 +208,15 @@ impl Hub {
         &self,
         spare: Option<Spare>,
         shape: (DisplaySize, u32),
+        mode: DisplayMode,
         fps: u32,
     ) -> Result<(Stage, Option<VirtualDisplay>), String> {
+        let primary = mode == DisplayMode::FullScreen;
         // A display replaced a moment ago still holds its slot.
         retire(&self.retiring, true);
         if let Some(Spare { mut display, shape: spare_shape, .. }) = spare {
             if spare_shape == shape {
-                if let Some(stage) = display.settle() {
+                if let Some(stage) = display.settle(primary) {
                     log::info!("The phone's display is back, {}x{}", stage.width, stage.height);
                     return Ok((stage, Some(display)));
                 }
@@ -218,7 +224,7 @@ impl Hub {
             // Another shape: it goes before the new one comes, in its slot.
             drop(display);
         }
-        match VirtualDisplay::create(shape.0, shape.1, fps, 0) {
+        match VirtualDisplay::create(shape.0, shape.1, fps, 0, primary) {
             Ok(display) => {
                 self.inner().slot = 0;
                 Ok((display.stage(), Some(display)))
@@ -273,28 +279,28 @@ impl Hub {
         self.put_stage_away(true);
     }
 
-    /// No phone is left: the pointer goes back where it was, the PC is locked again if it was when the first came, and
-    /// the stage is kept as the spare for a while when `spare`, removed at once otherwise. The PC may sleep again once
-    /// no display is left.
+    /// No phone is left: the PC's own monitor is the primary one again, the pointer goes back where it was, the PC is
+    /// locked again if it was when the first came, and the stage is kept as the spare for a while when `spare`, removed
+    /// at once otherwise. The PC may sleep again once no display is left.
     fn put_stage_away(self: &Arc<Self>, spare: bool) {
         let mut inner = self.inner();
         inner.next = None;
         inner.mode = None;
         let stage = inner.stage.take();
         let shape = inner.shape.take();
-        if let (Some(home), Some(stage)) = (inner.pointer_home.take(), stage) {
-            let mut point = POINT::default();
-            // SAFETY: plain calls.
-            unsafe {
-                if GetCursorPos(&mut point).is_ok()
-                    && point.x >= stage.left
-                    && point.x < stage.left + stage.width as i32
-                    && point.y >= stage.top
-                    && point.y < stage.top + stage.height as i32
-                {
-                    let _ = SetCursorPos(home.x, home.y);
-                }
-            }
+        let mut point = POINT::default();
+        // SAFETY: a plain query.
+        let pointer_on_stage = unsafe { GetCursorPos(&mut point) }.is_ok()
+            && stage.is_some_and(|stage| {
+                (stage.left..stage.left + stage.width as i32).contains(&point.x)
+                    && (stage.top..stage.top + stage.height as i32).contains(&point.y)
+            });
+        if let Some(display) = inner.display.as_mut() {
+            display.set_primary(false);
+        }
+        if let (Some(home), true) = (inner.pointer_home.take(), pointer_on_stage) {
+            // SAFETY: a plain call.
+            let _ = unsafe { SetCursorPos(home.x, home.y) };
         }
         if std::mem::take(&mut inner.relocks) && !screen_locked() {
             // SAFETY: a plain call.
@@ -380,6 +386,9 @@ impl Hub {
         }
         let shape = (request.size, pixels_per_point(request.scale));
         if inner.shape == Some(shape) {
+            // Another mode may make another monitor the primary one, which moves the stage.
+            let hub = Arc::clone(self);
+            tokio::task::spawn_blocking(move || hub.follow_display());
             return inner.stage;
         }
         inner.resizing = true;
@@ -394,7 +403,9 @@ impl Hub {
         if retire(&self.retiring, true) {
             self.follow_display();
         }
-        let made = VirtualDisplay::create(shape.0, shape.1, fps, slot);
+        // It stays while `resizing`.
+        let primary = self.inner().mode == Some(DisplayMode::FullScreen);
+        let made = VirtualDisplay::create(shape.0, shape.1, fps, slot, primary);
         let mut inner = self.inner();
         inner.resizing = false;
         let mode = inner.mode;
@@ -436,8 +447,8 @@ impl Hub {
         }
     }
 
-    /// Follows the phones' display when Windows moved or reshaped it, as it does when another display comes or goes.
-    /// Slow when it has to put the display back: off the async threads.
+    /// Follows the phones' display when Windows moved or reshaped it, as it does when another display comes or goes, and
+    /// makes it the primary one or not, as the mode asks. Slow when it has to put the display back: off the async threads.
     fn follow_display(&self) {
         let mut inner = self.inner();
         if inner.resizing || inner.viewers.is_empty() {
@@ -445,11 +456,14 @@ impl Hub {
         }
         let (Some(stage), Some(mode)) = (inner.stage, inner.mode) else { return };
         let Some(display) = inner.display.as_mut() else { return };
-        let Some(now) = display.settle() else { return };
-        // The phone's launcher stands in for the PC's taskbar on a window shown there, whose room the window gets.
-        match mode {
-            DisplayMode::Windowed => crate::taskbar::hide_on(now),
-            _ => crate::taskbar::show_on(now),
+        // The phone's launcher stands in for the PC's taskbar on a window shown there, whose room the window gets. Shown
+        // before the display becomes the primary one, as Explorer may then move the hidden bar to the PC's own monitor.
+        if mode != DisplayMode::Windowed {
+            crate::taskbar::show_on(stage);
+        }
+        let Some(now) = display.settle(mode == DisplayMode::FullScreen) else { return };
+        if mode == DisplayMode::Windowed {
+            crate::taskbar::hide_on(now);
         }
         if now == stage {
             return;

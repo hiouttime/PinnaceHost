@@ -1,7 +1,8 @@
 //! Pictures to video: BGRA to 4:2:0 YUV at the size the stream goes out at, then the GPU's own encoder through Media
 //! Foundation (`hardware`), H.264 or HEVC, or OpenH264 in software, H.264 only, where the GPU has none. The GPU that
 //! draws the screen converts its pictures too (`gpu`) when it can encode them as they are; otherwise they come through
-//! memory, converted here. Either way the output is the length-prefixed units a video packet carries, a keyframe's
+//! memory, converted here. HEVC in 4:4:4, with every pixel's colour, only Intel's and NVIDIA's own encoders write
+//! (`onevpl`, `nvenc`). Either way the output is the length-prefixed units a video packet carries, a keyframe's
 //! parameter sets first (section 7).
 
 use openh264::OpenH264API;
@@ -10,11 +11,13 @@ use openh264::encoder::{
 };
 use openh264::formats::YUVSource;
 use pinnace_protocol::codec::VideoCodec;
-use pinnace_protocol::rate::{MINIMUM_BITRATE, initial_bitrate};
+use pinnace_protocol::rate::PictureShape;
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 
 use crate::capture::{Captured, Picture, Stage};
 use crate::gpu::Converter;
-use crate::hardware;
+use crate::units::{Encoded, Packer};
+use crate::{hardware, nvenc, onevpl};
 
 /// One picture in 4:2:0 YUV: the luma plane, then either both chroma planes (I420, for OpenH264) or their samples
 /// interleaved (NV12, for the GPU).
@@ -170,24 +173,18 @@ impl YUVSource for Yuv420 {
     }
 }
 
-/// The size a `width` × `height` monitor goes out at: whole while it has at most `max_pixels`, else scaled down to fit
-/// them, in even numbers.
-pub fn encoded_size(width: u32, height: u32, max_pixels: u64) -> (usize, usize) {
-    let pixels = u64::from(width) * u64::from(height);
-    let scale = if pixels > max_pixels { (max_pixels as f64 / pixels as f64).sqrt() } else { 1.0 };
-    let even = |side: u32| (((f64::from(side) * scale) as usize) & !1).max(2);
-    (even(width), even(height))
-}
-
-/// An encoded picture: its units, each after its u32 big-endian length, and whether it is a keyframe, which then
-/// carries its parameter sets first.
-pub struct Encoded {
-    pub units: Vec<u8>,
-    pub keyframe: bool,
+/// The size `stage` goes out at: `percent` of its own while it has at most `max_pixels`, else of the size scaled down to
+/// fit them, in even numbers.
+fn encoded_size(stage: Stage, max_pixels: u64, percent: u8) -> (usize, usize) {
+    let pixels = u64::from(stage.width) * u64::from(stage.height);
+    let fit = if pixels > max_pixels { (max_pixels as f64 / pixels as f64).sqrt() } else { 1.0 };
+    let even = |side: u32| (((f64::from(side) * fit * f64::from(percent) / 100.0) as usize) & !1).max(2);
+    (even(stage.width), even(stage.height))
 }
 
 pub struct H264 {
     encoder: Encoder,
+    packer: Packer,
 }
 
 impl H264 {
@@ -200,7 +197,8 @@ impl H264 {
             // A picture the encoder skips to keep to the bitrate is simply not sent.
             .skip_frames(true)
             .vui(VuiConfig::bt709());
-        Ok(H264 { encoder: Encoder::with_api_config(OpenH264API::from_source(), config)? })
+        let encoder = Encoder::with_api_config(OpenH264API::from_source(), config)?;
+        Ok(H264 { encoder, packer: Packer::new(VideoCodec::H264) })
     }
 
     /// Encodes `picture`, as a keyframe when `keyframe`. `None` when the encoder skipped it.
@@ -210,25 +208,8 @@ impl H264 {
             self.encoder.force_intra_frame();
         }
         let stream = self.encoder.encode(picture)?;
-        let frame_type = stream.frame_type();
-        if matches!(frame_type, FrameType::Skip | FrameType::Invalid) {
-            return Ok(None);
-        }
-        let mut units = Vec::new();
-        for layer in (0..stream.num_layers()).filter_map(|index| stream.layer(index)) {
-            for nal in (0..layer.nal_count()).filter_map(|index| layer.nal_unit(index)) {
-                let unit = without_start_code(nal);
-                if unit.is_empty() {
-                    continue;
-                }
-                units.extend_from_slice(&(unit.len() as u32).to_be_bytes());
-                units.extend_from_slice(unit);
-            }
-        }
-        if units.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(Encoded { units, keyframe: matches!(frame_type, FrameType::IDR | FrameType::I) }))
+        let keyframe = matches!(stream.frame_type(), FrameType::IDR | FrameType::I);
+        Ok(self.packer.pack(&stream.to_vec(), keyframe))
     }
 }
 
@@ -260,10 +241,21 @@ pub fn choose_codec(offered: &[VideoCodec]) -> Option<(VideoCodec, String)> {
     None
 }
 
+/// A GPU's encoder that takes its pictures as textures: a `Converter`'s, whose device it was opened on.
+pub trait TextureEncoder {
+    fn name(&self) -> &str;
+
+    /// Encodes `picture`, as a keyframe when `keyframe`. `None` when the encoder skipped it.
+    fn encode_texture(&mut self, picture: &ID3D11Texture2D, keyframe: bool) -> anyhow::Result<Option<Encoded>>;
+
+    /// Changes the bitrate on the go, with no keyframe.
+    fn set_bitrate(&mut self, bitrate: u32) -> anyhow::Result<()>;
+}
+
 /// Each with the newest picture, as it takes it.
 enum Engine {
-    /// The pictures never leave the GPU.
-    Gpu(hardware::Encoder, Converter),
+    /// The pictures never leave the GPU. The encoder reads the converter's textures, so it goes first.
+    Gpu(Box<dyn TextureEncoder>, Converter),
     /// The GPU's encoder, fed from memory.
     Hardware(hardware::Encoder, Yuv420),
     Software(H264, Yuv420),
@@ -272,32 +264,27 @@ enum Engine {
 /// One stream's encoder, the GPU's or OpenH264.
 pub struct VideoEncoder {
     engine: Engine,
+    codec: VideoCodec,
     width: usize,
     height: usize,
+    /// Of the size the monitor would go out at whole.
+    percent: u8,
     fps: u32,
     bitrate: u32,
 }
 
-/// What a stream asks of its encoder: the codec the session named, the monitor, and the phone's most frames a second
-/// and bits per second.
+/// What a stream asks of its encoder: the codec the session named, the monitor, the most frames a second it will get,
+/// the bitrate to start at, and the pictures' size and chroma, which is 4:4:4 only in HEVC and where the GPU can.
 pub struct Wanted {
     pub codec: VideoCodec,
     pub stage: Stage,
-    pub fps: i64,
-    pub max_bitrate: i64,
+    pub max_fps: u32,
+    pub bitrate: u32,
+    pub shape: PictureShape,
 }
 
-/// OpenH264's bitrate: it can't change on the go, nor follow the link.
-const SOFTWARE_BITRATE: i64 = 8_000_000;
-
-/// The bitrate to send at while the phone allows `max_bitrate`: the GPU's starts where every host's stream does.
-fn bitrate_for(max_bitrate: i64, hardware: bool) -> u32 {
-    if hardware {
-        return initial_bitrate(max_bitrate) as u32;
-    }
-    max_bitrate.min(SOFTWARE_BITRATE).max(MINIMUM_BITRATE) as u32
-}
-
+/// The most OpenH264 sends at.
+const SOFTWARE_BITRATE: u32 = 8_000_000;
 /// The most pixels OpenH264 takes on: about 1920 × 1250. Larger monitors are scaled down to it.
 const SOFTWARE_MAX_PIXELS: u64 = 2_400_000;
 /// OpenH264 keeps up with 30 pictures a second at that size on most PCs.
@@ -306,49 +293,63 @@ const SOFTWARE_MAX_FPS: u32 = 30;
 const GPU_MAX_PIXELS: u64 = 3840 * 2160;
 /// Through memory only a 2560 × 1600 one does, as the pictures are converted to YUV on the CPU.
 const HARDWARE_MAX_PIXELS: u64 = 2560 * 1600;
-/// As on the Mac: the capture gives at most 60.
-const HARDWARE_MAX_FPS: u32 = 60;
 
 impl VideoEncoder {
-    /// The GPU's encoder for `wanted.codec`, or for H.264 OpenH264 when the GPU's won't start.
+    /// The GPU's encoder for `wanted.codec`, or for H.264 OpenH264 when the GPU's won't start. In 4:2:0 where 4:4:4 is
+    /// wanted and the GPU can't.
     pub fn open(wanted: &Wanted) -> anyhow::Result<Self> {
-        let stage = wanted.stage;
+        let Wanted { codec, stage, max_fps: fps, bitrate, shape: PictureShape { percent, .. } } = *wanted;
         if !software_only() {
-            let fps = wanted.fps.clamp(1, i64::from(HARDWARE_MAX_FPS)) as u32;
-            let bitrate = bitrate_for(wanted.max_bitrate, true);
-            let (width, height) = encoded_size(stage.width, stage.height, GPU_MAX_PIXELS);
-            let on_gpu = Converter::new(stage, (width, height), fps).and_then(|converter| {
-                let encoder = hardware::Encoder::open(wanted.codec, width, height, bitrate, fps, Some(&converter))?;
-                let mut opened =
-                    VideoEncoder { engine: Engine::Gpu(encoder, converter), width, height, fps, bitrate };
-                // A blank picture all the way through: a driver that can't do it must fail here, where memory can still
-                // take over.
+            let (width, height) = encoded_size(stage, GPU_MAX_PIXELS, percent);
+            let on_gpu = |full_chroma: bool| -> anyhow::Result<Self> {
+                let converter = Converter::new(stage, (width, height), fps, full_chroma)?;
+                let encoder: Box<dyn TextureEncoder> = match converter.vendor {
+                    _ if !full_chroma => {
+                        Box::new(hardware::Encoder::open(codec, width, height, bitrate, fps, Some(&converter))?)
+                    }
+                    onevpl::VENDOR => Box::new(onevpl::Encoder::open(&converter, bitrate)?),
+                    nvenc::VENDOR => Box::new(nvenc::Encoder::open(&converter, bitrate)?),
+                    vendor => anyhow::bail!("no encoder for it on GPUs of {vendor:#06x}"),
+                };
+                let engine = Engine::Gpu(encoder, converter);
+                let mut opened = VideoEncoder { engine, codec, width, height, percent, fps, bitrate };
+                // A blank picture all the way through: a driver that can't do it must fail here, where another way can
+                // still take over. One asked for 4:4:4 may go on with 4:2:0 and say nothing, so its own words count.
                 opened.load_screenshot(vec![0; width * height * 4])?;
-                opened.encode(true)?;
+                let blank = opened.encode(true)?;
+                anyhow::ensure!(
+                    !full_chroma || blank.is_some_and(|blank| blank.chroma_format() == Some(3)),
+                    "the encoder wrote something else"
+                );
                 Ok(opened)
-            });
-            match on_gpu {
+            };
+            if wanted.shape.full_chroma && codec == VideoCodec::Hevc {
+                match on_gpu(true) {
+                    Ok(opened) => return Ok(opened),
+                    Err(error) => log::info!("The pictures go out in 4:2:0, as 4:4:4 doesn't work here: {error}"),
+                }
+            }
+            match on_gpu(false) {
                 Ok(opened) => return Ok(opened),
                 Err(error) => log::info!("The pictures go through memory, as they can't stay on the GPU: {error}"),
             }
-            let (width, height) = encoded_size(stage.width, stage.height, HARDWARE_MAX_PIXELS);
-            match hardware::Encoder::open(wanted.codec, width, height, bitrate, fps, None) {
+            let (width, height) = encoded_size(stage, HARDWARE_MAX_PIXELS, percent);
+            match hardware::Encoder::open(codec, width, height, bitrate, fps, None) {
                 Ok(encoder) => {
                     let engine = Engine::Hardware(encoder, Yuv420::nv12(width, height));
-                    return Ok(VideoEncoder { engine, width, height, fps, bitrate });
+                    return Ok(VideoEncoder { engine, codec, width, height, percent, fps, bitrate });
                 }
-                Err(error) if wanted.codec == VideoCodec::H264 => {
+                Err(error) if codec == VideoCodec::H264 => {
                     log::warn!("The GPU's H.264 encoder won't start, so OpenH264 encodes: {error}");
                 }
                 Err(error) => return Err(error),
             }
         }
-        anyhow::ensure!(wanted.codec == VideoCodec::H264, "OpenH264 encodes only H.264");
-        let (width, height) = encoded_size(stage.width, stage.height, SOFTWARE_MAX_PIXELS);
-        let fps = wanted.fps.clamp(1, i64::from(SOFTWARE_MAX_FPS)) as u32;
-        let bitrate = bitrate_for(wanted.max_bitrate, false);
+        anyhow::ensure!(codec == VideoCodec::H264, "OpenH264 encodes only H.264");
+        let (width, height) = encoded_size(stage, SOFTWARE_MAX_PIXELS, percent);
+        let (fps, bitrate) = (fps.min(SOFTWARE_MAX_FPS), bitrate.min(SOFTWARE_BITRATE));
         let engine = Engine::Software(H264::new(bitrate, fps as f32)?, Yuv420::i420(width, height));
-        Ok(VideoEncoder { engine, width, height, fps, bitrate })
+        Ok(VideoEncoder { engine, codec, width, height, percent, fps, bitrate })
     }
 
     /// The size pictures go out at.
@@ -356,6 +357,12 @@ impl VideoEncoder {
         (self.width, self.height)
     }
 
+    /// How much that is of the size the monitor would go out at whole.
+    pub fn percent(&self) -> u8 {
+        self.percent
+    }
+
+    /// The most frames a second it keeps up with.
     pub fn fps(&self) -> u32 {
         self.fps
     }
@@ -364,13 +371,20 @@ impl VideoEncoder {
         self.bitrate
     }
 
-    /// For the log: which encoder, and the codec.
+    /// Whether the pictures go out in 4:4:4.
+    pub fn full_chroma(&self) -> bool {
+        self.converter().is_some_and(|converter| converter.full_chroma)
+    }
+
+    /// For the log: which encoder, the codec and the chroma.
     pub fn describe(&self) -> String {
-        match &self.engine {
-            Engine::Gpu(encoder, _) => format!("{:?} on the GPU, start to end ({})", encoder.codec(), encoder.name()),
-            Engine::Hardware(encoder, _) => format!("{:?} on the GPU ({})", encoder.codec(), encoder.name()),
-            Engine::Software(..) => "H264 in software (OpenH264)".into(),
-        }
+        let chroma = if self.full_chroma() { "4:4:4" } else { "4:2:0" };
+        let by = match &self.engine {
+            Engine::Gpu(encoder, _) => format!("on the GPU, start to end ({})", encoder.name()),
+            Engine::Hardware(encoder, _) => format!("on the GPU ({})", encoder.name()),
+            Engine::Software(..) => "in software (OpenH264)".into(),
+        };
+        format!("{:?} {chroma} {by}", self.codec)
     }
 
     /// The converter whose device the screen must be captured on, when the pictures stay on the GPU.
@@ -416,69 +430,23 @@ impl VideoEncoder {
         !matches!(self.engine, Engine::Software(..))
     }
 
-    /// Sends at `bitrate` from now on, on the GPU's encoder, which changes it on the go.
+    /// Sends at `bitrate` from now on. The GPU's encoder changes it on the go; OpenH264 starts over, with a keyframe.
     pub fn set_bitrate(&mut self, bitrate: u32) -> anyhow::Result<()> {
-        let (Engine::Gpu(encoder, _) | Engine::Hardware(encoder, _)) = &mut self.engine else {
-            anyhow::bail!("OpenH264 keeps its bitrate")
-        };
-        anyhow::ensure!(encoder.set_bitrate(bitrate), "the GPU's encoder won't take {bitrate} bps");
+        let bitrate = if self.is_hardware() { bitrate } else { bitrate.min(SOFTWARE_BITRATE) };
+        match &mut self.engine {
+            Engine::Gpu(encoder, _) => encoder.set_bitrate(bitrate)?,
+            Engine::Hardware(encoder, _) => encoder.set_bitrate(bitrate)?,
+            Engine::Software(encoder, _) => *encoder = H264::new(bitrate, self.fps as f32)?,
+        }
         self.bitrate = bitrate;
         Ok(())
-    }
-
-    /// Follows the most the phone now allows. The GPU's encoder changes its bitrate on the go; OpenH264 starts over,
-    /// so the next picture must be a keyframe, and then this says `true`.
-    pub fn set_max_bitrate(&mut self, max_bitrate: i64) -> anyhow::Result<bool> {
-        let bitrate = bitrate_for(max_bitrate, self.is_hardware());
-        if bitrate == self.bitrate {
-            return Ok(false);
-        }
-        let keyframe = match &mut self.engine {
-            Engine::Gpu(encoder, _) | Engine::Hardware(encoder, _) => {
-                anyhow::ensure!(encoder.set_bitrate(bitrate), "the GPU's encoder won't take {bitrate} bps");
-                false
-            }
-            Engine::Software(encoder, _) => {
-                *encoder = H264::new(bitrate, self.fps as f32)?;
-                true
-            }
-        };
-        self.bitrate = bitrate;
-        Ok(keyframe)
-    }
-}
-
-/// A unit as OpenH264 writes it, after its Annex B start code.
-fn without_start_code(nal: &[u8]) -> &[u8] {
-    if let Some(rest) = nal.strip_prefix(&[0, 0, 0, 1]) {
-        rest
-    } else if let Some(rest) = nal.strip_prefix(&[0, 0, 1]) {
-        rest
-    } else {
-        nal
-    }
-}
-
-/// The units of a packet, past their lengths; `None` unless one or more, none empty, fill it exactly. Each app checks
-/// a packet's units itself (section 7), and so does this one before it sends its own.
-pub fn units(mut packed: &[u8]) -> Option<Vec<&[u8]>> {
-    let mut found = Vec::new();
-    loop {
-        let (length, rest) = packed.split_first_chunk::<4>()?;
-        let length = u32::from_be_bytes(*length) as usize;
-        if length == 0 || length > rest.len() {
-            return None;
-        }
-        found.push(&rest[..length]);
-        packed = &rest[length..];
-        if packed.is_empty() {
-            return Some(found);
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use pinnace_protocol::video::units;
+
     use super::*;
 
     fn solid(width: usize, height: usize, bgra: [u8; 4]) -> Vec<u8> {
@@ -500,18 +468,16 @@ mod tests {
 
     #[test]
     fn big_monitors_are_scaled_to_fit_in_even_sizes() {
-        assert_eq!(encoded_size(1920, 1080, 2_400_000), (1920, 1080));
-        let (width, height) = encoded_size(3840, 2160, 2_400_000);
+        let size = |width, height, percent| {
+            encoded_size(Stage { left: 0, top: 0, width, height, scale: 1.0 }, 2_400_000, percent)
+        };
+        assert_eq!(size(1920, 1080, 100), (1920, 1080));
+        assert_eq!(size(1920, 1080, 75), (1440, 810));
+        assert_eq!(size(1366, 768, 50), (682, 384));
+        let (width, height) = size(3840, 2160, 100);
         assert!(width * height <= 2_400_000 && width % 2 == 0 && height % 2 == 0);
         assert!((width as f64 / height as f64 - 16.0 / 9.0).abs() < 0.01, "{width}x{height} keeps the shape");
-    }
-
-    #[test]
-    fn units_must_fill_the_packet() {
-        assert_eq!(units(&[0, 0, 0, 1, 9, 0, 0, 0, 2, 7, 7]), Some(vec![&[9][..], &[7, 7][..]]));
-        assert_eq!(units(&[0, 0, 0, 0]), None);
-        assert_eq!(units(&[0, 0, 0, 2, 9]), None);
-        assert_eq!(units(&[]), None);
+        assert_eq!(size(3840, 2160, 50), (width / 2 & !1, height / 2 & !1));
     }
 
     #[test]
@@ -531,17 +497,36 @@ mod tests {
     #[test]
     #[ignore]
     fn the_screens_own_gpu_encodes_its_pictures() {
-        for codec in [VideoCodec::Hevc, VideoCodec::H264] {
-            let stage = crate::capture::primary_stage().unwrap();
-            let mut encoder = VideoEncoder::open(&Wanted { codec, stage, fps: 60, max_bitrate: 20_000_000 }).unwrap();
-            println!("{:?}, {}", encoder.size(), encoder.describe());
+        let stage = crate::capture::primary_stage().unwrap();
+        for (codec, full_chroma, percent, bitrate) in [
+            (VideoCodec::Hevc, true, 100, 16_000_000),
+            (VideoCodec::Hevc, true, 100, 150_000_000),
+            (VideoCodec::Hevc, false, 100, 10_000_000),
+            (VideoCodec::Hevc, false, 75, 1_400_000),
+            (VideoCodec::Hevc, false, 50, 400_000),
+            (VideoCodec::H264, false, 100, 10_000_000),
+            (VideoCodec::H264, false, 50, 400_000),
+        ] {
+            let shape = PictureShape { fps: 60, percent, full_chroma };
+            let mut encoder = VideoEncoder::open(&Wanted { codec, stage, max_fps: 60, bitrate, shape }).unwrap();
+            println!("{:?} at {bitrate} bps, {}", encoder.size(), encoder.describe());
             assert!(encoder.converter().is_some(), "the pictures stay on the GPU");
             let (width, height) = encoder.size();
             encoder.load_screenshot(pattern(width, height)).unwrap();
             for keyframe in [true, false, false] {
                 let encoded = encoder.encode(keyframe).unwrap().expect("each picture comes out");
                 assert!(units(&encoded.units).is_some());
-                assert!(encoded.keyframe || !keyframe);
+                assert_eq!(encoded.keyframe, keyframe);
+                if keyframe && codec == VideoCodec::Hevc {
+                    let expected = if encoder.full_chroma() { 3 } else { 1 };
+                    assert_eq!(encoded.chroma_format(), Some(expected));
+                }
+            }
+            // Up to the most a phone allows and back down, in the same stream.
+            for bitrate in [30_000_000, 150_000_000, 5_000_000] {
+                encoder.set_bitrate(bitrate).unwrap();
+                let encoded = encoder.encode(false).unwrap().expect("each picture comes out");
+                assert!(!encoded.keyframe, "{bitrate} bps takes no keyframe");
             }
         }
     }

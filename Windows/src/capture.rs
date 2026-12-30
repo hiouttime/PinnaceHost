@@ -97,20 +97,27 @@ pub fn primary_stage() -> anyhow::Result<Stage> {
     Ok(stage_of(&primary.2))
 }
 
-/// The monitor whose GDI name is `name`, such as `\\.\DISPLAY5`, once it is on the desktop.
-pub fn stage_named(name: &str) -> Option<Stage> {
-    outputs().ok()?.into_iter().find_map(|(_, _, description)| {
+/// Every monitor on the desktop, by GDI name, such as `\\.\DISPLAY5`.
+pub fn stages() -> Vec<(String, Stage)> {
+    let named = |(_, _, description): (IDXGIAdapter1, IDXGIOutput, DXGI_OUTPUT_DESC)| {
         let units = &description.DeviceName;
         let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
-        (String::from_utf16_lossy(&units[..end]).eq_ignore_ascii_case(name)).then(|| stage_of(&description))
-    })
+        (String::from_utf16_lossy(&units[..end]), stage_of(&description))
+    };
+    outputs().unwrap_or_default().into_iter().map(named).collect()
 }
 
-/// The monitor at `stage`, with the GPU that drives it.
+/// The monitor whose GDI name is `name`, once it is on the desktop.
+pub fn stage_named(name: &str) -> Option<Stage> {
+    stages().into_iter().find_map(|(found, stage)| found.eq_ignore_ascii_case(name).then_some(stage))
+}
+
+/// The monitor at `stage`, with the GPU that drives it. By its size too: while the primary monitor changes, another one
+/// may be where it was.
 pub fn output_at(stage: Stage) -> anyhow::Result<(IDXGIAdapter1, IDXGIOutput)> {
     outputs()?
         .into_iter()
-        .find(|(_, _, description)| stage_of(description).left == stage.left && stage_of(description).top == stage.top)
+        .find(|(_, _, description)| Stage { scale: stage.scale, ..stage_of(description) } == stage)
         .map(|(adapter, output, _)| (adapter, output))
         .ok_or_else(|| anyhow::anyhow!("the session's monitor is gone"))
 }

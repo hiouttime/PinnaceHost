@@ -7,7 +7,6 @@
 //! in place, naming no folder: it stays where it is. What the host keeps in `%APPDATA%\Pinnace` stays when it is
 //! uninstalled.
 
-use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
@@ -25,8 +24,8 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_DWORD, RegCloseKey,
+    RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, IShellLinkW, ShellLink};
@@ -158,34 +157,12 @@ pub fn within(chosen: &Path) -> PathBuf {
 
 /// The folder Settings › Apps' entry records, while the host is installed.
 fn installed_folder() -> Option<PathBuf> {
-    read_app_string("InstallLocation").map(PathBuf::from)
-}
-
-fn read_app_string(name: &str) -> Option<String> {
-    let (key, value) = (HSTRING::from(APPS_ENTRY), HSTRING::from(name));
-    let mut size = 0u32;
-    // SAFETY: the first call only measures the text; the second writes at most `size` bytes into a buffer that large.
-    unsafe {
-        RegGetValueW(HKEY_LOCAL_MACHINE, &key, &value, RRF_RT_REG_SZ, None, None, Some(&mut size)).ok().ok()?;
-        let mut text = vec![0u16; size as usize / 2];
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            &key,
-            &value,
-            RRF_RT_REG_SZ,
-            None,
-            Some(text.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
-        .ok()
-        .ok()?;
-        let length = text.iter().position(|&unit| unit == 0).unwrap_or(text.len());
-        Some(std::ffi::OsString::from_wide(&text[..length]).to_string_lossy().into_owned())
-    }
+    crate::system::registry_text(APPS_ENTRY, "InstallLocation").map(PathBuf::from)
 }
 
 fn newer_installed() -> bool {
-    read_app_string("DisplayVersion").is_some_and(|v| crate::updater::newer(&v, env!("CARGO_PKG_VERSION")))
+    crate::system::registry_text(APPS_ENTRY, "DisplayVersion")
+        .is_some_and(|version| crate::updater::newer(&version, env!("CARGO_PKG_VERSION")))
 }
 
 /// Gives the folder Program Files' protection, since the service runs the program in it as `SYSTEM`: owned by the

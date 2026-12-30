@@ -12,7 +12,7 @@ use pinnace_host_common::{Media, Reply, Tell};
 use pinnace_protocol::codec::{
     ControlResponse, DisplaySize, Failure, Integer, ReceiverReport, StreamQuality, VideoCodec,
 };
-use pinnace_protocol::rate::{RateControl, frame_rate};
+use pinnace_protocol::rate::{PictureShape, RateControl, RateStep, ShapeControl};
 
 use crate::capture::{Duplicator, Next, Stage};
 use crate::encode::{VideoEncoder, Wanted};
@@ -23,6 +23,8 @@ pub struct Config {
     pub stage: Stage,
     /// What the session named in `sessionReady`.
     pub codec: VideoCodec,
+    /// Whether the phone decodes 4:4:4.
+    pub full_chroma: bool,
     pub max_bitrate: i64,
     pub max_fps: i64,
     pub media: Media,
@@ -113,42 +115,46 @@ const STILL_AFTER: Duration = Duration::from_millis(200);
 
 fn run(config: Config, shared: &Shared) {
     let stage = config.stage;
+    // As on the Mac: the capture gives at most 60.
+    let max_fps = config.max_fps.clamp(1, 60) as u32;
     let mut max_bitrate = shared.max_bitrate.load(Ordering::Relaxed);
-    let wanted = Wanted {
-        codec: config.codec,
-        stage,
-        fps: config.max_fps,
-        max_bitrate,
+    let rate = RateControl::new(max_bitrate);
+    let shapes = ShapeControl::new(false);
+    // The whole picture's, while it may go out in 4:4:4: no longer once it turned out that this PC can't.
+    let mut pixels = (config.full_chroma && config.codec == VideoCodec::Hevc)
+        .then(|| u64::from(stage.width) * u64::from(stage.height));
+    let mut shape = shapes.follow(rate.bitrate(), max_fps, pixels, false);
+    let open = |bitrate: i64, shape: PictureShape| {
+        VideoEncoder::open(&Wanted { codec: config.codec, stage, max_fps, bitrate: bitrate as u32, shape })
     };
-    let mut encoder = match VideoEncoder::open(&wanted) {
+    let mut encoder = match open(rate.bitrate(), shape) {
         Ok(encoder) => encoder,
         Err(error) => return config.failed(format!("the {:?} encoder won't start: {error}", config.codec)),
     };
-    let (width, height) = encoder.size();
-    let max_fps = encoder.fps();
-    // The GPU's encoder changes its bitrate on the go, so it follows the link; OpenH264 would start over each time.
-    let rate = encoder.is_hardware().then(|| RateControl::new(max_bitrate));
-    let mut fps = rate.as_ref().map_or(max_fps, |rate| frame_rate(30, rate.bitrate(), max_fps));
-    let mut interval = Duration::from_secs_f64(1.0 / f64::from(fps));
-    let quality = |bitrate: u32, fps: u32| StreamQuality {
-        bitrate: Integer(i64::from(bitrate)),
-        fps: Integer(i64::from(fps)),
-        full_chroma: false,
-        scale: 1.0,
-        hdr: false,
-        size: DisplaySize { width: Integer(width as i64), height: Integer(height as i64) },
+    let tell_quality = |encoder: &VideoEncoder, shape: PictureShape| {
+        let (width, height) = encoder.size();
+        config.reply.control(ControlResponse::Quality(StreamQuality {
+            bitrate: Integer(i64::from(encoder.bitrate())),
+            fps: Integer(i64::from(shape.fps.min(encoder.fps()))),
+            full_chroma: encoder.full_chroma(),
+            scale: f64::from(encoder.percent()) / 100.0,
+            hdr: false,
+            size: DisplaySize { width: Integer(width as i64), height: Integer(height as i64) },
+        }));
     };
-    log::info!(
-        "Streaming {}x{} at {}x{}, {} fps, {} kbps, {}",
-        stage.width,
-        stage.height,
-        width,
-        height,
-        fps,
-        encoder.bitrate() / 1000,
-        encoder.describe()
-    );
-    config.reply.control(ControlResponse::Quality(quality(encoder.bitrate(), fps)));
+    let starts = |encoder: &VideoEncoder, shape: PictureShape| {
+        let (width, height) = encoder.size();
+        log::info!(
+            "Streaming {}x{} at {width}x{height}, {} fps, {} kbps, {}",
+            stage.width,
+            stage.height,
+            shape.fps.min(encoder.fps()),
+            encoder.bitrate() / 1000,
+            encoder.describe()
+        );
+        tell_quality(encoder, shape);
+    };
+    starts(&encoder, shape);
 
     let mut has_picture = false;
     // A new picture came that hasn't been encoded yet.
@@ -164,19 +170,22 @@ fn run(config: Config, shared: &Shared) {
 
     while !shared.stopped.load(Ordering::Relaxed) {
         let Some(screen) = duplicator.as_mut() else {
+            if shape.full_chroma && !encoder.full_chroma() {
+                pixels = None;
+                shape.full_chroma = false;
+            }
             // A duplication is of the desktop taking input: the lock screen's or a UAC prompt's while they show, when
             // the host may reach them.
             crate::input_desktop::follow();
-            match Duplicator::new(stage, encoder.converter().map(Converter::device)) {
+            match Duplicator::new(stage, encoder.converter().map(|converter| &converter.device)) {
                 Ok(new) => {
                     duplicator = Some(new);
-                    if let Some(rate) = &rate {
-                        rate.restarted();
-                    }
+                    rate.restarted();
                     unavailable_since = None;
                     // A duplication gives nothing until the screen changes, so the opening picture is a screenshot,
                     // taken after the duplication began so that no change falls between the two. The phone gets it as
                     // a keyframe.
+                    let (width, height) = encoder.size();
                     if let Some(bgra) = crate::preview::grab(stage, width as u32, height as u32) {
                         if let Err(error) = encoder.load_screenshot(bgra) {
                             return config.failed(format!("the screen's picture can't be converted: {error}"));
@@ -201,6 +210,7 @@ fn run(config: Config, shared: &Shared) {
             continue;
         };
 
+        let interval = Duration::from_secs_f64(1.0 / f64::from(shape.fps.min(encoder.fps())));
         let now = Instant::now();
         let wait = if dirty { next_due.saturating_duration_since(now) } else { interval.max(Duration::from_millis(50)) };
         let changed = screen.next(wait.as_millis().clamp(1, 100) as u32, |next| match next {
@@ -224,46 +234,41 @@ fn run(config: Config, shared: &Shared) {
             }
         }
 
+        let before = rate.bitrate();
         let latest_max = shared.max_bitrate.load(Ordering::Relaxed);
+        let ceiling = (latest_max != max_bitrate).then(|| rate.set_max(latest_max));
+        max_bitrate = latest_max;
         let reports = std::mem::take(&mut *shared.reports.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        if let Some(rate) = &rate {
-            let before = rate.bitrate();
-            let ceiling = (latest_max != max_bitrate).then(|| rate.set_max(latest_max));
-            max_bitrate = latest_max;
-            let path_queue = config.media.path.path_queue_ms();
-            let bitrate = ceiling.into_iter().chain(reports.into_iter().map(|report| rate.report(report, path_queue))).fold(
-                before,
-                |last, step| {
-                    if step.bitrate != last {
-                        log::info!("Bitrate {} kbps: {}", step.bitrate / 1000, step.because);
+        let path_queue = config.media.path.path_queue_ms();
+        // The GPU's encoder changes its bitrate on the go, so it follows the link; OpenH264, which starts over each time,
+        // follows only what the phone allows.
+        let reported = reports.into_iter().filter(|_| encoder.is_hardware()).map(|report| rate.report(report, path_queue));
+        let latest = ceiling.into_iter().chain(reported).fold(None, |last: Option<RateStep>, step| {
+            if step.bitrate != last.map_or(before, |last| last.bitrate) {
+                log::info!("Bitrate {} kbps: {}", step.bitrate / 1000, step.because);
+            }
+            Some(step)
+        });
+        if let Some(RateStep { bitrate, measured, .. }) = latest {
+            let last = std::mem::replace(&mut shape, shapes.follow(bitrate, max_fps, pixels, measured));
+            if (shape.percent, shape.full_chroma) != (last.percent, last.full_chroma) {
+                match open(bitrate, shape) {
+                    Ok(opened) => {
+                        encoder = opened;
+                        starts(&encoder, shape);
+                        // The new encoder's device takes the screen over, and has no picture yet.
+                        duplicator = None;
+                        has_picture = false;
+                        continue;
                     }
-                    step.bitrate
-                },
-            );
-            if bitrate != before {
-                match encoder.set_bitrate(bitrate as u32) {
-                    Ok(()) => {
-                        fps = frame_rate(fps, bitrate, max_fps);
-                        interval = Duration::from_secs_f64(1.0 / f64::from(fps));
-                        config.reply.control(ControlResponse::Quality(quality(encoder.bitrate(), fps)));
-                    }
-                    Err(error) => log::error!("The encoder won't take {bitrate} bps: {error}"),
+                    Err(error) => log::warn!("Stays with {}: {error}", encoder.describe()),
                 }
             }
-        } else if latest_max != max_bitrate {
-            max_bitrate = latest_max;
-            let before = encoder.bitrate();
-            match encoder.set_max_bitrate(max_bitrate) {
-                Ok(keyframe) => {
-                    if keyframe {
-                        shared.keyframe.store(true, Ordering::Relaxed);
-                    }
-                    if encoder.bitrate() != before {
-                        log::info!("Bitrate {} kbps, as the phone allows {max_bitrate} bps", encoder.bitrate() / 1000);
-                        config.reply.control(ControlResponse::Quality(quality(encoder.bitrate(), fps)));
-                    }
-                }
-                Err(error) => log::error!("The encoder won't follow {max_bitrate} bps: {error}"),
+            if bitrate != before && let Err(error) = encoder.set_bitrate(bitrate as u32) {
+                log::error!("The encoder won't take {bitrate} bps: {error}");
+            }
+            if bitrate != before || shape != last {
+                tell_quality(&encoder, shape);
             }
         }
 
@@ -295,10 +300,6 @@ fn run(config: Config, shared: &Shared) {
         };
         passes += 1;
         encoded_at = Instant::now();
-        // Each app checks a packet's units itself (section 7), this one too before it sends its own.
-        if crate::encode::units(&encoded.units).is_none() {
-            return config.failed("the encoder wrote units that don't parse".into());
-        }
         // A streamer stopped for another, which may already be sending, numbers nothing more: its picture would come
         // between the new one's.
         if shared.stopped.load(Ordering::Relaxed) {
@@ -309,9 +310,7 @@ fn run(config: Config, shared: &Shared) {
             return;
         }
         let length = encoded.units.len();
-        if let Some(rate) = &rate {
-            rate.sent(length as i64);
-        }
+        rate.sent(length as i64);
         sent.1 += length;
         sent.2 += 1;
         if sent.0.elapsed() >= Duration::from_secs(10) {

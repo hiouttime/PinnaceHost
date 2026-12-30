@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import Metal
 import os
 import PinnaceCore
 import PinnaceProtocol
@@ -47,14 +48,21 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var shown: (display: SCDisplay, wallpaper: [SCRunningApplication])?
   /// The video sent since `start`, for the log.
   private var sent = (start: ContinuousClock.now, bytes: 0)
-  /// The phone decodes 4:4:4.
+  /// Whether the Mac's GPU takes 10-bit video, which 4:4:4 and HDR are captured as. A virtual machine's doesn't, and
+  /// `WindowServer` aborts on the first such picture, which logs the user out.
+  private static let capturesTenBit = MTLCreateSystemDefaultDevice().map {
+    unsafeBitCast($0, to: TenBitVideoSupport.self).supportsYCBCRFormats12 == true
+  } ?? false
+  /// The phone decodes 4:4:4, and the Mac captures it.
   private let fullChromaAllowed: Bool
-  /// The phone's screen shows HDR, so the video may be.
+  /// The phone's screen shows HDR and the Mac captures it, so the video may be.
   private let hdrAllowed: Bool
   /// Turns `quality.hdr` on while the display shows HDR content, when `hdrAllowed`.
   private var watcher: HDRContentWatcher?
   /// The stream's bitrate, moved by the phone's reports by the same rules on every host; see `RateControl` in Host/Core.
   private let rate: RateControl
+  /// The frame rate, size and chroma the bitrate leaves room for, by shared rules too.
+  private let shapes = ShapeControl(fixedFps: false)
   private var quality: StreamQuality
   /// The encoder, the size, pixel format and range of the frames it was made for, and whether each frame is flushed
   /// through it. Replacing or clearing it first emits the frames still in the old one, so each reports back and
@@ -92,8 +100,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// skipping frames here: changing the capture's rate stalls its queue, which is the session's, for up to 100 ms.
   private var lastEncode = ContinuousClock.now - .seconds(1)
   private var needsKeyframe = true
-  /// When the bitrate last allowed the current size and chroma; they step down only once it hasn't for a while.
-  private var shapeAllowed = ContinuousClock.now
   /// What the stream did since the log's last line, written there once a second while there is anything to say.
   private var second = Second()
   /// Why the frame in `pending` wasn't encoded when it last could have been. A newer frame replaces it, and the log
@@ -157,8 +163,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     self.clientScale = clientScale
     self.options = options
     self.desktop = desktop
-    self.fullChromaAllowed = fullChromaAllowed
-    self.hdrAllowed = hdrAllowed
+    self.fullChromaAllowed = fullChromaAllowed && Self.capturesTenBit
+    self.hdrAllowed = hdrAllowed && Self.capturesTenBit
     self.queue = queue
     self.link = link
     rate = RateControl(max: Int64(options.maxBitrate))
@@ -167,7 +173,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       size: DisplaySize(width: Int(area.width), height: Int(area.height))
     )
     super.init()
-    quality = ladder(for: quality.bitrate)
+    quality = quality(at: quality.bitrate, waits: false)
   }
 
   /// Starts capturing. A display just made takes a moment to be shareable, so this waits up to two seconds for it.
@@ -424,7 +430,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
   /// Works the quality out again for a new source size or range, the display's or a simulator screen's.
   private func sourceChanged() {
-    quality = ladder(for: quality.bitrate)
+    quality = quality(at: quality.bitrate, waits: false)
     rate.restarted()
     link.control(response: .quality(quality))
   }
@@ -644,13 +650,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   // MARK: Quality
 
   private func change(_ step: RateStep) {
-    let now = ContinuousClock.now
     let old = quality
-    var next = ladder(for: Int(step.bitrate))
-    // A smaller picture or 4:2:0 restarts the capture and looks worse for longer than a short dip in the network, so
-    // they wait until the bitrate has stayed low for five seconds. Going back up is at once.
-    if next.scale >= old.scale, next.fullChroma || !old.fullChroma { shapeAllowed = now }
-    if step.measured, now - shapeAllowed < .seconds(5) { next = ladder(for: Int(step.bitrate), keepingShape: true) }
+    let next = quality(at: Int(step.bitrate), waits: step.measured)
     guard next != old else { return }
     let reshaped = (next.fullChroma, next.scale) != (old.fullChroma, old.scale)
     if reshaped { rate.restarted() }
@@ -694,32 +695,18 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     )
   }
 
-  /// What to send at `bitrate`: below about 3 Mbps 30 frames a second, below 1.5 Mbps a smaller picture, and full
-  /// chroma scaled by encoded pixel area (~16 Mbps at 4 MP, ~4 Mbps on small viewports). `keepingShape`, the picture
-  /// gets no smaller and loses no chroma.
-  private func ladder(for bitrate: Int, keepingShape: Bool = false) -> StreamQuality {
+  /// What to send at `bitrate` from now on; a smaller picture or 4:2:0 may have to wait (`ShapeControl.follow`).
+  private func quality(at bitrate: Int, waits: Bool) -> StreamQuality {
     let base = captureBaseSize()
-    let areaRatio = min(1.0, Double(base.width * base.height) / 4_000_000)
-    // Thresholds assume at least 30 fps; when capped lower (such as 1 fps in Picture in Picture) each frame carries
-    // `30 / frameRate` times as many bits, keeping the current resolution and chroma from stepping down and
-    // restarting capture without promoting them above what the unthrottled link earned.
-    let capped = options.frameRate < 30
-    let budget = bitrate * 30 / min(options.frameRate, 30)
-    var scale = switch budget {
-    case (quality.scale == 1 ? 1_500_000 : 2_000_000)...: 1.0
-    case (quality.scale >= 0.75 ? 700_000 : 1_000_000)...: 0.75
-    default: 0.5
-    }
-    if capped { scale = min(scale, quality.scale) }
-    if keepingShape { scale = max(scale, quality.scale) }
-    let chromaDown = max(2_500_000, Int((10_000_000 * areaRatio).rounded()))
-    let chromaUp = max(4_000_000, Int((16_000_000 * areaRatio).rounded()))
-    let chroma = quality.fullChroma ? keepingShape || budget >= chromaDown : !capped && budget >= chromaUp
+    // A simulator's picture is 4:2:0, the only chroma it has, and never HDR.
+    let shape = shapes.follow(
+      bitrate: Int64(bitrate), maxFps: UInt32(options.frameRate),
+      pixels: fullChromaAllowed && device == nil ? UInt64(base.width * base.height) : nil, waits: waits
+    )
+    let scale = Double(shape.percent) / 100
     return StreamQuality(
-      bitrate: bitrate,
-      fps: Int(frameRate(fps: UInt32(quality.fps), bitrate: Int64(budget), maxFps: UInt32(options.frameRate))),
-      // A simulator's picture is 4:2:0, the only chroma it has, and never HDR.
-      fullChroma: chroma && fullChromaAllowed && device == nil, scale: scale, hdr: displayHDR && device == nil,
+      bitrate: bitrate, fps: Int(shape.fps), fullChroma: shape.fullChroma, scale: scale,
+      hdr: displayHDR && device == nil,
       size: DisplaySize(
         width: max(2, Int(Double(base.width) * scale) & ~1),
         height: max(2, Int(Double(base.height) * scale) & ~1)

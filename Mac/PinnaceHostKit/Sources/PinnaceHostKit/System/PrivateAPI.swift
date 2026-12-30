@@ -32,6 +32,12 @@ func CGSCurrentCursorSeed() -> Int32
 @_silgen_name("CGSSetConnectionProperty")
 func CGSSetConnectionProperty(_ connection: Int32, _ target: Int32, _ key: CFString, _ value: CFTypeRef) -> Int32
 
+/// What `WindowServer` asks a Metal device before it gives a 10-bit YUV picture its textures. Optional, so a macOS
+/// without it reads as nil.
+@objc protocol TenBitVideoSupport {
+  @objc optional var supportsYCBCRFormats12: Bool { get }
+}
+
 @_silgen_name("CoreDockGetAutoHideEnabled")
 func CoreDockGetAutoHideEnabled() -> DarwinBoolean
 

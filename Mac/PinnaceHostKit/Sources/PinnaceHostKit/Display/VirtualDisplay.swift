@@ -1,7 +1,5 @@
 import AppKit
 import CGVirtualDisplay
-// Its key constants are C globals Swift takes for mutable state; ColorSync never changes them.
-@preconcurrency import ColorSync
 import CoreGraphics
 import Foundation
 import OSLog
@@ -80,7 +78,7 @@ public final class VirtualDisplay {
     descriptor.greenPrimary = CGPoint(x: 0.265, y: 0.690)
     descriptor.bluePrimary = CGPoint(x: 0.150, y: 0.060)
     descriptor.whitePoint = CGPoint(x: 0.3127, y: 0.3290)
-    descriptor.terminationHandler = { _, _ in }
+    descriptor.terminationHandler = {}
 
     // A new `CGVirtualDisplay` starts on its 1x mode on first apply and switches to `@2x` on a subsequent mode change.
     let initialSide = min(Self.maxPixels / 2 - Self.dockStrip, max(Self.minHiDPISide, viewport.width, viewport.height))
@@ -155,27 +153,6 @@ public final class VirtualDisplay {
     } else {
       return DisplaySize(width: max(2, min(bw, (w * bh + h / 2) / h)), height: bh)
     }
-  }
-
-  /// How many displays ColorSync keeps registered that aren't connected.
-  public nonisolated static func disconnectedColorSyncDisplays() -> Int {
-    final class Found { var ids: Set<String> = [] }
-    let found = Found()
-    ColorSyncIterateDeviceProfiles({ info, context in
-      let entry = info! as NSDictionary
-      guard (entry[kColorSyncDeviceClass.takeUnretainedValue()] as? String)
-        == (kColorSyncDisplayDeviceClass.takeUnretainedValue() as String),
-        let id = entry[kColorSyncDeviceID.takeUnretainedValue()]
-      else { return true }
-      Unmanaged<Found>.fromOpaque(context!).takeUnretainedValue().ids.insert(CFUUIDCreateString(nil, (id as! CFUUID)) as String)
-      return true
-    }, Unmanaged.passUnretained(found).toOpaque())
-    var online = [CGDirectDisplayID](repeating: 0, count: 32)
-    var count: UInt32 = 0
-    CGGetOnlineDisplayList(32, &online, &count)
-    let connected = online.prefix(Int(count)).compactMap { CGDisplayCreateUUIDFromDisplayID($0)?.takeRetainedValue() }
-      .map { CFUUIDCreateString(nil, $0) as String }
-    return found.ids.subtracting(connected).count
   }
 
   /// Runs once a display change is reported, not inside its callback, where CoreGraphics is still reporting it.

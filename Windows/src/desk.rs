@@ -22,7 +22,7 @@ use pinnace_protocol::codec::{
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow,
+    ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow, OffsetRect,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, SAFEARRAY};
 use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
@@ -47,6 +47,7 @@ use crate::hardware::Com;
 use crate::launcher;
 use crate::menus;
 use crate::session::Event;
+use crate::vdisplay;
 
 /// How often the desktop is looked at: the front app, focus, the window on the phone.
 const POLL: Duration = Duration::from_millis(150);
@@ -122,7 +123,8 @@ struct Worker {
     dismissed: bool,
     /// The window the phone opened or brought forward, which it hears of when it closes.
     placed: Option<isize>,
-    /// The windows brought onto the stage from another monitor, with where they were, to put back at the end.
+    /// The windows brought onto the stage from another monitor, with where they were, to put back at the end: from the
+    /// PC's own primary monitor, as the desktop's origin is the stage's in full screen.
     moved: Vec<(isize, WINDOWPLACEMENT)>,
     /// The windows shown before `placed`, still on the stage behind it: the last of them comes forward when it closes.
     kept: Vec<isize>,
@@ -574,6 +576,8 @@ impl Worker {
             if !self.is_on_stage(window) && !self.moved.iter().any(|(moved, _)| *moved == window.0 as isize) {
                 let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
                 if GetWindowPlacement(window, &mut placement).is_ok() {
+                    let (left, top) = vdisplay::own_origin();
+                    let _ = OffsetRect(&mut placement.rcNormalPosition, -left, -top);
                     self.moved.push((window.0 as isize, placement));
                 }
             }
@@ -658,11 +662,13 @@ impl Worker {
 
     /// Puts the windows brought onto the stage back where they were, as the session ends.
     fn put_windows_back(&mut self) {
-        for (window, placement) in self.moved.drain(..) {
+        for (window, mut placement) in self.moved.drain(..) {
             let window = HWND(window as *mut _);
             // SAFETY: plain calls on a window that may be gone, which then do nothing.
             unsafe {
                 if IsWindow(Some(window)).as_bool() {
+                    let (left, top) = vdisplay::own_origin();
+                    let _ = OffsetRect(&mut placement.rcNormalPosition, left, top);
                     let _ = SetWindowPlacement(window, &placement);
                 }
             }

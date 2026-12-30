@@ -1,4 +1,5 @@
-//! The video's bitrate, following the phone's reports (`ReceiverReport`, every quarter second), the same on every host.
+//! The video's bitrate, following the phone's reports (`ReceiverReport`, every quarter second), and the pictures' shape,
+//! following the bitrate, the same on every host.
 //!
 //! The network queues only when the video outruns it, and then each report finds frames later than the one before did;
 //! lowering the bitrate drains it again. A delay that stays put, such as Wi-Fi adds while it saves power between sparse
@@ -26,33 +27,109 @@ const REFILLS_WITHIN: Duration = Duration::from_secs(1);
 /// The smallest frame whose time across the link tells its speed, as the phones time them.
 const TIMED_BYTES: i64 = 16_000;
 
+/// How long the bitrate stays low before the pictures get smaller or lose their chroma.
+const LOW_TIME: Duration = Duration::from_secs(5);
+
 /// What a stream starts at while the phone allows `max`: 10 Mbps, climbing from there as the link shows room. A start well
 /// under what a link carries keeps the first picture from queueing on a slow one before the first report can cut it.
 /// Until the link is measured, motion without a queue doubles the bitrate each report, so a LAN reaches its ceiling
 /// within about a second.
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn initial_bitrate(max: i64) -> i64 {
+fn initial_bitrate(max: i64) -> i64 {
     max.min(10_000_000).max(MINIMUM_BITRATE)
 }
 
-/// The frame rate to send at `bitrate`, sending at `fps` now: below about 3 Mbps 30 a second, so each picture keeps its
-/// detail. It goes back to 60 only at 3 Mbps, so a bitrate around the line doesn't move it each report.
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn frame_rate(fps: u32, bitrate: i64, max_fps: u32) -> u32 {
-    let fast = bitrate >= if fps == 60 { 2_500_000 } else { 3_000_000 };
-    max_fps.min(if fast { 60 } else { 30 })
+/// How a stream's pictures go out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PictureShape {
+    pub fps: u32,
+    /// Of the display's size.
+    pub percent: u8,
+    /// 4:4:4, every pixel's own color; otherwise 4:2:0.
+    pub full_chroma: bool,
 }
 
-/// How much of the display's size to send at `bitrate`, in percent, sending `percent` now: below 1.5 Mbps 75, below
-/// 700 kbps 50, so each pixel keeps bits enough. It goes back up only at 2 Mbps and 1 Mbps, so a bitrate around a line
-/// doesn't move it each report. The Mac host's `ScreenStreamer` keeps to the same lines.
-pub fn picture_percent(percent: u8, bitrate: i64) -> u8 {
-    let whole = if percent == 100 { 1_500_000 } else { 2_000_000 };
-    let most = if percent >= 75 { 700_000 } else { 1_000_000 };
-    match bitrate {
-        bitrate if bitrate >= whole => 100,
-        bitrate if bitrate >= most => 75,
-        _ => 50,
+impl PictureShape {
+    /// What `bitrate` leaves room for, coming from this shape: below about 3 Mbps 30 frames a second, so each keeps its
+    /// detail; below 1.5 Mbps 75% of the size and below 700 kbps 50%, so each pixel keeps bits enough; and 4:4:4 from
+    /// about 16 Mbps for 4 million `pixels` and up, less for fewer. Each comes back only well above where it went, so a
+    /// bitrate around a line doesn't move it each report.
+    fn fitting(self, bitrate: i64, max_fps: u32, pixels: Option<u64>) -> Self {
+        // Under 30 frames a second, as in Picture in Picture, each has more of the bitrate, which keeps its size and
+        // chroma but raises neither.
+        let few = max_fps < 30;
+        let budget = bitrate * 30 / i64::from(max_fps.clamp(1, 30));
+        let fits = |now: bool, keeps: i64, starts: i64| budget >= if now { keeps } else { starts };
+        let percent = if fits(self.percent == 100, 1_500_000, 2_000_000) {
+            100
+        } else if fits(self.percent >= 75, 700_000, 1_000_000) {
+            75
+        } else {
+            50
+        };
+        let full_chroma = pixels.is_some_and(|pixels| {
+            let area = pixels.min(4_000_000) as i64;
+            fits(self.full_chroma, (area * 5 / 2).max(2_500_000), (area * 4).max(4_000_000))
+        });
+        PictureShape {
+            fps: max_fps.min(if fits(self.fps > 30, 2_500_000, 3_000_000) { 60 } else { 30 }),
+            percent: if few { percent.min(self.percent) } else { percent },
+            full_chroma: full_chroma && (self.full_chroma || !few),
+        }
+    }
+}
+
+/// One stream's shape.
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
+pub struct ShapeControl {
+    shaping: Mutex<Shaping>,
+}
+
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+impl ShapeControl {
+    /// `fixed_fps` where the encoder keeps the frame rate it was made with, so fewer frames wait as smaller ones do.
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
+    pub fn new(fixed_fps: bool) -> Arc<Self> {
+        Arc::new(ShapeControl { shaping: Mutex::new(Shaping::new(fixed_fps)) })
+    }
+
+    /// The shape to send in at `bitrate` from now on, in at most `max_fps` frames a second, and in 4:4:4 only when
+    /// given how many `pixels` the whole picture has. Smaller pictures and 4:2:0 start the encoder or the capture again
+    /// and look worse for longer than a short dip in the network, so when it `waits` they come only once the bitrate has
+    /// stayed low for `LOW_TIME`. Going back up is at once.
+    pub fn follow(&self, bitrate: i64, max_fps: u32, pixels: Option<u64>, waits: bool) -> PictureShape {
+        let mut shaping = self.shaping.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        shaping.follow(bitrate, max_fps, pixels, waits.then(Instant::now))
+    }
+}
+
+struct Shaping {
+    shape: PictureShape,
+    fixed_fps: bool,
+    /// Since when the bitrate has been too low for `shape`.
+    low_since: Option<Instant>,
+}
+
+impl Shaping {
+    fn new(fixed_fps: bool) -> Self {
+        Shaping { shape: PictureShape { fps: 30, percent: 100, full_chroma: false }, fixed_fps, low_since: None }
+    }
+
+    /// `now` is `None` when nothing waits.
+    fn follow(&mut self, bitrate: i64, max_fps: u32, pixels: Option<u64>, now: Option<Instant>) -> PictureShape {
+        let running = self.shape;
+        let fitting = running.fitting(bitrate, max_fps, pixels);
+        let kept = PictureShape {
+            fps: if self.fixed_fps { fitting.fps.max(running.fps.min(max_fps)) } else { fitting.fps },
+            percent: fitting.percent.max(running.percent),
+            full_chroma: fitting.full_chroma || running.full_chroma && pixels.is_some(),
+        };
+        self.low_since = now.filter(|_| fitting != kept).and_then(|now| {
+            let since = self.low_since.unwrap_or(now);
+            (now.duration_since(since) < LOW_TIME).then_some(since)
+        });
+        self.shape = if self.low_since.is_some() { kept } else { fitting };
+        self.shape
     }
 }
 
@@ -62,8 +139,8 @@ pub fn picture_percent(percent: u8, bitrate: i64) -> u8 {
 pub struct RateStep {
     pub bitrate: i64,
     pub because: String,
-    /// Whether the link's speed or a queue had been seen before this step. Until then the bitrate is a guess, and what
-    /// follows it, such as the picture's size, may follow at once.
+    /// Whether the link's speed or a queue had been seen before this step. Until then the bitrate is a guess, and the
+    /// pictures' shape needn't wait to follow it (`ShapeControl::follow`).
     pub measured: bool,
 }
 
@@ -481,21 +558,98 @@ mod tests {
         assert_eq!(rate.set_max(8_000_000).bitrate, 8_000_000);
         // A higher ceiling lifts it to where a new stream starts.
         assert_eq!(rate.set_max(80_000_000).bitrate, 10_000_000);
-        assert_eq!(frame_rate(30, 1_000_000, 60), 30);
-        assert_eq!(frame_rate(30, 2_800_000, 60), 30);
-        assert_eq!(frame_rate(60, 2_800_000, 60), 60);
-        assert_eq!(frame_rate(30, 8_000_000, 50), 50);
+    }
+
+    const WHOLE: PictureShape = PictureShape { fps: 60, percent: 100, full_chroma: false };
+    const FULL_HD: Option<u64> = Some(1920 * 1080);
+
+    #[test]
+    fn frames_get_fewer_with_the_bitrate_and_come_back_later() {
+        let fps = |fps, bitrate, max_fps| PictureShape { fps, ..WHOLE }.fitting(bitrate, max_fps, None).fps;
+        assert_eq!(fps(60, 2_500_000, 60), 60);
+        assert_eq!(fps(60, 2_400_000, 60), 30);
+        assert_eq!(fps(30, 2_800_000, 60), 30);
+        assert_eq!(fps(30, 3_000_000, 60), 60);
+        assert_eq!(fps(30, 8_000_000, 50), 50);
     }
 
     #[test]
     fn the_picture_shrinks_with_the_bitrate_and_grows_back_later() {
-        assert_eq!(picture_percent(100, 1_500_000), 100);
-        assert_eq!(picture_percent(100, 1_400_000), 75);
-        assert_eq!(picture_percent(75, 1_900_000), 75);
-        assert_eq!(picture_percent(75, 2_000_000), 100);
-        assert_eq!(picture_percent(75, 600_000), 50);
-        assert_eq!(picture_percent(50, 900_000), 50);
-        assert_eq!(picture_percent(50, 1_000_000), 75);
-        assert_eq!(picture_percent(50, 8_000_000), 100);
+        let percent = |percent, bitrate| PictureShape { percent, ..WHOLE }.fitting(bitrate, 60, None).percent;
+        assert_eq!(percent(100, 1_500_000), 100);
+        assert_eq!(percent(100, 1_400_000), 75);
+        assert_eq!(percent(75, 1_900_000), 75);
+        assert_eq!(percent(75, 2_000_000), 100);
+        assert_eq!(percent(75, 600_000), 50);
+        assert_eq!(percent(50, 900_000), 50);
+        assert_eq!(percent(50, 1_000_000), 75);
+        assert_eq!(percent(50, 8_000_000), 100);
+    }
+
+    #[test]
+    fn full_chroma_starts_well_above_where_it_stops() {
+        let chroma = |full_chroma, bitrate, pixels| {
+            PictureShape { full_chroma, ..WHOLE }.fitting(bitrate, 60, pixels).full_chroma
+        };
+        assert!(chroma(false, 10_000_000, FULL_HD));
+        assert!(!chroma(false, 8_000_000, FULL_HD));
+        assert!(chroma(true, 8_000_000, FULL_HD));
+        assert!(!chroma(true, 5_000_000, FULL_HD));
+        // More pixels need more, up to 4 million of them.
+        assert!(!chroma(false, 15_000_000, Some(3840 * 2160)));
+        assert!(chroma(false, 16_000_000, Some(3840 * 2160)));
+        assert!(!chroma(true, 50_000_000, None));
+    }
+
+    #[test]
+    fn few_frames_keep_their_size_and_chroma_at_a_lower_bitrate() {
+        let sharp = PictureShape { full_chroma: true, ..WHOLE };
+        assert_eq!(sharp.fitting(400_000, 1, FULL_HD), PictureShape { fps: 1, ..sharp });
+        // Nor do they start either at any.
+        let small = PictureShape { fps: 30, percent: 75, full_chroma: false };
+        assert_eq!(small.fitting(50_000_000, 15, FULL_HD), PictureShape { fps: 15, ..small });
+    }
+
+    #[test]
+    fn a_smaller_shape_waits_until_the_bitrate_has_stayed_low() {
+        let start = Instant::now();
+        let mut shaping = Shaping::new(false);
+        let mut at = |seconds, bitrate| shaping.follow(bitrate, 60, FULL_HD, Some(start + Duration::from_secs(seconds)));
+        let sharp = PictureShape { full_chroma: true, ..WHOLE };
+        assert_eq!(at(0, 10_000_000), sharp);
+        // The frame rate doesn't.
+        assert_eq!(at(1, 600_000), PictureShape { fps: 30, ..sharp });
+        assert_eq!(at(5, 600_000), PictureShape { fps: 30, ..sharp });
+        // The dip was over before five seconds were, so the next one counts from its own start.
+        assert_eq!(at(6, 10_000_000), sharp);
+        assert_eq!(at(7, 600_000), PictureShape { fps: 30, ..sharp });
+        assert_eq!(at(11, 600_000), PictureShape { fps: 30, ..sharp });
+        assert_eq!(at(12, 800_000), PictureShape { fps: 30, percent: 75, full_chroma: false });
+        // So does the next step down.
+        assert_eq!(at(13, 600_000).percent, 75);
+        assert_eq!(at(18, 600_000).percent, 50);
+        assert_eq!(at(19, 1_000_000).percent, 75);
+        assert_eq!(at(19, 10_000_000), sharp);
+    }
+
+    #[test]
+    fn without_a_wait_the_shape_follows_at_once() {
+        let mut shaping = Shaping::new(true);
+        assert_eq!(shaping.follow(10_000_000, 60, None, None), WHOLE);
+        assert_eq!(shaping.follow(600_000, 60, None, None), PictureShape { fps: 30, percent: 50, full_chroma: false });
+    }
+
+    #[test]
+    fn a_fixed_frame_rate_waits_too_unless_the_phone_asks_for_less() {
+        let start = Instant::now();
+        let mut shaping = Shaping::new(true);
+        let mut at = |seconds, bitrate, max_fps| {
+            shaping.follow(bitrate, max_fps, None, Some(start + Duration::from_secs(seconds))).fps
+        };
+        assert_eq!(at(0, 10_000_000, 60), 60);
+        assert_eq!(at(1, 2_000_000, 60), 60);
+        assert_eq!(at(6, 2_000_000, 60), 30);
+        assert_eq!(at(7, 10_000_000, 60), 60);
+        assert_eq!(at(8, 10_000_000, 1), 1);
     }
 }

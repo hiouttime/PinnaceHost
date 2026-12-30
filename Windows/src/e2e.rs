@@ -237,7 +237,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
                 // (section 9), so the count may skip ahead, never back.
                 assert!(header.sequence >= expected_sequence, "pictures come in order: {} after {expected_sequence}", header.sequence);
                 expected_sequence = header.sequence + 1;
-                let units = crate::encode::units(&frame.payload[13..]).expect("units that fill the packet");
+                let units = pinnace_protocol::video::units(&frame.payload[13..]).expect("units that fill the packet");
                 if pictures == 0 {
                     assert!(header.keyframe, "the first picture is a keyframe");
                     let first = match video_codec {

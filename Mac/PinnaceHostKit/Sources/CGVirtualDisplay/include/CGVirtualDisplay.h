@@ -20,8 +20,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) CGPoint greenPrimary;
 @property(nonatomic) CGPoint bluePrimary;
 @property(nonatomic) CGPoint whitePoint;
-// Required: without it the display is never made.
-@property(copy, nonatomic) void (^terminationHandler)(id, CGVirtualDisplay *);
+// Called once WindowServer is gone. Required: without it the display is never made.
+@property(copy, nonatomic) void (^terminationHandler)(void);
 @end
 
 @interface CGVirtualDisplayMode : NSObject

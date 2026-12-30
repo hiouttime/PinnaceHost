@@ -28,7 +28,7 @@ We open-sourced Pinnace Host and its wire protocol so you can use it with peace 
 | | Mac | Windows | Android |
 | --- | --- | --- | --- |
 | **System** | macOS 15+ (Apple silicon & Intel) | Windows 10 or 11 (`x64` & `arm64`) | Android 14+ (`arm64-v8a`, no root) |
-| **Video** | HEVC (HDR & 4:4:4 on Apple silicon; SDR 4:2:0 on Intel) | GPU H.264 / HEVC (OpenH264 fallback) | H.264 / HEVC |
+| **Video** | HEVC (HDR & 4:4:4 on Apple silicon; SDR 4:2:0 on Intel) | GPU H.264 / HEVC (4:4:4 on Intel & NVIDIA GPUs that encode it; OpenH264 fallback) | H.264 / HEVC |
 | **Audio** | ✓ (AAC-ELD) | ✓ (Opus) | ✓ |
 | **Text input & clipboard** | ✓ | ✓ | ✓ |
 | **App launcher** | ✓ | ✓ | ✓ |

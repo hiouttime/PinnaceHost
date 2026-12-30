@@ -28,7 +28,7 @@ Pinnace 是一款为触控重塑的远程桌面与编程智能体软件。从手
 | | Mac | Windows | Android |
 | --- | --- | --- | --- |
 | **系统要求** | macOS 15+（Apple 芯片与 Intel） | Windows 10 或 11（`x64` 与 `arm64`） | Android 14+（`arm64-v8a`，无需 root） |
-| **画面** | HEVC（Apple 芯片支持 HDR 与 4:4:4；Intel 为 SDR 4:2:0） | GPU H.264 / HEVC（OpenH264 软件回退） | H.264 / HEVC |
+| **画面** | HEVC（Apple 芯片支持 HDR 与 4:4:4；Intel 为 SDR 4:2:0） | GPU H.264 / HEVC（能编码 4:4:4 的 Intel 与 NVIDIA 显卡支持 4:4:4；OpenH264 软件回退） | H.264 / HEVC |
 | **声音** | ✓（AAC-ELD） | ✓（Opus） | ✓ |
 | **文本输入与剪贴板** | ✓ | ✓ | ✓ |
 | **启动器** | ✓ | ✓ | ✓ |

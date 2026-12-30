@@ -15,6 +15,7 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
 use windows::Win32::Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
 use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
 use windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
@@ -60,6 +61,21 @@ pub fn known_folder(id: &windows::core::GUID, user: Option<HANDLE>) -> Option<Pa
         let read = path.to_string().ok();
         CoTaskMemFree(Some(path.0.cast()));
         read.map(PathBuf::from)
+    }
+}
+
+/// The text `name` holds in the machine's registry, under `key`.
+pub fn registry_text(key: &str, name: &str) -> Option<String> {
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    let mut size = 0u32;
+    // SAFETY: the first call only measures the text; the second writes at most `size` bytes into a buffer that large.
+    unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, &key, &name, RRF_RT_REG_SZ, None, None, Some(&mut size)).ok().ok()?;
+        let mut text = vec![0u16; size as usize / 2];
+        let into = Some(text.as_mut_ptr().cast());
+        RegGetValueW(HKEY_LOCAL_MACHINE, &key, &name, RRF_RT_REG_SZ, None, into, Some(&mut size)).ok().ok()?;
+        let length = text.iter().position(|&unit| unit == 0).unwrap_or(text.len());
+        Some(String::from_utf16_lossy(&text[..length]))
     }
 }
 

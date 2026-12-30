@@ -69,6 +69,8 @@ struct Args {
     desk: bool,
     /// Offers only H.264, as a phone without HEVC does; else HEVC comes first.
     h264: bool,
+    /// Says it decodes 4:4:4.
+    full_chroma: bool,
     /// Asks for this many frames a second; the host's own limit otherwise.
     fps: Option<i64>,
     seconds: u64,
@@ -92,6 +94,7 @@ fn args() -> anyhow::Result<Args> {
         audio: false,
         desk: false,
         h264: false,
+        full_chroma: false,
         fps: None,
         seconds: 5,
     };
@@ -116,6 +119,7 @@ fn args() -> anyhow::Result<Args> {
             "--audio" => args.audio = true,
             "--desk" => args.desk = true,
             "--h264" => args.h264 = true,
+            "--full-chroma" => args.full_chroma = true,
             "--fps" => args.fps = Some(value()?.parse()?),
             other => bail!("unknown argument {other}"),
         }
@@ -338,7 +342,7 @@ async fn main() -> anyhow::Result<()> {
     let options = SessionOptions {
         display: display(1180, 820),
         stream: stream(8_000_000, args.fps, args.audio),
-        full_chroma: false,
+        full_chroma: args.full_chroma,
         hdr: false,
         video_codecs: if args.h264 { vec![VideoCodec::H264] } else { vec![VideoCodec::Hevc, VideoCodec::H264] },
         audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],

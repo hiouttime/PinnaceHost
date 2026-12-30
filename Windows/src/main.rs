@@ -32,6 +32,9 @@ mod install;
 mod launcher;
 mod menus;
 mod microphone;
+mod nvenc;
+mod onevpl;
+mod plug_sounds;
 mod preview;
 mod service;
 mod session;
@@ -40,6 +43,7 @@ mod system;
 mod remote;
 mod taskbar;
 mod ui;
+mod units;
 mod updater;
 mod vdisplay;
 
@@ -271,6 +275,7 @@ fn main() -> anyhow::Result<()> {
     // The virtual display adapter is enabled only while a phone streams; one left enabled, as by a host that was ended
     // mid-session, is disabled again.
     std::thread::spawn(vdisplay::idle_adapter);
+    plug_sounds::put_back_left_off();
 
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let started = runtime.block_on(start(&options))?;
