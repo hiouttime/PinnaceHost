@@ -1,3 +1,5 @@
+use std::task::{Context, Poll, Waker};
+
 use pinnace_protocol::codec::{CgRect, DeviceKind, HostPlatform, HostUser, LauncherContents, WireRect};
 
 use super::files::FileStage;
@@ -284,6 +286,18 @@ async fn a_menu_is_read_once_at_a_time() {
     }
     fixture.session.disconnect();
     assert_eq!(within(third).await.unwrap(), Err(MenuError::Disconnected));
+}
+
+/// The apps poll from threads of their own, unlike the other tests here, which are on tokio's.
+#[test]
+fn a_menu_is_read_and_a_session_left_from_a_thread_of_the_apps() {
+    let fixture = Fixture::new(true, false, false);
+    let session = &fixture.session;
+    session.disconnect();
+    let mut context = Context::from_waker(Waker::noop());
+    let menu = pin!(session.load_menu(MenuSource::Dock { path: "/Mail".into() })).poll(&mut context);
+    assert_eq!(menu, Poll::Ready(Err(MenuError::Disconnected)));
+    assert!(pin!(session.leave()).poll(&mut context).is_pending());
 }
 
 #[tokio::test]

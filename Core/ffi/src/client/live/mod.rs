@@ -416,7 +416,7 @@ impl LiveSession {
     /// more changes.
     pub async fn leave(&self) {
         self.send(ControlRequest::Leave {});
-        on_runtime(tokio::time::sleep(LEAVING)).await;
+        on_runtime(async { tokio::time::sleep(LEAVING).await }).await;
         self.disconnect();
         self.core.live().changes = mpsc::unbounded_channel().0;
     }
@@ -595,7 +595,7 @@ impl LiveSession {
             }
             read
         });
-        match on_runtime(tokio::time::timeout(MENU_LIMIT, read)).await {
+        match on_runtime(async { tokio::time::timeout(MENU_LIMIT, read).await }).await {
             Ok(answer) => answer.unwrap_or(Err(MenuError::Disconnected)),
             Err(_) => Err(MenuError::NotResponding),
         }

@@ -52,6 +52,7 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
     builder.enable_all().thread_name("pinnace-core").build().expect("a tokio runtime")
 });
 
+/// A timer can't even be made off the runtime, so `future` has to make its own, in an `async` block.
 async fn on_runtime<F: Future>(future: F) -> F::Output {
     let mut future = pin!(future);
     poll_fn(|context| {
