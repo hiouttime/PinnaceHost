@@ -29,6 +29,8 @@ const ACCOUNT_PROBE_MS: u32 = 12_000;
 /// while the machine's OS `tailscaled` stayed online leaves the online count.
 const HOST_REVERIFY_AFTER: Duration = Duration::from_secs(40);
 const REVERIFY_PROBE_MS: u32 = 4_000;
+/// Time for a host the tailnet reaches on our own network to answer there without it.
+const LAN_PROBE_MS: u32 = 1_000;
 /// Time for a peer to say its pairing window is open: the sheet asks again while it shows.
 const PAIRING_PROBE_MS: u32 = 3_000;
 
@@ -115,7 +117,7 @@ async fn local_host_key_on(identity: Arc<Identity>, port: u16) -> Option<String>
 #[uniffi::export]
 impl Tailnet {
     /// The Pinnace hosts currently reachable on `:5988` among the tailnet's candidate peers, each with its address on our
-    /// own network once the tailnet has reached it there. Its address on the tailnet isn't one of them: the node finds it
+    /// own network where it answers there. Its address on the tailnet isn't one of them: the node finds it
     /// by its key. Verified peers stand for `HOST_REVERIFY_AFTER` while the tailnet still lists them, and are re-checked
     /// after so a host app that quit leaves the online list.
     pub async fn account_hosts(self: Arc<Self>, identity: Arc<Identity>) -> Vec<AccountHost> {
@@ -141,8 +143,13 @@ impl Tailnet {
         let found = on_runtime(probe_all(to_probe, |(peer, timeout_ms)| {
             let (node, identity) = (node.clone(), identity.clone());
             async move {
-                let relay = tailnet_relay(node, &peer.ip, identity)?;
-                let host = within_deadline(&relay, timeout_ms, account_host(&relay, &peer)).await?;
+                let relay = tailnet_relay(node.clone(), &peer.ip, identity.clone())?;
+                let mut host = within_deadline(&relay, timeout_ms, account_host(&relay, &peer)).await?;
+                if let Some(lan) = node.node.lan_ip(&peer.ip)
+                    && answers_at(identity, lan.to_string(), PORT, &host.key).await
+                {
+                    host.addresses = vec![lan.to_string()];
+                }
                 Some((peer.ip, host))
             }
         }))
@@ -153,11 +160,6 @@ impl Tailnet {
         let live_peers: HashSet<String> = self.node.peers().into_iter().map(|peer| peer.ip).collect();
         hosts.retain(|ip, _| live_peers.contains(ip) && (!stale_ips.contains(ip) || answered_ips.contains(ip)));
         hosts.extend(found.into_iter().map(|(ip, host)| (ip, (now, host))));
-        for (ip, (_, host)) in hosts.iter_mut() {
-            if let Some(lan) = self.node.lan_ip(ip) {
-                host.addresses = vec![lan.to_string()];
-            }
-        }
         hosts.values().map(|(_, host)| host.clone()).collect()
     }
 
@@ -173,6 +175,13 @@ impl Tailnet {
         }))
         .await
     }
+}
+
+/// Whether the host with `key` answers at `ip` itself. The Tailnet reaches a virtual machine at the address of the computer
+/// it runs on, where another host may answer.
+async fn answers_at(identity: Arc<Identity>, ip: String, port: u16, key: &str) -> bool {
+    let Ok(group) = PathGroup::new(identity, Some(vec![key.to_owned()])) else { return false };
+    group.add_address(ip, port).await.is_ok() && group.confirmed(LAN_PROBE_MS).await
 }
 
 /// Runs `probe` on every item, a few at a time, and gathers what it found in the order the peers answered.
@@ -360,6 +369,18 @@ mod tests {
         found.dedup();
         assert_eq!(found.len(), 18);
         assert_eq!(most.load(Ordering::SeqCst), MAX_PROBES);
+    }
+
+    #[tokio::test]
+    async fn only_the_host_asked_for_answers_at_an_address() {
+        let [host, other, client] = [(); 3].map(|()| Identity::generate().unwrap());
+        let listener = crate::Listener::bind(host.clone(), 0).await.unwrap();
+        let answers = |key: String| {
+            let (client, port) = (client.clone(), listener.port());
+            async move { answers_at(client, "127.0.0.1".into(), port, &key).await }
+        };
+        assert!(answers(host.key()).await);
+        assert!(!answers(other.key()).await);
     }
 
     #[tokio::test]
