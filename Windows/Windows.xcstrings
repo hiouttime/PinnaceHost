@@ -1,48 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "addNewDeviceButton" : {
-      "comment" : "Small text button in the panel's Devices tab that opens the pairing window.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "+ Add New Device"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "+ 添加新设备"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "+ 加入新裝置"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "+ 新しいデバイスを追加"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "+ Добавить новое устройство"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "+ Yeni Cihaz Ekle"
-          }
-        }
-      }
-    },
     "changeFolder" : {
       "comment" : "Install step: button that picks another install folder.",
       "extractionState" : "manual",
@@ -673,6 +631,48 @@
         }
       }
     },
+    "getVirtualCable" : {
+      "comment" : "Button on the virtual microphone’s row that opens VB-CABLE’s download page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Get VB-CABLE"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取 VB-CABLE"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取得 VB-CABLE"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VB-CABLE を入手"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скачать VB-CABLE"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VB-CABLE’ı İndir"
+          }
+        }
+      }
+    },
     "helloMessage" : {
       "comment" : "In Windows Hello’s own prompt on the PC, while the host types in the PIN a device sent.",
       "extractionState" : "manual",
@@ -842,43 +842,43 @@
       }
     },
     "localNetworkFooter" : {
-      "comment" : "Under the local network addresses in the welcome guide.",
+      "comment" : "Under the local network’s name in the welcome guide, over its addresses, each with a checkbox.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "On the same local network, devices can connect to this PC by its local network name or these IP addresses."
+            "value" : "On the same local network, devices can connect to this PC by its local network name or the checked IP addresses."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在同一局域网中，可通过本地网络名称或这些 IP 地址来连接到这台设备。"
+            "value" : "在同一局域网中，可通过本地网络名称或勾选的 IP 地址来连接到这台设备。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在同一區域網路中，可透過本地網路名稱或這些 IP 位址連線到這台裝置。"
+            "value" : "在同一區域網路中，可透過本地網路名稱或勾選的 IP 位址連線到這台裝置。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同じローカルネットワーク上では、ローカルネットワーク名またはこれらの IP アドレスでこの PC に接続できます。"
+            "value" : "同じローカルネットワーク上では、ローカルネットワーク名またはチェックした IP アドレスでこの PC に接続できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "В той же локальной сети к этому ПК можно подключиться по его локальному сетевому имени или по этим IP-адресам."
+            "value" : "В той же локальной сети к этому ПК можно подключиться по его локальному сетевому имени или по отмеченным IP-адресам."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aynı yerel ağda bu PC’ye yerel ağ adı veya bu IP adresleriyle bağlanılabilir."
+            "value" : "Aynı yerel ağda bu PC’ye yerel ağ adı veya işaretlenen IP adresleriyle bağlanılabilir."
           }
         }
       }
@@ -963,6 +963,90 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cihazda “Cihaz Ekle”ye dokunun. Bu PC otomatik olarak bulunamazsa bilgileri elle girin ve adres olarak %1$(address)@ yazın."
+          }
+        }
+      }
+    },
+    "microphoneOff" : {
+      "comment" : "Virtual microphone row: no virtual audio cable is installed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "With VB-CABLE installed, apps on this PC can use your device’s microphone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装 VB-CABLE 后，这台电脑上的应用可以使用设备的麦克风。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安裝 VB-CABLE 後，這台電腦上的應用程式可以使用裝置的麥克風。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VB-CABLE をインストールすると、この PC 上のアプリでデバイスのマイクを使用できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если установить VB-CABLE, приложения на этом ПК смогут использовать микрофон устройства."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VB-CABLE yüklendiğinde bu PC’deki uygulamalar cihazınızın mikrofonunu kullanabilir."
+          }
+        }
+      }
+    },
+    "microphoneOn" : {
+      "comment" : "Virtual microphone row: a virtual audio cable is installed. The placeholder is the microphone to pick in an app, as Windows lists it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To use your device’s microphone in an app, choose “%1$(name)@” as its microphone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在应用中选择“%1$(name)@”作为麦克风，即可使用设备的麦克风。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在應用程式中選擇「%1$(name)@」作為麥克風，即可使用裝置的麥克風。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリのマイクとして「%1$(name)@」を選択すると、デバイスのマイクを使用できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтобы использовать микрофон устройства, выберите в приложении микрофон «%1$(name)@»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cihazınızın mikrofonunu kullanmak için uygulamada mikrofon olarak “%1$(name)@” seçin."
           }
         }
       }
@@ -1131,48 +1215,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pinnace Host’u Aç"
-          }
-        }
-      }
-    },
-    "pairedManually" : {
-      "comment" : "Section caption in the panel: devices paired with a code.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paired Manually"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "手动配对的设备"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "手動配對的裝置"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "手動でペアリングしたデバイス"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сопряжённые вручную"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Elle Eşlenen Cihazlar"
           }
         }
       }

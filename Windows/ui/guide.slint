@@ -2,12 +2,12 @@
 // click away, and the selected one's page on the right with Back and Continue under it. It walks someone at the PC
 // through what the host needs before a phone can use it: the welcome; installing, which on Windows an administrator
 // allows, the system service and the virtual display driver; how phones find it; and adding the first one, with
-// keeping up to date. Opened at launch until finished once, and again from the tray icon's menu.
+// opening at startup and keeping up to date. Opened at launch until finished once, and again from the tray icon's menu.
 
-import { Button, ScrollView, Switch } from "std-widgets.slint";
+import { Button, CheckBox, ScrollView, Spinner } from "std-widgets.slint";
 import {
-    Theme, Words, Host, Way, Glyph, Clickable, CopyButton, PairButton, Card, DeviceCard, Divider, Reveal, Row, Done,
-    InstallState, Hint, Note, Mono, TailscaleControls, CloudflareControls,
+    Theme, Words, Host, Way, Glyph, Clickable, CopyButton, Card, AddDevice, DeviceIcon, DeviceWays, Divider, Reveal, Row,
+    InstallState, MicrophoneRow, Hint, Note, Mono, TailscaleControls, CloudflareControls, SwitchRow,
 } from "common.slint";
 
 // One of the buttons at the title bar's right, as Windows 11 draws them: Close turns red under the pointer.
@@ -58,17 +58,44 @@ component NavItem inherits Clickable {
     }
 }
 
-// A line under a card's row, past its icon: something to copy.
-component Copyable inherits VerticalLayout {
+// A group's header over its cards.
+component Section inherits HorizontalLayout {
     in property <string> text;
+    padding-top: 20px;
+    padding-bottom: 4px;
+    padding-left: 2px;
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 600;
+    }
+}
+
+// A line under a card's row: something to copy, after what it is where that isn't plain, and before it, under the
+// row's icon, what turns it on or off.
+component Copyable inherits VerticalLayout {
+    in property <string> label;
+    in property <string> text;
+    in property <bool> on: true;
     Divider { }
     HorizontalLayout {
         height: 40px;
-        padding-left: 48px;
+        padding-left: 14px;
         padding-right: 8px;
+        spacing: 14px;
+        HorizontalLayout {
+            width: 20px;
+            @children
+        }
+        if root.label != "": Hint {
+            text: root.label;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
         Mono {
             text: root.text;
-            color: Theme.text;
+            color: root.on ? Theme.text : Theme.tertiary;
             font-size: 13px;
         }
         VerticalLayout {
@@ -228,7 +255,7 @@ component Welcome inherits Page {
 // Everything Windows asks an administrator to allow (UAC), here and nowhere later: the host, as the system service,
 // and the virtual display driver with it, both of which the guide goes no further without, installed by the footer's
 // Install in one prompt, which installs whichever failed when pressed again. Installed, the host restarts as the
-// system service's, which opens this guide again on this page.
+// system service's, which opens this guide again on this page. What it does without comes last.
 component Install inherits Page {
     title: Words.t("installTitle");
     detail: Words.t("installDetail");
@@ -268,6 +295,12 @@ component Install inherits Page {
             }
         }
     }
+    Section {
+        text: Words.t("optional");
+    }
+    Card {
+        MicrophoneRow { }
+    }
 }
 
 component Network inherits Page {
@@ -279,12 +312,21 @@ component Network inherits Page {
             lit: Host.lan.lit;
             title: Words.t("localNetwork");
             detail: Words.t("localNetworkFooter");
+            note: Host.alert;
         }
         Copyable {
+            label: Words.t("localName");
             text: Host.local-name;
         }
         for address in Host.addresses: Copyable {
             text: address.ip;
+            on: address.shown;
+            CheckBox {
+                checked <=> address.shown;
+                toggled => {
+                    Host.show-address(address.ip, self.checked);
+                }
+            }
         }
         if Host.addresses.length == 0: VerticalLayout {
             Divider { }
@@ -375,33 +417,60 @@ component Phones inherits Page {
             }
         }
     }
-    HorizontalLayout {
-        padding-top: 20px;
-        padding-bottom: 4px;
-        padding-left: 2px;
-        Text {
-            text: Words.t("clientsSection");
-            color: Theme.text;
-            font-size: 14px;
-            font-weight: 600;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-        PairButton { }
+    Section {
+        text: Words.t("clientsSection");
     }
-    DeviceCard {
+    if Host.devices.length > 0 || Host.looking != "": Card {
         for device[index] in Host.devices: VerticalLayout {
             if index > 0: Divider { }
-            Row {
-                glyph: device.glyph;
-                title: device.name;
-                detail: device.kind;
-                Done {
-                    text: Words.t("allowed");
+            HorizontalLayout {
+                height: 48px;
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 14px;
+                DeviceIcon {
+                    kind: device.kind;
+                }
+                Text {
+                    text: device.name;
+                    color: Theme.text;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    DeviceWays {
+                        device: device;
+                    }
+                }
+            }
+        }
+        // A device on one of the PC's services comes up here by itself once it connects.
+        if Host.looking != "": VerticalLayout {
+            if Host.devices.length > 0: Divider { }
+            HorizontalLayout {
+                padding: 14px;
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    Spinner {
+                        indeterminate: true;
+                        width: 20px;
+                        height: 20px;
+                    }
+                }
+                Hint {
+                    text: Host.looking;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
                 }
             }
         }
     }
+    AddDevice { }
     HorizontalLayout {
         padding-left: 2px;
         padding-top: 8px;
@@ -414,14 +483,21 @@ component Phones inherits Page {
         }
     }
     Card {
-        Row {
+        SwitchRow {
+            glyph: "\u{E7E8}";
+            title: Words.t("openAtLogin");
+            checked <=> Host.opens-at-startup;
+            toggled(on) => {
+                Host.set-opens-at-startup(on);
+            }
+        }
+        Divider { }
+        SwitchRow {
             glyph: "\u{E895}";
             title: Words.t("keepUpdated");
-            Switch {
-                checked: Host.updates.automatic;
-                toggled => {
-                    Host.set-automatic-updates(self.checked);
-                }
+            checked <=> Host.updates.automatic;
+            toggled(on) => {
+                Host.set-automatic-updates(on);
             }
         }
     }

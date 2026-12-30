@@ -14,9 +14,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use pinnace_protocol::codec::DeviceKind;
-use pinnace_protocol::cloudflare::RemotePhase;
+use pinnace_protocol::cloudflare::{RemotePhase, UsageKind};
 use pinnace_protocol::nat::NatKind;
-use pinnace_protocol::trust::{PairingWindow, pairing_code_interval};
+use pinnace_protocol::trust::pairing_code_interval;
 use pinnace_host_common::{CloudflareAccess, Connections, Service, TailnetAccess, TailnetPhase, Trust};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -73,7 +73,8 @@ const RESIZING: Duration = Duration::from_millis(340);
 const REOPEN_GUARD: Duration = Duration::from_millis(400);
 /// How often what shows is brought up to date while the panel or the guide is on screen: the code's countdown moves.
 const TICK: Duration = Duration::from_millis(100);
-/// How long the addresses and the virtual display's state, slower to look at, are shown before being looked at again.
+/// How long the addresses, the microphone and the virtual display's state, slower to look at, are shown before being
+/// looked at again.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// Set by the program opened again while the host runs, for it to show itself (`watch_events`).
 pub const SHOW: PCWSTR = w!("Local\\PinnaceHostPanel");
@@ -83,6 +84,8 @@ pub const QUIT: PCWSTR = w!("Local\\PinnaceHostQuit");
 const GUIDE: (f32, f32) = (800.0, 592.0);
 /// The page on making punching from afar work, a placeholder until it is written, as the Mac's.
 const NAT_HELP: &str = "https://pinnace.app/help/network";
+/// Where VB-CABLE comes from, one of the loopback pairs a device's microphone reaches apps through (`microphone.rs`).
+const VIRTUAL_CABLE: &str = "https://vb-audio.com/Cable/";
 /// Where phones download the client.
 const DOWNLOAD: &str = "https://pinnace.app";
 
@@ -133,7 +136,9 @@ struct App {
     addresses: RefCell<Vec<String>>,
     /// The addresses the person keeps from phones (the local network's unchecked ones).
     hidden: RefCell<Vec<String>>,
-    /// When the addresses and the virtual display were last looked at; none to look at them now.
+    /// The input this PC's apps hear a device's microphone from; none without a loopback pair.
+    microphone: RefCell<Option<String>>,
+    /// When the addresses, the microphone and the virtual display were last looked at; none to look at them now.
     looked_at: Cell<Option<Instant>>,
     display_installed: Cell<bool>,
     /// The virtual display's driver is in but turned off, which this host can't change without an administrator.
@@ -150,6 +155,7 @@ struct App {
     address_rows: Rc<VecModel<Address>>,
     device_rows: Rc<VecModel<Device>>,
     code_digits: Rc<VecModel<SharedString>>,
+    usage_rows: Rc<VecModel<Meter>>,
 }
 
 thread_local! {
@@ -264,6 +270,7 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
         ticker: Timer::default(),
         addresses: RefCell::default(),
         hidden: RefCell::new(advertise::hidden()),
+        microphone: RefCell::default(),
         looked_at: Cell::new(None),
         display_installed: Cell::new(false),
         display_needs_admin: Cell::new(false),
@@ -275,6 +282,7 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
         address_rows: Rc::default(),
         device_rows: Rc::default(),
         code_digits: Rc::default(),
+        usage_rows: Rc::default(),
     });
     wire(&ui.global::<Host>(), &ui.global::<Words>(), &app);
     APP.with_borrow_mut(|slot| *slot = Some(Rc::clone(&app)));
@@ -399,6 +407,7 @@ fn wire(host: &Host, words: &Words, app: &App) {
     host.set_addresses(ModelRc::from(Rc::clone(&app.address_rows)));
     host.set_devices(ModelRc::from(Rc::clone(&app.device_rows)));
     host.set_code(ModelRc::from(Rc::clone(&app.code_digits)));
+    host.set_usage(ModelRc::from(Rc::clone(&app.usage_rows)));
 
     host.on_copy(|text| {
         if !crate::clipboard::set_text(&text) {
@@ -425,12 +434,10 @@ fn wire(host: &Host, words: &Words, app: &App) {
     host.on_cloudflare_turn_off(|deleting_database| {
         act_on_cloudflare(move |remote| Arc::clone(&remote.remote).turn_off(deleting_database))
     });
+    host.on_set_pays_for_workers(|pays| act(move |_| crate::remote::set_pays_for_workers(pays)));
     host.on_probe(|| act(probe_nat));
-    host.on_nat_help(|| {
-        if let Err(error) = crate::system::open_for_user(NAT_HELP) {
-            log::warn!("Couldn't open {NAT_HELP}: {error}");
-        }
-    });
+    host.on_nat_help(|| open_page(NAT_HELP));
+    host.on_get_virtual_cable(|| open_page(VIRTUAL_CABLE));
     host.on_toggle_pairing(|| {
         act(|app| {
             let trust = &app.panel.trust;
@@ -453,6 +460,12 @@ fn wire(host: &Host, words: &Words, app: &App) {
     host.on_set_opens_at_startup(|on| act(move |_| crate::service::set_opens_at_startup(on)));
     host.on_check_for_updates(|| act_on_updater(|updater| updater.check(true)));
     host.on_install_update(|| act_on_updater(Updater::install_available));
+}
+
+fn open_page(page: &str) {
+    if let Err(error) = crate::system::open_for_user(page) {
+        log::warn!("Couldn't open {page}: {error}");
+    }
 }
 
 /// Does what a button asks, then shows what came of it.
@@ -486,6 +499,7 @@ fn act_on_updater(action: impl FnOnce(&Updater) + Send + 'static) {
 fn refresh(app: &App) {
     if app.looked_at.get().is_none_or(|at| at.elapsed() >= LOOK_AGAIN) {
         *app.addresses.borrow_mut() = advertise::addresses();
+        *app.microphone.borrow_mut() = crate::microphone::input();
         let installed = crate::vdisplay::adapter_installed();
         app.display_installed.set(installed);
         app.display_needs_admin.set(
@@ -497,9 +511,10 @@ fn refresh(app: &App) {
     let (tailnet, tailscale) = tailscale_row(&app.panel);
     let (remote, cloudflare) = app.panel.remote.as_deref().map(|remote| cloudflare_row(remote, &app.panel)).unwrap_or_default();
     let probed = app.nat.get();
-    let relays = matches!(app.panel.tailnet.phase(), TailnetPhase::On(_))
-        || app.panel.remote.as_deref().is_some_and(|remote| matches!(remote.remote.phase(), RemotePhase::On { .. }));
-    let words = probed.map(|kind| nat_words(kind, relays));
+    let on_tailscale = matches!(app.panel.tailnet.phase(), TailnetPhase::On(_));
+    let on_cloudflare =
+        app.panel.remote.as_deref().is_some_and(|remote| matches!(remote.remote.phase(), RemotePhase::On { .. }));
+    let words = probed.map(|kind| nat_words(kind, on_tailscale || on_cloudflare));
     let nat = Channel {
         subtitle: t(words.map_or(T::NatProbing, |words| words.0)).into(),
         lit: true,
@@ -507,8 +522,16 @@ fn refresh(app: &App) {
         ..Default::default()
     };
     let nat_detail = SharedString::from(words.map_or("", |words| t(words.1)));
-    let (pairing, code) = pairing_view(app.panel.trust.window());
-    let [display, service] = setting_rows(app);
+    let (usage, usage_note) =
+        app.panel.remote.as_ref().filter(|_| on_cloudflare).map(usage_rows).unwrap_or_default();
+    let pays_for_workers = crate::remote::pays_for_workers();
+    let services: Vec<&str> = [(on_tailscale, "Tailscale"), (on_cloudflare, "Cloudflare")]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+    let looking = if services.is_empty() { String::new() } else { tf(T::LookingForDevices, services.join(" / ")) };
+    let (pairing, code) = pairing_view(&app.panel.trust);
+    let [display, service, microphone] = setting_rows(app);
     let (phase, text) = match app.panel.updater.phase() {
         Phase::Idle => (0, String::new()),
         Phase::Checking => (1, String::new()),
@@ -520,8 +543,9 @@ fn refresh(app: &App) {
     let updates = Updates { automatic: crate::updater::automatic(), phase, text: text.into() };
     let opens_at_startup = crate::service::opens_at_startup();
     sync(&app.address_rows, addresses);
-    sync(&app.device_rows, device_rows(&app.panel.trust));
+    sync(&app.device_rows, device_rows(&app.panel.trust, on_tailscale, on_cloudflare));
     sync(&app.code_digits, code);
+    sync(&app.usage_rows, usage);
 
     let guide = app.guide.borrow();
     if let Some(guide) = guide.as_ref() {
@@ -533,13 +557,18 @@ fn refresh(app: &App) {
         host.set_tailscale(tailscale.clone());
         host.set_remote(remote.clone());
         host.set_cloudflare(cloudflare.clone());
+        host.set_usage_note(usage_note.as_str().into());
+        host.set_pays_for_workers(pays_for_workers);
         host.set_nat(nat.clone());
         host.set_nat_detail(nat_detail.clone());
         host.set_nat_improve(nat.warns && probed != Some(NatKind::Unknown));
         host.set_nat_probing(probed.is_none());
+        host.set_show_all_devices(tf(T::ShowAll, app.device_rows.row_count()).into());
+        host.set_looking(looking.as_str().into());
         host.set_pairing(pairing.clone());
         host.set_display(display.clone());
         host.set_service(service.clone());
+        host.set_microphone(microphone.clone());
         host.set_install_folder(app.install_folder.borrow().display().to_string().into());
         host.set_updates(updates.clone());
         host.set_opens_at_startup(opens_at_startup);
@@ -658,24 +687,56 @@ fn cloudflare_row(remote: &CloudflareAccess, panel: &Panel) -> (Channel, Cloudfl
     (channel, CloudflareState { phase: number, account: account.into(), failure: failure.unwrap_or_default().into() })
 }
 
+/// What the Cloudflare account used of its plan, the paid one if the person says it is on that; and while that isn't
+/// known, that it is being read or why it couldn't be.
+fn usage_rows(remote: &Arc<CloudflareAccess>) -> (Vec<Meter>, String) {
+    remote.read_usage();
+    let usage = match remote.usage() {
+        None => return (Vec::new(), t(T::ReadingUsage).to_owned()),
+        Some(Err(error)) => return (Vec::new(), tf(T::UsageFailed, crate::remote::describe(&error))),
+        Some(Ok(usage)) => usage,
+    };
+    let meters = if crate::remote::pays_for_workers() { usage.workers_paid } else { usage.free };
+    let rows = meters.iter().map(|meter| {
+        let fraction = (meter.used as f32 / meter.limit as f32).min(1.0);
+        let percent =
+            if meter.used > 0 && fraction < 0.01 { "<1%".to_owned() } else { format!("{:.0}%", fraction * 100.0) };
+        Meter {
+            title: t(match meter.kind {
+                UsageKind::D1Reads => T::UsageD1Reads,
+                UsageKind::D1Writes => T::UsageD1Writes,
+                UsageKind::TurnTraffic => T::UsageTurnTraffic,
+            })
+            .into(),
+            // Its two blanks come in this order in every language.
+            summary: tf(T::UsageSummary, percent).replacen("{}", &crate::i18n::moment(meter.resets), 1).into(),
+            fraction,
+        }
+    });
+    (rows.collect(), String::new())
+}
+
 /// The pairing window as the panel and the guide show it, as the Mac's `PairingView`, and its code's digits.
-fn pairing_view(window: Option<PairingWindow>) -> (Pairing, Vec<SharedString>) {
-    let Some(window) = window else { return Default::default() };
+fn pairing_view(trust: &Trust) -> (Pairing, Vec<SharedString>) {
+    let Some(window) = trust.window() else { return Default::default() };
     let now = SystemTime::now();
     let closes = window.end.duration_since(now).unwrap_or_default().as_secs();
     let closes_in: SharedString = tf(T::ClosesIn, format!("{}:{:02}", closes / 60, closes % 60)).into();
     let digits: Vec<SharedString> = window.code.chars().map(|digit| digit.to_string().into()).collect();
+    if let Some(client) = trust.checking() {
+        let status = tf(T::Verifying, client.name);
+        return (Pairing { phase: 3, status: status.into(), closes_in, ..Default::default() }, digits);
+    }
     if window.code_passed {
         let (enter, enter_on) =
             if crate::hello::takes_pin() { (T::EnterPin, T::EnterPinOn) } else { (T::EnterPassword, T::EnterPasswordOn) };
         let status = window.typing_client.map_or_else(|| t(enter).to_owned(), |client| tf(enter_on, client.name));
-        return (Pairing { open: true, passed: true, status: status.into(), closes_in, ..Default::default() }, digits);
+        return (Pairing { phase: 2, status: status.into(), closes_in, ..Default::default() }, digits);
     }
     let left = window.code_until.duration_since(now).unwrap_or_default().as_secs_f32();
     let status = window.typing_client.map_or_else(|| t(T::EnterCode).to_owned(), |client| tf(T::Typing, client.name));
     let pairing = Pairing {
-        open: true,
-        passed: false,
+        phase: 1,
         progress: (left / pairing_code_interval().as_secs_f32()).clamp(0.0, 1.0),
         urgent: left < 5.0,
         status: status.into(),
@@ -684,22 +745,26 @@ fn pairing_view(window: Option<PairingWindow>) -> (Pairing, Vec<SharedString>) {
     (pairing, digits)
 }
 
-/// The devices paired by hand, each with its kind and its outline in Segoe Fluent Icons.
-fn device_rows(trust: &Trust) -> Vec<Device> {
+/// The devices let in, each with what it is and the services it gets here by: those this PC is on too.
+fn device_rows(trust: &Trust, on_tailscale: bool, on_cloudflare: bool) -> Vec<Device> {
     trust
         .approved()
         .iter()
         .map(|device| Device {
             key: device.key.as_str().into(),
             name: device.shown_name().into(),
-            kind: kind_name(device.kind).into(),
-            glyph: match device.kind {
-                DeviceKind::Ipad => "\u{E70A}",
-                DeviceKind::Mac => "\u{E7F8}",
-                DeviceKind::Pc => "\u{E977}",
-                _ => "\u{E8EA}",
-            }
-            .into(),
+            own_name: device.name.as_str().into(),
+            kind: match device.kind {
+                DeviceKind::Iphone => Kind::Iphone,
+                DeviceKind::Ipad => Kind::Ipad,
+                DeviceKind::Duo => Kind::Duo,
+                DeviceKind::Android => Kind::Android,
+                DeviceKind::Harmony => Kind::Harmony,
+                DeviceKind::Mac => Kind::Mac,
+                DeviceKind::Pc => Kind::Pc,
+            },
+            tailscale: on_tailscale && device.services.contains(&Service::Tailscale),
+            cloudflare: on_cloudflare && device.services.contains(&Service::Cloudflare),
         })
         .collect()
 }
@@ -717,8 +782,9 @@ pub fn kind_name(kind: DeviceKind) -> &'static str {
     }
 }
 
-/// Settings' rows: the virtual display, and the system service, which reaches the lock screen and UAC prompts.
-fn setting_rows(app: &App) -> [Setting; 2] {
+/// Settings' rows: the virtual display; the system service, which reaches the lock screen and UAC prompts; and the
+/// microphone.
+fn setting_rows(app: &App) -> [Setting; 3] {
     let installed = app.display_installed.get();
     let display = Setting {
         done: installed,
@@ -745,7 +811,14 @@ fn setting_rows(app: &App) -> [Setting; 2] {
         .into(),
         note: if app.service_install.get() == Install::Failed && !installed { t(T::NeedsApproval) } else { "" }.into(),
     };
-    [display, service]
+
+    let input = app.microphone.borrow();
+    let microphone = Setting {
+        done: input.is_some(),
+        detail: input.as_ref().map_or_else(|| t(T::MicrophoneOff).into(), |input| tf(T::MicrophoneOn, input).into()),
+        ..Default::default()
+    };
+    [display, service, microphone]
 }
 
 /// Puts `rows` in `model`, changing only the rows that differ while their count stays, so that what shows them stays

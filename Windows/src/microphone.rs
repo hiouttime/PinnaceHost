@@ -56,8 +56,13 @@ static OWNER: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
 /// Whether a loopback pair is there now, for `hello` to offer the microphone.
 pub fn available() -> bool {
+    input().is_some()
+}
+
+/// The input apps record the phone from, by the name they list it under, while a loopback pair is there.
+pub fn input() -> Option<String> {
     let _com = Com::new();
-    Pair::find().is_some()
+    Pair::find().map(|pair| pair.input_name)
 }
 
 /// One session's hold on the microphone, until it is dropped or a newer session takes the microphone over.
@@ -170,6 +175,7 @@ struct Pair {
     /// The output's name, for the log.
     name: String,
     output: IMMDevice,
+    input_name: String,
     input: IMMDevice,
     sessions: IAudioSessionManager2,
 }
@@ -183,10 +189,11 @@ impl Pair {
             let (outputs, inputs) = (endpoints(&devices, eRender), endpoints(&devices, eCapture));
             PAIRS.iter().find_map(|(output_words, input_words)| {
                 let (name, output) = outputs.iter().find(|(name, _)| name.to_lowercase().contains(output_words))?;
-                let (_, input) = inputs.iter().find(|(name, _)| name.to_lowercase().contains(input_words))?;
+                let (input_name, input) = inputs.iter().find(|(name, _)| name.to_lowercase().contains(input_words))?;
                 Some(Pair {
                     name: name.clone(),
                     output: output.clone(),
+                    input_name: input_name.clone(),
                     input: input.clone(),
                     sessions: input.Activate(CLSCTX_ALL, None).ok()?,
                 })

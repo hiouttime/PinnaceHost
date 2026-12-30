@@ -13,6 +13,9 @@ use crate::host::Pc;
 use crate::i18n::{T, language, t, tf};
 use crate::system;
 
+/// Kept in the data folder while the Cloudflare account is on the paid Workers plan.
+const PAYS_FOR_WORKERS: &str = "pays-for-workers";
+
 /// Starts the shared Tailscale and Cloudflare remote access controllers for this PC.
 pub fn start(
     pc: &Arc<Pc>,
@@ -59,7 +62,20 @@ pub fn failure(remote: &CloudflareRemote) -> Option<String> {
     })
 }
 
-fn describe(error: &CloudflareError) -> String {
+/// Whether the Cloudflare account is on the paid Workers plan, as the person says: its usage is out of that plan's.
+pub fn pays_for_workers() -> bool {
+    system::data_dir().join(PAYS_FOR_WORKERS).exists()
+}
+
+pub fn set_pays_for_workers(pays: bool) {
+    let marker = system::data_dir().join(PAYS_FOR_WORKERS);
+    let changed = if pays { std::fs::write(&marker, b"") } else { std::fs::remove_file(&marker) };
+    if let Err(error) = changed {
+        log::warn!("Couldn't keep which Workers plan the account is on: {error}");
+    }
+}
+
+pub fn describe(error: &CloudflareError) -> String {
     match error {
         CloudflareError::Denied { reason } => tf(T::ErrorDenied, reason),
         CloudflareError::Malformed { detail } => tf(T::ErrorMalformed, detail),

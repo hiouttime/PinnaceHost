@@ -7,10 +7,11 @@
 // over it, the header too, moves up. It comes up from a little below where it rests, from behind the taskbar, fading
 // in, and goes back down the same way.
 
-import { Button, CheckBox, Switch, Spinner, LineEdit } from "std-widgets.slint";
+import { Button, CheckBox, Spinner, LineEdit } from "std-widgets.slint";
 import {
-    Theme, Words, Host, Channel, Way, Glyph, Emblem, Clickable, IconButton, CopyButton, TextButton, PairButton, Card,
-    DeviceCard, Divider, Reveal, Row, InstallState, Hint, Mono, TailscaleControls, CloudflareControls,
+    Theme, Words, Host, Channel, Way, Glyph, Emblem, Chevron, Clickable, IconButton, CopyButton, TextButton, Card,
+    AddDevice, DeviceIcon, DeviceWays, Divider, Reveal, Row, InstallState, MicrophoneRow, Hint, Mono, TailscaleControls,
+    CloudflareControls, SwitchRow,
 } from "common.slint";
 
 // A tab, over the others in the same place. The one going is gone fast and the one coming fades in as it goes, so
@@ -29,7 +30,7 @@ component Tab inherits VerticalLayout {
     }
 }
 
-// A group's header over its card, and what acts on the group after it.
+// A group's header over its card.
 component Caption inherits HorizontalLayout {
     in property <string> text;
     padding-left: 4px;
@@ -38,10 +39,7 @@ component Caption inherits HorizontalLayout {
         color: Theme.secondary;
         font-size: 12px;
         font-weight: 600;
-        horizontal-stretch: 1;
-        vertical-alignment: center;
     }
-    @children
 }
 
 // A row of Connections: its way's mark, name and state, and a chevron; a click opens what it has in place under it.
@@ -71,7 +69,6 @@ component ChannelRow inherits VerticalLayout {
                     way: root.way;
                     lit: root.channel.lit;
                     glyph: root.glyph;
-                    tint: Theme.secondary;
                 }
             }
             VerticalLayout {
@@ -97,14 +94,8 @@ component ChannelRow inherits VerticalLayout {
                     text: root.channel.copy;
                 }
             }
-            // The chevron turns over as the row opens.
-            Glyph {
-                width: 24px;
-                text: "\u{E70D}";
-                font-size: 11px;
-                color: Theme.secondary;
-                transform-rotation: root.open ? 180deg : 0deg;
-                animate transform-rotation { duration: Theme.resize; easing: Theme.decelerate; }
+            Chevron {
+                open: root.open;
             }
         }
     }
@@ -134,7 +125,7 @@ component Connections inherits Tab {
             for address in Host.addresses: HorizontalLayout {
                 spacing: 4px;
                 CheckBox {
-                    checked: address.shown;
+                    checked <=> address.shown;
                     toggled => {
                         Host.show-address(address.ip, self.checked);
                     }
@@ -215,38 +206,49 @@ component Connections inherits Tab {
     }
 }
 
-// The phones and tablets let in, and letting in another with a code.
+// The phones and tablets let in, and letting in another with a code. A long list shows its first few until opened.
 component Devices inherits Tab {
     // The key of the device being renamed, if one is.
     in-out property <string> renaming;
-    spacing: 6px;
-    Caption {
-        text: Words.t("pairedManually");
-        PairButton { }
-    }
-    DeviceCard {
-        for device[index] in Host.devices: VerticalLayout {
+    property <int> few: 5;
+    property <bool> all;
+    spacing: 8px;
+    Card {
+        if Host.devices.length == 0: HorizontalLayout {
+            padding: 14px;
+            Text {
+                text: Words.t("noDevices");
+                color: Theme.tertiary;
+                font-size: 13px;
+            }
+        }
+        for device[index] in Host.devices: Reveal {
+            open: root.all || index < root.few;
             if index > 0: Divider { }
             HorizontalLayout {
-                height: 48px;
+                height: 52px;
                 padding-left: 14px;
                 padding-right: 6px;
                 spacing: 14px;
-                Glyph {
-                    width: 20px;
-                    text: device.glyph;
-                    color: Theme.secondary;
+                DeviceIcon {
+                    kind: device.kind;
                 }
                 if root.renaming != device.key: HorizontalLayout {
                     spacing: 14px;
                     Rectangle {
                         horizontal-stretch: 1;
-                        Text {
-                            width: parent.width;
-                            text: device.name;
-                            color: Theme.text;
-                            font-size: 14px;
-                            overflow: elide;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            Text {
+                                text: device.name;
+                                color: Theme.text;
+                                font-size: 14px;
+                                overflow: elide;
+                            }
+                            DeviceWays {
+                                device: device;
+                            }
                         }
                         TouchArea {
                             double-clicked => {
@@ -272,6 +274,7 @@ component Devices inherits Tab {
                         horizontal-stretch: 1;
                         editor := LineEdit {
                             text: device.name;
+                            placeholder-text: device.own-name;
                             font-size: 13px;
                             init => {
                                 self.focus();
@@ -312,7 +315,22 @@ component Devices inherits Tab {
                 }
             }
         }
+        if Host.devices.length > root.few: VerticalLayout {
+            Divider { }
+            HorizontalLayout {
+                alignment: center;
+                padding: 4px;
+                TextButton {
+                    text: root.all ? Words.t("showLess") : Host.show-all-devices;
+                    clicked => {
+                        root.all = !root.all;
+                        root.renaming = "";
+                    }
+                }
+            }
+        }
     }
+    AddDevice { }
 }
 
 component Settings inherits Tab {
@@ -322,6 +340,7 @@ component Settings inherits Tab {
     }
     Card {
         Row {
+            glyph: "\u{E7EF}";
             title: Words.t("systemService");
             detail: Host.service.detail;
             note: Host.service.note;
@@ -335,6 +354,7 @@ component Settings inherits Tab {
         }
         Divider { }
         Row {
+            glyph: "\u{E7F4}";
             title: Words.t("virtualDisplay");
             note: Host.display.note;
             InstallState {
@@ -345,6 +365,8 @@ component Settings inherits Tab {
                 }
             }
         }
+        Divider { }
+        MicrophoneRow { }
     }
     Caption {
         padding-top: 6px;
@@ -352,23 +374,21 @@ component Settings inherits Tab {
     }
     Card {
         // The system service opens the host, so only its host has this.
-        if Host.service.done: Row {
+        if Host.service.done: SwitchRow {
+            glyph: "\u{E7E8}";
             title: Words.t("openAtLogin");
-            Switch {
-                checked: Host.opens-at-startup;
-                toggled => {
-                    Host.set-opens-at-startup(self.checked);
-                }
+            checked <=> Host.opens-at-startup;
+            toggled(on) => {
+                Host.set-opens-at-startup(on);
             }
         }
         if Host.service.done: Divider { }
-        Row {
+        SwitchRow {
+            glyph: "\u{E895}";
             title: Words.t("automaticUpdates");
-            Switch {
-                checked: Host.updates.automatic;
-                toggled => {
-                    Host.set-automatic-updates(self.checked);
-                }
+            checked <=> Host.updates.automatic;
+            toggled(on) => {
+                Host.set-automatic-updates(on);
             }
         }
     }

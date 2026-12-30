@@ -1,6 +1,6 @@
 // What the tray panel and the welcome guide share: Windows 11's colors, the host's state and words, and what both show.
 
-import { Button, LineEdit, Spinner, Palette } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit, Spinner, Palette, Switch } from "std-widgets.slint";
 
 // Windows 11's own flyout colors (WinUI's theme resources), light and dark.
 export global Theme {
@@ -53,11 +53,18 @@ export struct Address {
     shown: bool,
 }
 
+// What a device is.
+export enum Kind { iphone, ipad, duo, android, harmony, mac, pc }
+
 export struct Device {
     key: string,
     name: string,
-    kind: string,
-    glyph: string,
+    // What it calls itself, and goes by again once the name given it here is emptied.
+    own-name: string,
+    kind: Kind,
+    // The services it gets here by, besides the local network.
+    tailscale: bool,
+    cloudflare: bool,
 }
 
 // A row of Connections: what it says under its name, whether its icon is lit or its words warn, what its copy button
@@ -86,10 +93,17 @@ export struct CloudflareState {
     failure: string,
 }
 
-// The pairing window, while open: the code, how much of its time is left, or that it was typed and a password is next.
+// How much of what the account's plan allows is used, from 0 to 1, and in words with when it starts over.
+export struct Meter {
+    title: string,
+    summary: string,
+    fraction: float,
+}
+
+// Closed, showing the code, how much of its time is left, the code typed and a password next, or the password being
+// checked.
 export struct Pairing {
-    open: bool,
-    passed: bool,
+    phase: int,
     progress: float,
     urgent: bool,
     status: string,
@@ -128,18 +142,28 @@ export global Host {
     in property <Channel> nat;
     in property <TailscaleState> tailscale;
     in property <CloudflareState> cloudflare;
+    in property <[Meter]> usage;
+    // While there is no usage to show: that it is being read, or why it couldn't be.
+    in property <string> usage-note;
+    in-out property <bool> pays-for-workers;
     in property <string> nat-detail;
     in property <bool> nat-improve;
     in property <bool> nat-probing;
     in property <[Device]> devices;
+    // "Show All", saying how many devices there are.
+    in property <string> show-all-devices;
+    // The services more devices may come by, in a sentence; empty while on none.
+    in property <string> looking;
     in property <Pairing> pairing;
     in property <[string]> code;
     in property <Setting> display;
     in property <Setting> service;
+    in property <Setting> microphone;
     // Where the host is installed, or goes once it is.
     in property <string> install-folder;
-    in property <Updates> updates;
-    in property <bool> opens-at-startup;
+    // Bound both ways to a switch in the panel and one in the guide, so that each follows the other.
+    in-out property <Updates> updates;
+    in-out property <bool> opens-at-startup;
 
     callback copy(string);
     callback show-address(string, bool);
@@ -151,6 +175,7 @@ export global Host {
     callback cloudflare-cancel;
     callback cloudflare-continue;
     callback cloudflare-turn-off(bool);
+    callback set-pays-for-workers(bool);
     callback probe;
     callback nat-help;
     callback toggle-pairing;
@@ -158,6 +183,7 @@ export global Host {
     callback remove(string);
     callback enable-display;
     callback enable-service;
+    callback get-virtual-cable;
     callback choose-install-folder;
     callback set-automatic-updates(bool);
     callback set-opens-at-startup(bool);
@@ -223,6 +249,33 @@ export component Reveal inherits Rectangle {
     }
 }
 
+// At the right of a row that opens: it turns over as the row does.
+export component Chevron inherits Glyph {
+    in property <bool> open;
+    width: 24px;
+    text: "\u{E70D}";
+    font-size: 11px;
+    color: Theme.secondary;
+    transform-rotation: root.open ? 180deg : 0deg;
+    animate transform-rotation { duration: Theme.resize; easing: Theme.decelerate; }
+}
+
+// How much of something there is, in orange as it becomes urgent.
+component Bar inherits Rectangle {
+    in property <float> fraction;
+    in property <bool> urgent;
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.track;
+    Rectangle {
+        x: 0;
+        width: parent.width * root.fraction;
+        border-radius: 2px;
+        background: root.urgent ? Theme.urgent : Theme.accent;
+        animate width { duration: 100ms; }
+    }
+}
+
 // Something to click drawn only under the pointer, and while selected, as WinUI's subtle buttons and list items are.
 export component Clickable {
     in property <bool> enabled: true;
@@ -285,6 +338,27 @@ export component TextButton inherits Clickable {
     }
 }
 
+// A shape given on a square of 24, filled or drawn in lines, as wide as `line` on that square.
+component Drawing inherits Rectangle {
+    in property <string> commands;
+    in property <brush> fill;
+    in property <brush> stroke;
+    in property <float> line;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.commands;
+        fill: root.fill;
+        fill-rule: evenodd;
+        stroke: root.stroke;
+        stroke-width: root.line * root.width / 24;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
 // The ways a phone reaches this PC.
 export enum Way { none, lan, tailscale, cloudflare }
 
@@ -309,16 +383,10 @@ component Mark {
 // The local network's `<•••>`.
 component LanMark inherits Mark {
     property <color> emerald: Marks.tint(#10b981, root.active);
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 24;
-        viewbox-height: 24;
+    Drawing {
         commands: "M7.2 5.2 L2.2 12 L7.2 18.8 M16.8 5.2 L21.8 12 L16.8 18.8";
         stroke: root.emerald;
-        stroke-width: 2.2 * root.width / 24;
-        stroke-line-cap: round;
-        stroke-line-join: round;
+        line: 2.2;
     }
     for centre in [8.5, 12, 15.5]: Rectangle {
         x: (centre - 1.45) * root.width / 24;
@@ -350,13 +418,89 @@ component CloudflareMark inherits Mark {
     for part in [
         { colour: #f38020, commands: "M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268z" },
         { colour: #faae40, commands: "M19.2656 11.2813c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727z" },
-    ]: Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 24;
-        viewbox-height: 24;
+    ]: Drawing {
         fill: Marks.tint(part.colour, root.active);
         commands: part.commands;
+    }
+}
+
+// The ways a device gets here by, small; with nothing else, the local network.
+export component DeviceWays inherits HorizontalLayout {
+    in property <Device> device;
+    height: 12px;
+    spacing: 7px;
+    alignment: start;
+    if !root.device.tailscale && !root.device.cloudflare: Rectangle {
+        width: 15px;
+        LanMark {
+            width: 15px;
+            height: 15px;
+            active: true;
+            accessible-role: image;
+            accessible-label: Words.t("localNetwork");
+        }
+    }
+    // Tailscale's mark fills its square, the others are wide and low.
+    if root.device.tailscale: Rectangle {
+        width: 10px;
+        TailscaleMark {
+            width: 10px;
+            height: 10px;
+            active: true;
+            accessible-role: image;
+            accessible-label: "Tailscale";
+        }
+    }
+    if root.device.cloudflare: Rectangle {
+        width: 15px;
+        CloudflareMark {
+            width: 15px;
+            height: 15px;
+            active: true;
+            accessible-role: image;
+            accessible-label: "Cloudflare";
+        }
+    }
+}
+
+// What a device is, at the left of its row: Segoe Fluent Icons' outline, or for what that has none of, the Mac host's
+// drawing.
+export component DeviceIcon {
+    in property <Kind> kind;
+    width: 20px;
+    if root.kind != Kind.duo && root.kind != Kind.android && root.kind != Kind.harmony: Glyph {
+        text: root.kind == Kind.ipad ? "\u{E70A}" : root.kind == Kind.mac ? "\u{E7F8}" : root.kind == Kind.pc ? "\u{E977}" : "\u{E8EA}";
+        color: Theme.secondary;
+    }
+    // Open, its two halves side by side.
+    if root.kind == Kind.duo: Drawing {
+        width: 18px;
+        height: 18px;
+        commands: "M4.5 5 H19.5 A2 2 0 0 1 21.5 7 V17 A2 2 0 0 1 19.5 19 H4.5 A2 2 0 0 1 2.5 17 V7 A2 2 0 0 1 4.5 5 Z M12 5 V19";
+        stroke: Theme.secondary;
+        line: 1.5;
+    }
+    // The robot's head, its eyes cut out, and its antennae.
+    if root.kind == Kind.android: Rectangle {
+        width: 18px;
+        height: 18px;
+        Drawing {
+            commands: "M3.8 17.4 A8.2 8.2 0 0 1 20.2 17.4 Z M7.35 13.6 a1.05 1.05 0 1 0 2.1 0 a1.05 1.05 0 1 0 -2.1 0 Z M14.55 13.6 a1.05 1.05 0 1 0 2.1 0 a1.05 1.05 0 1 0 -2.1 0 Z";
+            fill: Theme.secondary;
+        }
+        Drawing {
+            commands: "M7.6 10.6 L5.3 6.8 M16.4 10.6 L18.7 6.8";
+            stroke: Theme.secondary;
+            line: 1.75;
+        }
+    }
+    // HarmonyOS's ring over its bar.
+    if root.kind == Kind.harmony: Drawing {
+        width: 18px;
+        height: 18px;
+        commands: "M5.6 9.4 a6.4 6.4 0 1 0 12.8 0 a6.4 6.4 0 1 0 -12.8 0 Z M6.2 19.8 L17.8 19.8";
+        stroke: Theme.secondary;
+        line: 2.15;
     }
 }
 
@@ -366,7 +510,7 @@ export component Emblem {
     // Whether the way is up.
     in property <bool> lit;
     in property <string> glyph;
-    in property <brush> tint: Theme.text;
+    in property <brush> tint: Theme.secondary;
     width: 20px;
     height: 20px;
     if root.way == Way.none: Glyph {
@@ -391,7 +535,7 @@ export component Row inherits HorizontalLayout {
     in property <Way> way;
     in property <bool> lit;
     in property <string> glyph;
-    in property <brush> tint: Theme.text;
+    in property <brush> tint: Theme.secondary;
     in property <string> title;
     in property <string> detail;
     in property <string> note;
@@ -430,7 +574,7 @@ export component Row inherits HorizontalLayout {
 }
 
 // A check, and what is done.
-export component Done inherits HorizontalLayout {
+component Done inherits HorizontalLayout {
     in property <string> text;
     spacing: 6px;
     Glyph {
@@ -463,6 +607,40 @@ export component InstallState inherits HorizontalLayout {
         text: Words.t("enable");
         clicked => {
             root.install();
+        }
+    }
+}
+
+// The device's microphone in this PC's apps: the input they pick, or the virtual cable it takes, which its maker gives.
+export component MicrophoneRow inherits Row {
+    glyph: "\u{E720}";
+    title: Words.t("virtualMicrophone");
+    detail: Host.microphone.detail;
+    if Host.microphone.done: Done {
+        text: Words.t("installed");
+    }
+    if !Host.microphone.done: Button {
+        text: Words.t("getVirtualCable");
+        clicked => {
+            Host.get-virtual-cable();
+        }
+    }
+}
+
+// A Row with a switch at its right, and what it sets: the switch's own state, and what it does when it is flipped.
+export component SwitchRow {
+    in property <string> glyph;
+    in property <string> title;
+    in-out property <bool> checked;
+    callback toggled(bool);
+    Row {
+        glyph: root.glyph;
+        title: root.title;
+        Switch {
+            checked <=> root.checked;
+            toggled => {
+                root.toggled(self.checked);
+            }
         }
     }
 }
@@ -618,32 +796,44 @@ export component CloudflareControls inherits VerticalLayout {
     // What signing in lets the host do in the person's account, before the browser asks.
     if Host.cloudflare.phase == 1: VerticalLayout {
         spacing: 8px;
-        for heading[index] in [
-            { title: Words.t("permissionsIntro") },
-            { title: Words.t("permissionD1Title"), detail: Words.t("permissionD1Detail") },
-            { title: Words.t("permissionRealtimeTitle"), detail: Words.t("permissionRealtimeDetail") },
-            { title: Words.t("permissionAccountTitle"), detail: Words.t("permissionAccountDetail") },
-            { title: Words.t("permissionOfflineTitle"), detail: Words.t("permissionOfflineDetail") },
-        ]: VerticalLayout {
-            spacing: 1px;
-            Text {
-                text: heading.title;
-                color: Theme.text;
-                font-size: 12px;
-                font-weight: 600;
-                wrap: word-wrap;
+        Hint {
+            text: Words.t("permissionsIntro");
+        }
+        for permission in [
+            { glyph: "\u{EDA2}", title: Words.t("permissionD1Title"), detail: Words.t("permissionD1Detail") },
+            { glyph: "\u{F003}", title: Words.t("permissionRealtimeTitle"), detail: Words.t("permissionRealtimeDetail") },
+            { glyph: "\u{E9D2}", title: Words.t("permissionAccountTitle"), detail: Words.t("permissionAccountDetail") },
+            { glyph: "\u{E72C}", title: Words.t("permissionOfflineTitle"), detail: Words.t("permissionOfflineDetail") },
+        ]: HorizontalLayout {
+            spacing: 10px;
+            Glyph {
+                width: 16px;
+                text: permission.glyph;
+                color: Theme.secondary;
+                vertical-alignment: top;
             }
-            if heading.detail != "": Hint {
-                text: heading.detail;
+            VerticalLayout {
+                spacing: 1px;
+                horizontal-stretch: 1;
+                Text {
+                    text: permission.title;
+                    color: Theme.text;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Hint {
+                    text: permission.detail;
+                }
             }
         }
         Divider { }
         HorizontalLayout {
-            spacing: 6px;
+            spacing: 10px;
             Glyph {
-                text: "\u{E73E}";
-                font-size: 12px;
+                width: 16px;
+                text: "\u{EA18}";
                 color: Theme.success;
+                vertical-alignment: top;
             }
             Hint {
                 text: Words.t("freeTierSummary");
@@ -670,40 +860,85 @@ export component CloudflareControls inherits VerticalLayout {
     }
     if Host.cloudflare.phase == 2: Busy {
         text: Words.t("waitingForBrowser");
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: Words.t("cancel");
-                clicked => {
-                    Host.cloudflare-cancel();
-                }
+        Button {
+            text: Words.t("cancel");
+            clicked => {
+                Host.cloudflare-cancel();
             }
         }
     }
     if Host.cloudflare.phase == 3: Busy {
         text: Words.t("settingUpResources");
     }
-    if Host.cloudflare.phase == 4: Account {
-        text: Host.cloudflare.account;
-        Button {
-            text: Words.t("turnOffMenu");
-            clicked => {
-                root.choosing = !root.choosing;
+    if Host.cloudflare.phase == 4: VerticalLayout {
+        spacing: 8px;
+        if Host.usage-note != "": Hint {
+            text: Host.usage-note;
+        }
+        for meter in Host.usage: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px;
+                Hint {
+                    text: meter.title;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: meter.summary;
+                    color: Theme.tertiary;
+                    font-size: 12px;
+                }
+            }
+            Bar {
+                fraction: meter.fraction;
+                urgent: meter.fraction >= 0.8;
             }
         }
-    }
-    if Host.cloudflare.phase == 4 && root.choosing: HorizontalLayout {
-        alignment: end;
-        spacing: 4px;
-        for choice in [
-            { text: Words.t("turnOff"), tint: Theme.text, deleting: false },
-            { text: Words.t("turnOffAndDelete"), tint: Theme.critical, deleting: true },
-        ]: TextButton {
-            text: choice.text;
-            tint: choice.tint;
-            clicked => {
-                root.choosing = false;
-                Host.cloudflare-turn-off(choice.deleting);
+        // A CheckBox's own text doesn't wrap, and in some languages this is wider than the panel.
+        HorizontalLayout {
+            spacing: 8px;
+            CheckBox {
+                accessible-label: Words.t("paysForWorkers");
+                checked <=> Host.pays-for-workers;
+                toggled => {
+                    Host.set-pays-for-workers(self.checked);
+                }
+            }
+            Hint {
+                text: Words.t("paysForWorkers");
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                TouchArea {
+                    clicked => {
+                        Host.pays-for-workers = !Host.pays-for-workers;
+                        Host.set-pays-for-workers(Host.pays-for-workers);
+                    }
+                }
+            }
+        }
+        Account {
+            text: Host.cloudflare.account;
+            Button {
+                text: Words.t("turnOffMenu");
+                clicked => {
+                    root.choosing = !root.choosing;
+                }
+            }
+        }
+        if root.choosing: HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
+            for choice in [
+                { text: Words.t("turnOff"), tint: Theme.text, deleting: false },
+                { text: Words.t("turnOffAndDelete"), tint: Theme.critical, deleting: true },
+            ]: TextButton {
+                text: choice.text;
+                tint: choice.tint;
+                clicked => {
+                    root.choosing = false;
+                    Host.cloudflare-turn-off(choice.deleting);
+                }
             }
         }
     }
@@ -715,33 +950,33 @@ export component CloudflareControls inherits VerticalLayout {
     }
 }
 
-// Shows the pairing code, or puts it away.
-export component PairButton inherits TextButton {
-    text: Host.pairing.open ? Words.t("cancel") : Words.t("addNewDeviceButton");
-    clicked => {
-        Host.toggle-pairing();
-    }
-}
-
 // The pairing code, while the window is open: its digits and the time left on them, or, once a phone typed it, that
-// the password comes next; and when the window closes.
+// the password comes next or is being checked; and when the window closes.
 component PairingView inherits VerticalLayout {
     padding: 14px;
     spacing: 10px;
-    if Host.pairing.passed: HorizontalLayout {
+    if Host.pairing.phase >= 2: HorizontalLayout {
         alignment: center;
         spacing: 6px;
-        Glyph {
+        if Host.pairing.phase == 2: Glyph {
             text: "\u{E72E}";
             font-size: 14px;
             color: Theme.secondary;
+        }
+        if Host.pairing.phase == 3: VerticalLayout {
+            alignment: center;
+            Spinner {
+                indeterminate: true;
+                width: 16px;
+                height: 16px;
+            }
         }
         Hint {
             text: Host.pairing.status;
             vertical-alignment: center;
         }
     }
-    if !Host.pairing.passed: HorizontalLayout {
+    if Host.pairing.phase < 2: HorizontalLayout {
         alignment: center;
         // As wide as the digits: the bar under them, how long they last, is too.
         VerticalLayout {
@@ -769,21 +1004,13 @@ component PairingView inherits VerticalLayout {
                     }
                 }
             }
-            Rectangle {
-                height: 4px;
-                border-radius: 2px;
-                background: Theme.track;
-                Rectangle {
-                    x: 0;
-                    width: parent.width * Host.pairing.progress;
-                    border-radius: 2px;
-                    background: Host.pairing.urgent ? Theme.urgent : Theme.accent;
-                    animate width { duration: 100ms; }
-                }
+            Bar {
+                fraction: Host.pairing.progress;
+                urgent: Host.pairing.urgent;
             }
         }
     }
-    if !Host.pairing.passed: Hint {
+    if Host.pairing.phase < 2: Hint {
         text: Host.pairing.status;
         horizontal-alignment: center;
     }
@@ -795,23 +1022,38 @@ component PairingView inherits VerticalLayout {
     }
 }
 
-// The devices let in, which follow it as its rows, under the pairing code while it shows, or that there are none.
-export component DeviceCard inherits Card {
-    Reveal {
-        open: Host.pairing.open;
-        PairingView { }
-        if Host.devices.length > 0: Divider { }
-    }
-    if Host.devices.length == 0: Reveal {
-        open: !Host.pairing.open;
+// Letting in another device: a row that opens to the pairing code, which goes as it closes.
+export component AddDevice inherits Card {
+    Clickable {
+        height: 52px;
+        radius: 0;
+        clicked => {
+            Host.toggle-pairing();
+        }
         HorizontalLayout {
-            padding: 14px;
+            padding-left: 14px;
+            padding-right: 6px;
+            spacing: 14px;
+            Glyph {
+                width: 20px;
+                text: "\u{E710}";
+                color: Theme.accent;
+            }
             Text {
-                text: Words.t("noDevices");
-                color: Theme.tertiary;
-                font-size: 13px;
+                text: Words.t("addNewDevice");
+                color: Theme.text;
+                font-size: 14px;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Chevron {
+                open: Host.pairing.phase != 0;
             }
         }
     }
-    @children
+    Reveal {
+        open: Host.pairing.phase != 0;
+        PairingView { }
+    }
 }

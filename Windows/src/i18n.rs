@@ -2,8 +2,14 @@
 //! host's string catalogs, and Windows.xcstrings for what only a PC says or says otherwise.
 
 use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
 
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows::Win32::Globalization::{
+    DATE_MONTHDAY, GetDateFormatEx, GetTimeFormatEx, GetUserDefaultUILanguage, TIME_NOSECONDS,
+};
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+use windows::core::{HSTRING, PCWSTR};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Language {
@@ -68,6 +74,28 @@ macro_rules! texts {
 /// `key` with `value` in place of its `{}`.
 pub fn tf(key: T, value: impl std::fmt::Display) -> String {
     t(key).replacen("{}", &value.to_string(), 1)
+}
+
+/// A moment to come, in seconds since 1970, as `language` writes it here: its time if within a day, else its day.
+pub fn moment(seconds: u64) -> String {
+    let left = (SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).duration_since(SystemTime::now());
+    // Windows counts tenths of a microsecond since 1601.
+    let ticks = (seconds + 11_644_473_600) * 10_000_000;
+    let since_1601 = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let locale = HSTRING::from(language().tag());
+    let (mut utc, mut local, mut text) = (SYSTEMTIME::default(), SYSTEMTIME::default(), [0; 64]);
+    // SAFETY: each reads and fills only what is given it here.
+    let length = unsafe {
+        let _ = FileTimeToSystemTime(&since_1601, &mut utc);
+        let _ = SystemTimeToTzSpecificLocalTime(None, &utc, &mut local);
+        if left.unwrap_or_default() < Duration::from_secs(86_400) {
+            GetTimeFormatEx(&locale, TIME_NOSECONDS, Some(&local), PCWSTR::null(), Some(&mut text))
+        } else {
+            GetDateFormatEx(&locale, DATE_MONTHDAY, Some(&local), PCWSTR::null(), Some(&mut text), PCWSTR::null())
+        }
+    };
+    // The length counts the closing zero.
+    String::from_utf16_lossy(&text[..(length as usize).saturating_sub(1)])
 }
 
 // Windows.xcstrings, then the Mac host's catalogs, made into `texts!` rows by build.rs.
