@@ -12,6 +12,8 @@ pub struct HostTraits {
     pub has_menu_bar: bool,
     /// There is a Dock or a taskbar. Without one the device's own controls stand in its place.
     pub has_dock: bool,
+    /// It is Windows' taskbar, and goes by that name.
+    pub has_taskbar: bool,
     /// It is used with Back, Home and Recents.
     pub has_navigation_keys: bool,
     /// The screen takes fingers as they are.
@@ -26,6 +28,7 @@ pub fn host_traits(kind: Option<DeviceKind>) -> HostTraits {
         has_desktop: !is_android,
         has_menu_bar: !is_android,
         has_dock: !is_android,
+        has_taskbar: kind == Some(DeviceKind::Pc),
         has_navigation_keys: is_android,
         is_touchscreen: is_android,
     }
@@ -41,6 +44,7 @@ mod tests {
             let traits = host_traits(kind);
             assert!(traits.has_desktop && traits.has_menu_bar && traits.has_dock, "{kind:?}");
             assert!(!traits.has_navigation_keys && !traits.is_touchscreen, "{kind:?}");
+            assert_eq!(traits.has_taskbar, kind == Some(DeviceKind::Pc), "{kind:?}");
         }
     }
 

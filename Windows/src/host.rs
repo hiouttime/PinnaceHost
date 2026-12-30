@@ -155,7 +155,7 @@ fn send_launcher(scale: f64, cached_icons: Vec<String>, reply: &Reply) {
     let missing = missing_icons(&contents, cached_icons);
     let windows: Vec<u32> = contents.windows.iter().map(|window| window.id).collect();
     log::info!(
-        "Launcher: {} windows, {} pins, {} apps in {:?}, {} icons to send",
+        "Launcher: {} windows, {} on the taskbar, {} apps in {:?}, {} icons to send",
         windows.len(),
         contents.dock.len(),
         contents.apps.len(),

@@ -1,5 +1,5 @@
 //! What the phone's launcher lists (feature `launcher`), as the Mac host's `AppLauncher` lists the Mac's: the PC's
-//! open windows front to back, the apps pinned to the taskbar, every app in Start, and their icons and previews.
+//! open windows front to back, the taskbar's apps, every app in Start, and their icons and previews.
 //!
 //! An app is keyed by the path it opens from, as on the Mac: a program's `.exe`, a taskbar pin's `.lnk`, or
 //! `shell:AppsFolder\…` for an entry of Start, which covers Store apps too. Each key opens with `ShellExecuteEx`, and
@@ -19,12 +19,15 @@ use windows::Win32::Graphics::Gdi::{
     DeleteDC, DeleteObject, GetDC, GetDIBits, GetObjectW, HALFTONE, HBITMAP, HDC, ReleaseDC, SRCCOPY, SelectObject,
     SetStretchBltMode, StretchBlt,
 };
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ};
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItemImageFactory, IShellLinkW,
     KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY,
@@ -46,8 +49,8 @@ const THUMBNAIL: i32 = 600;
 /// points.
 pub fn contents(scale: f64, apps: Vec<LauncherApp>) -> LauncherContents {
     let windows = windows(scale);
-    let running: HashSet<String> = windows.iter().filter_map(|window| window.app_path.as_deref()).map(str::to_lowercase).collect();
-    LauncherContents { dock: dock(&running), apps, windows, notice: None }
+    let open = windows.iter().filter_map(|window| window_taskbar_app(window, &apps)).collect();
+    LauncherContents { dock: taskbar(pins(), open), apps, windows, notice: None }
 }
 
 /// The windows a person switches between with Alt+Tab, front to back.
@@ -249,8 +252,84 @@ fn windows(scale: f64) -> Vec<LauncherWindow> {
         .collect()
 }
 
+/// An app as the taskbar knows it: a pin, or what an open window belongs to.
+struct TaskbarApp {
+    /// What opens it.
+    path: String,
+    name: String,
+    /// Its AppUserModelID, by which Windows gathers an app's windows under its button. Not every app has one.
+    id: Option<String>,
+    program: Option<String>,
+}
+
+/// The taskbar's apps: the pins, running or not, then those only running, by name.
+fn taskbar(pins: Vec<TaskbarApp>, mut open: Vec<TaskbarApp>) -> Vec<DockApp> {
+    fn same(one: &Option<String>, other: &Option<String>) -> bool {
+        matches!((one, other), (Some(one), Some(other)) if one.to_lowercase() == other.to_lowercase())
+    }
+    open.sort_by_key(|app| app.name.to_lowercase());
+    let mut bar: Vec<(TaskbarApp, bool)> = pins.into_iter().map(|pin| (pin, false)).collect();
+    for app in open {
+        let place = bar
+            .iter()
+            .position(|(shown, _)| same(&shown.id, &app.id))
+            .or_else(|| bar.iter().position(|(shown, _)| same(&shown.program, &app.program)));
+        match place {
+            Some(place) => bar[place].1 = true,
+            None => bar.push((app, true)),
+        }
+    }
+    bar.into_iter()
+        .map(|(app, is_running)| DockApp { path: app.path, name: app.name, is_running, badge: None })
+        .collect()
+}
+
+/// The app `window` belongs to, as Start has it where Start does, for its name there and since a Store app's program
+/// can't be started by its path.
+fn window_taskbar_app(window: &LauncherWindow, apps: &[LauncherApp]) -> Option<TaskbarApp> {
+    let program = window.app_path.clone()?;
+    let id = window_app_id(HWND(window.id as usize as *mut _), window.pid as u32, &program);
+    let entry = id.as_ref().map(|id| format!("shell:appsfolder\\{}", id.to_lowercase()));
+    let listed = apps.iter().find(|app| Some(app.path.to_lowercase()) == entry);
+    Some(TaskbarApp {
+        path: listed.map_or_else(|| program.clone(), |app| app.path.clone()),
+        name: listed.map_or_else(|| window.app_name.clone(), |app| app.name.clone()),
+        id,
+        program: Some(program),
+    })
+}
+
+/// The AppUserModelID of `window`: the one set on it, else its process's, which every Store app has.
+fn window_app_id(window: HWND, pid: u32, program: &str) -> Option<String> {
+    // SAFETY: queries on a window and a process that may be gone, which then answer nothing; the handle is closed here,
+    // and the buffer's length is passed in `length`.
+    unsafe {
+        let set = SHGetPropertyStoreForWindow::<IPropertyStore>(window).ok().and_then(|store| app_id(&store));
+        if set.is_some() {
+            return set;
+        }
+        // File Explorer's pin has this and no program to tell it by.
+        if program.to_lowercase().ends_with("\\explorer.exe") {
+            return Some("Microsoft.Windows.Explorer".into());
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buffer = [0u16; 256];
+        let mut length = buffer.len() as u32;
+        let answer = GetApplicationUserModelId(process, &mut length, Some(PWSTR(buffer.as_mut_ptr())));
+        let _ = CloseHandle(process);
+        // The length counts the null at the end.
+        answer.is_ok().then(|| String::from_utf16_lossy(&buffer[..(length as usize).saturating_sub(1)]))
+    }
+}
+
+fn app_id(store: &IPropertyStore) -> Option<String> {
+    // SAFETY: a COM call on an interface that lives for it; the value is freed as it drops.
+    let id = unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.ok()?.to_string();
+    (!id.is_empty()).then_some(id)
+}
+
 /// The taskbar's pins, which Windows keeps as shortcuts in a folder of the user's.
-fn dock(running: &HashSet<String>) -> Vec<DockApp> {
+fn pins() -> Vec<TaskbarApp> {
     let Some(roaming) = crate::system::user_app_data() else { return vec![] };
     let pinned = roaming.join("Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar");
     let Ok(entries) = std::fs::read_dir(pinned) else { return vec![] };
@@ -261,29 +340,33 @@ fn dock(running: &HashSet<String>) -> Vec<DockApp> {
     pins.sort();
     pins.into_iter()
         .map(|path| {
-            let target = link_target(&path).map(|target| target.to_lowercase());
-            DockApp {
+            let link = load_link(&path);
+            TaskbarApp {
                 name: path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default(),
-                is_running: target.is_some_and(|target| running.contains(&target)),
+                id: link.as_ref().and_then(|link| app_id(&link.cast().ok()?)),
+                program: link.as_ref().and_then(link_target),
                 path: path.to_string_lossy().into_owned(),
-                badge: None,
             }
         })
         .collect()
 }
 
-/// The program a shortcut starts, when it starts one by its path.
-fn link_target(link: &Path) -> Option<String> {
-    // SAFETY: COM calls on this thread's apartment; the buffer's length bounds what GetPath writes.
+fn load_link(path: &Path) -> Option<IShellLinkW> {
+    // SAFETY: COM calls on this thread's apartment.
     unsafe {
-        let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        let file: IPersistFile = shell_link.cast().ok()?;
-        file.Load(&wide(&link.to_string_lossy()), STGM_READ).ok()?;
-        let mut buffer = [0u16; 1024];
-        shell_link.GetPath(&mut buffer, std::ptr::null_mut(), 0).ok()?;
-        let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
-        (end > 0).then(|| String::from_utf16_lossy(&buffer[..end]))
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>().ok()?.Load(&wide(&path.to_string_lossy()), STGM_READ).ok()?;
+        Some(link)
     }
+}
+
+/// The program a shortcut starts, when it starts one by its path.
+fn link_target(link: &IShellLinkW) -> Option<String> {
+    let mut buffer = [0u16; 1024];
+    // SAFETY: the buffer's length bounds what GetPath writes.
+    unsafe { link.GetPath(&mut buffer, std::ptr::null_mut(), 0) }.ok()?;
+    let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+    (end > 0).then(|| String::from_utf16_lossy(&buffer[..end]))
 }
 
 fn display_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
@@ -488,6 +571,31 @@ mod tests {
     }
 
     #[test]
+    fn the_taskbar_has_its_pins_then_what_else_is_open() {
+        let app = |name: &str, id: Option<&str>, program: Option<&str>| TaskbarApp {
+            path: name.into(),
+            name: name.into(),
+            id: id.map(Into::into),
+            program: program.map(Into::into),
+        };
+        let pins = vec![
+            app("Edge", Some("MSEdge"), Some("C:\\Edge\\msedge.exe")),
+            app("Explorer", Some("Microsoft.Windows.Explorer"), None),
+            app("Paint", None, Some("C:\\paint.exe")),
+        ];
+        let open = vec![
+            app("Terminal", Some("Terminal!App"), Some("C:\\wt.exe")),
+            app("Clash Verge", None, Some("C:\\clash-verge.exe")),
+            app("explorer", Some("microsoft.windows.explorer"), Some("C:\\Windows\\explorer.exe")),
+            app("Clash Verge", None, Some("C:\\Clash-Verge.exe")),
+            app("msedge", Some("MSEdge.Profile1"), Some("c:\\edge\\msedge.exe")),
+        ];
+        let bar: Vec<_> = taskbar(pins, open).into_iter().map(|app| (app.name, app.is_running)).collect();
+        let expected = [("Edge", true), ("Explorer", true), ("Paint", false), ("Clash Verge", true), ("Terminal", true)];
+        assert_eq!(bar, expected.map(|(name, is_running)| (name.to_string(), is_running)));
+    }
+
+    #[test]
     fn premultiplied_pixels_come_out_straight() {
         let png = png(1, 1, &[64, 32, 16, 128]).unwrap();
         let decoder = png::Decoder::new(std::io::Cursor::new(png));
@@ -504,9 +612,12 @@ mod tests {
         // SAFETY: COM for this test's thread.
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
         let contents = contents(1.0, apps().expect("Start's apps"));
-        println!("{} windows, {} pins, {} apps", contents.windows.len(), contents.dock.len(), contents.apps.len());
+        println!("{} windows, {} on the taskbar, {} apps", contents.windows.len(), contents.dock.len(), contents.apps.len());
         for window in &contents.windows {
             println!("window {} {:?} {:?} {:?}", window.id, window.title, window.app_name, window.app_path);
+        }
+        for app in &contents.dock {
+            println!("taskbar {:?} running {} {:?}", app.name, app.is_running, app.path);
         }
         for app in contents.apps.iter().take(15) {
             println!("app {:?} {:?} {:?}", app.name, app.file_name, app.path);
