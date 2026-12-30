@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 
 use self::apps::{Apps, AppsState, Stage, WindowSwitch, Windows};
 use self::files::{FileUpload, Files, OutgoingFile};
-use self::unlock::{AuthPrompt, Keeping, Unlock, UnlockState};
+use self::unlock::{AuthPrompt, Unlock, UnlockState};
 use super::devices::Shortcut;
 use super::display::{StreamArea, display_request, has_room_for_more};
 use super::paths::{AfarProgress, HostPaths, HostUpdateOutcome};
@@ -164,7 +164,7 @@ pub enum SessionChange {
     Admitted { host: HostInfo, key: String },
     /// The host took a password the person typed. The app keeps it if they allow that, and says so with `set_password`.
     PasswordTaken { password: String },
-    /// The host turned down the kept password, which is out of date.
+    /// The kept password didn't let this device in, so it is out of date.
     PasswordRefused { password: String },
     Way { way: SessionWay },
     /// How far the look from afar has come, while connecting.
@@ -668,8 +668,9 @@ impl Admitter for Person {
     async fn ask(&self, prompt: PairingPrompt) -> PairingAnswer {
         let answer = self.core.with(|live| {
             if let PairingPrompt::Password { wrong: true, .. } = prompt {
-                let refused = live.unlock.turned_down();
-                live.keep(refused);
+                if let Some(password) = live.unlock.turned_down() {
+                    live.tell(SessionChange::PasswordRefused { password });
+                }
             }
             let (asked, answer) = oneshot::channel();
             live.pairing = Some(asked);
@@ -1108,14 +1109,6 @@ impl Live {
         self.files.stop(&mut |message| relay.iter().for_each(|relay| relay.send_file(message.clone())));
     }
 
-    fn keep(&self, keeping: Option<Keeping>) {
-        match keeping {
-            Some(Keeping::Keep(password)) => self.tell(SessionChange::PasswordTaken { password }),
-            Some(Keeping::Forget(password)) => self.tell(SessionChange::PasswordRefused { password }),
-            None => {}
-        }
-    }
-
     fn input(&mut self, event: InputEvent) {
         match event {
             InputEvent::Pointer { x, y, buttons } => {
@@ -1203,16 +1196,14 @@ impl Live {
                 self.tell(SessionChange::TextInput { state, keyboard });
             }
             ControlResponse::ScreenLock { user } => {
-                let kept = self.unlock.screen_lock(user);
-                self.keep(kept);
+                if let Some(password) = self.unlock.screen_lock(user) {
+                    self.tell(SessionChange::PasswordTaken { password });
+                }
             }
             ControlResponse::AuthPrompt { text, pattern } => {
                 self.unlock.show_prompt(text.map(|text| AuthPrompt { text, pattern }));
             }
-            ControlResponse::UnlockFailed { reason } => {
-                let kept = self.unlock.fail(reason);
-                self.keep(kept);
-            }
+            ControlResponse::UnlockFailed { reason } => self.unlock.fail(reason),
             ControlResponse::TouchBar { .. }
             | ControlResponse::Pasteboard { .. }
             | ControlResponse::CaptureWanted { .. }

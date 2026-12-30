@@ -21,7 +21,7 @@ pub fn most_saved_addresses() -> u32 {
     MOST_ADDRESSES as u32
 }
 
-/// A host the person added. Its unlock password, if they gave it, is the app's to keep, under `id`.
+/// A host the person added. Its unlock password, if they gave it, is the app's to keep, under `host_key`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct SavedDevice {
     pub id: String,
@@ -101,15 +101,6 @@ impl SavedDevice {
                 self.addresses.push(address);
             }
         }
-    }
-
-    fn pin(&mut self, key: String) {
-        // Another key may be another machine's, until an account says whose it is.
-        if self.host_key.as_ref() != Some(&key) {
-            self.machine = None;
-        }
-        self.host_key = Some(key);
-        self.hint_key = None;
     }
 
     fn is_at(&self, address: &SavedAddress) -> bool {
@@ -330,12 +321,12 @@ fn given(name: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// The passwords the app keeps for the devices, each under a device's id.
+/// The passwords the app keeps, each under its host's key, so one is found again whatever entry the host is saved as.
 #[uniffi::export(with_foreign)]
 pub trait DevicePasswords: Send + Sync {
-    fn forget(&self, id: String);
-    /// Two entries turned out to be one host: `kept` takes the password of `dropped`, unless it has its own.
-    fn merge(&self, dropped: String, kept: String);
+    fn forget(&self, key: String);
+    /// A machine has a new key: `new` takes the password of `old`, unless it has its own.
+    fn rekey(&self, old: String, new: String);
 }
 
 /// What is saved, in the file.
@@ -385,6 +376,7 @@ impl DeviceList {
     pub fn set_local_host_key(&self, key: String) {
         self.change(|contents| {
             contents.local = Some(key.clone());
+            contents.deleted.remove(&key);
             self.drop_where(contents, |device| device.host_key.as_ref().or(device.hint_key.as_ref()) == Some(&key));
         });
     }
@@ -453,10 +445,7 @@ impl DeviceList {
     pub fn deleted_hosts(&self, listed: Vec<AccountHost>) -> Vec<AccountHost> {
         self.read(|contents| {
             let mut offered: Vec<AccountHost> = Vec::new();
-            for host in listed {
-                if contents.is_left_out(&host.key) != Some(LeftOut::Deleted) {
-                    continue;
-                }
+            for host in listed.into_iter().filter(|host| contents.deleted.contains(&host.key)) {
                 let Some(known) = offered.iter_mut().find(|known| known.key == host.key) else {
                     offered.push(host);
                     continue;
@@ -491,17 +480,15 @@ impl DeviceList {
     pub fn add_account_hosts(&self, hosts: Vec<AccountHost>, replaces_addresses: bool) {
         self.change(|contents| {
             for host in hosts {
-                if contents.is_left_out(&host.key).is_some() {
+                if contents.local.as_ref() == Some(&host.key) || contents.deleted.contains(&host.key) {
                     continue;
                 }
                 let addresses = addresses(&host.addresses);
                 let devices = &mut contents.devices;
                 let index = devices
                     .iter()
-                    .position(|device| device.host_key.as_ref() == Some(&host.key))
-                    .or_else(|| {
-                        devices.iter().position(|device| device.machine.is_some() && device.machine == host.machine)
-                    })
+                    .position(|device| device.machine.is_some() && device.machine == host.machine)
+                    .or_else(|| devices.iter().position(|device| device.host_key.as_ref() == Some(&host.key)))
                     .or_else(|| devices.iter().position(|device| device.may_be(&host, &addresses)));
                 let Some(index) = index else {
                     if host.online {
@@ -516,28 +503,15 @@ impl DeviceList {
                 }
                 device.mac_name = given(&host.name).or(device.mac_name.take());
                 device.kind = device.kind.or(host.kind);
-                device.pin(host.key);
-                let Some(machine) = host.machine else { continue };
-                device.machine = Some(machine.clone());
                 let id = device.id.clone();
-                // Another account may have listed the new key first, as an entry of its own.
-                self.fold(contents, &id, |device| device.machine.as_ref() == Some(&machine));
+                self.pin(contents, host.key, host.machine, &id);
             }
         });
     }
 
     /// The host proved to have `key`.
     pub fn set_host_key(&self, key: String, id: String) {
-        self.change(|contents| self.pin(contents, key, &id));
-    }
-
-    /// The device has to pair again.
-    pub fn forget_host_key(&self, id: String) {
-        self.change(|contents| {
-            if let Some(device) = contents.find_mut(&id) {
-                device.host_key = None;
-            }
-        });
+        self.change(|contents| self.pin(contents, key, None, &id));
     }
 
     pub fn set_host_name(&self, name: String, id: String) {
@@ -548,16 +522,14 @@ impl DeviceList {
         });
     }
 
-    /// Takes in what the host said of itself, and the `key` it proved to have, where that is new.
-    pub fn note_host(&self, host: HostInfo, key: Option<String>, id: String) {
+    /// Takes in what the host said of itself, and the `key` it proved to have.
+    pub fn note_host(&self, host: HostInfo, key: String, id: String) {
         self.change(|contents| {
             let Some(device) = contents.find_mut(&id) else { return };
             device.mac_name = Some(host.computer_name);
             device.kind = Some(host.platform.device_kind());
             device.agent_providers = Some(host.agent_providers);
-            if let Some(key) = key {
-                self.pin(contents, key, &id);
-            }
+            self.pin(contents, key, None, &id);
         });
     }
 }
@@ -585,45 +557,39 @@ impl DeviceList {
     fn drop_where(&self, contents: &mut Contents, drops: impl Fn(&SavedDevice) -> bool) {
         contents.devices.retain(|device| {
             let is_dropped = drops(device);
-            if is_dropped {
-                self.passwords.forget(device.id.clone());
+            if let Some(key) = device.host_key.clone().filter(|_| is_dropped) {
+                self.passwords.forget(key);
             }
             !is_dropped
         });
     }
 
-    /// Gives the device `id` its proven `key`, and folds any other entry with that key into it.
-    fn pin(&self, contents: &mut Contents, key: String, id: &str) {
+    /// The device `id` has `key`, on the `machine` an account says. Any other entry with that key was the same host all
+    /// along: `id` stays, for the session running to it, and takes in the others, and the place of one that was higher.
+    fn pin(&self, contents: &mut Contents, key: String, machine: Option<String>, id: &str) {
         if contents.local.as_ref() == Some(&key) {
             return self.drop_where(contents, |device| device.id == id);
         }
-        let Some(device) = contents.find_mut(id) else { return };
-        device.pin(key.clone());
-        contents.deleted.remove(&key);
-        self.fold(contents, id, |device| device.host_key.as_ref() == Some(&key));
-    }
-
-    /// Every other entry that `is_same` finds was the same host as the device `id` all along: `id` stays, for the session
-    /// running to it, and takes in the others, and the place of one that was higher.
-    fn fold(&self, contents: &mut Contents, id: &str, is_same: impl Fn(&SavedDevice) -> bool) {
         let Some(mut index) = contents.devices.iter().position(|device| device.id == id) else { return };
-        let mut kept = contents.devices.remove(index);
-        while let Some(other) = contents.devices.iter().position(&is_same) {
-            let dropped = contents.devices.remove(other);
-            index = index.min(other);
-            self.passwords.merge(dropped.id.clone(), id.to_owned());
-            kept.absorb(dropped);
+        let mut device = contents.devices.remove(index);
+        if let Some(old) = device.host_key.take_if(|old| *old != key) {
+            // The machine may be another one too, unless an account says it only has a new key.
+            device.machine = None;
+            match machine {
+                Some(_) => self.passwords.rekey(old, key.clone()),
+                None => self.passwords.forget(old),
+            }
         }
-        contents.devices.insert(index, kept);
+        device.machine = machine.or(device.machine);
+        while let Some(other) = contents.devices.iter().position(|other| other.host_key.as_ref() == Some(&key)) {
+            index = index.min(other);
+            device.absorb(contents.devices.remove(other));
+        }
+        contents.deleted.remove(&key);
+        device.hint_key = None;
+        device.host_key = Some(key);
+        contents.devices.insert(index, device);
     }
-}
-
-/// Why a host on an account isn't in the list.
-#[derive(PartialEq)]
-enum LeftOut {
-    /// It is this device's own.
-    Local,
-    Deleted,
 }
 
 impl Contents {
@@ -633,13 +599,6 @@ impl Contents {
 
     fn find_mut(&mut self, id: &str) -> Option<&mut SavedDevice> {
         self.devices.iter_mut().find(|device| device.id == id)
-    }
-
-    fn is_left_out(&self, key: &String) -> Option<LeftOut> {
-        if self.local.as_ref() == Some(key) {
-            return Some(LeftOut::Local);
-        }
-        self.deleted.contains(key).then_some(LeftOut::Deleted)
     }
 }
 
@@ -652,12 +611,12 @@ mod tests {
     struct Passwords(Mutex<Vec<String>>);
 
     impl DevicePasswords for Passwords {
-        fn forget(&self, id: String) {
-            self.0.lock().unwrap().push(format!("forget {id}"));
+        fn forget(&self, key: String) {
+            self.0.lock().unwrap().push(format!("forget {key}"));
         }
 
-        fn merge(&self, dropped: String, kept: String) {
-            self.0.lock().unwrap().push(format!("{dropped} to {kept}"));
+        fn rekey(&self, old: String, new: String) {
+            self.0.lock().unwrap().push(format!("{old} to {new}"));
         }
     }
 
@@ -714,7 +673,7 @@ mod tests {
         let kept = &list.devices()[1];
         assert_eq!(kept.name, "Desk");
         assert_eq!(kept.addresses, [at("10.0.0.2"), at("a.local")]);
-        assert_eq!(*passwords.0.lock().unwrap(), ["a to b"]);
+        assert!(passwords.0.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -731,7 +690,7 @@ mod tests {
         list.add_account_hosts(vec![host("own", "Me", &[])], true);
         list.set_host_key("own".into(), "b".into());
         assert_eq!(ids(&list), Vec::<String>::new());
-        assert_eq!(*passwords.0.lock().unwrap(), ["forget a", "forget b"]);
+        assert_eq!(*passwords.0.lock().unwrap(), ["forget own"]);
     }
 
     #[test]
@@ -782,7 +741,8 @@ mod tests {
         let devices = list.devices();
         assert_eq!(devices.len(), 1);
         assert_eq!((devices[0].name.as_str(), devices[0].host_key.as_deref()), ("Desk", Some("3")));
-        assert_eq!(*passwords.0.lock().unwrap(), [format!("a to {}", devices[0].id)]);
+        assert_eq!((devices[0].id.as_str(), devices[0].machine.as_deref()), ("a", Some("m")));
+        assert_eq!(*passwords.0.lock().unwrap(), ["1 to 2", "2 to 3"]);
         // Cloudflare still has the row of an old key.
         list.add_account_hosts(vec![AccountHost { online: false, ..host("1", "Studio", &["a.local"]) }], true);
         assert_eq!(list.devices().len(), 1);
@@ -790,13 +750,14 @@ mod tests {
 
     #[test]
     fn an_entry_paired_with_another_machine_stays_with_it() {
-        let (list, _) = list(vec![device("a", "a.local", None)]);
+        let (list, passwords) = list(vec![device("a", "a.local", None)]);
         let on_icloud = || vec![AccountHost { machine: Some("m".into()), ..host("1", "Studio", &["a.local"]) }];
         list.add_account_hosts(on_icloud(), true);
         list.set_host_key("2".into(), "a".into());
         list.add_account_hosts(on_icloud(), true);
         let keys: Vec<_> = list.devices().into_iter().filter_map(|device| device.host_key).collect();
         assert_eq!(keys, ["2", "1"]);
+        assert_eq!(*passwords.0.lock().unwrap(), ["forget 1"]);
     }
 
     #[test]
@@ -822,7 +783,7 @@ mod tests {
             update: None,
             portholes: Vec::new(),
         };
-        list.note_host(info, Some("k".into()), "a".into());
+        list.note_host(info, "k".into(), "a".into());
         let saved = &list.devices()[0];
         assert!(saved.has_agents());
         assert_eq!((saved.kind, saved.host_key.as_deref()), (Some(DeviceKind::Android), Some("k")));

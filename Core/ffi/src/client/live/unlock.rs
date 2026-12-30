@@ -46,16 +46,6 @@ pub struct UnlockState {
     pub has_password: bool,
 }
 
-/// What becomes of the password the app keeps.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Keeping {
-    /// The host took this one.
-    Keep(String),
-    /// The host turned this one down. Kept, every connection would give it again, and each time it would count toward
-    /// locking the host's password checks.
-    Forget(String),
-}
-
 #[derive(Default)]
 pub struct Unlock {
     pub state: UnlockState,
@@ -79,14 +69,11 @@ impl Unlock {
         self.set_password(password);
     }
 
-    fn forget(&mut self) -> Option<Keeping> {
+    /// The saved password didn't let this device in, and is the one to forget: every connection would give it again, and
+    /// each time it would count toward locking the host's password checks.
+    pub fn turned_down(&mut self) -> Option<String> {
         self.state.has_password = false;
-        self.password.take().map(Keeping::Forget)
-    }
-
-    /// The saved password didn't let this device in.
-    pub fn turned_down(&mut self) -> Option<Keeping> {
-        self.forget()
+        self.password.take()
     }
 
     /// The password to unlock the screen with: the one typed, or the kept one. `None` while there is nothing to unlock.
@@ -112,7 +99,8 @@ impl Unlock {
         Some(password)
     }
 
-    pub fn screen_lock(&mut self, user: Option<HostUser>) -> Option<Keeping> {
+    /// The host's screen locked, or unlocked without a `user`. Returns the typed password that unlocked it, to keep.
+    pub fn screen_lock(&mut self, user: Option<HostUser>) -> Option<String> {
         // Counted from the start each time it locks: clearing it as it unlocks would look like one more wrong password to
         // a card on its way out.
         if self.state.user.is_none() {
@@ -121,7 +109,7 @@ impl Unlock {
         let unlocked = user.is_none();
         self.state.user = user;
         self.state.step = UnlockStep::Ready;
-        self.typed.take_if(|_| unlocked).map(Keeping::Keep)
+        self.typed.take_if(|_| unlocked)
     }
 
     pub fn show_prompt(&mut self, prompt: Option<AuthPrompt>) {
@@ -132,8 +120,9 @@ impl Unlock {
     }
 
     /// The host didn't type the password it was given last, for its prompt while one is being answered, else for its
-    /// lock screen. A kept one that was wrong is out of date, as after it changed there.
-    pub fn fail(&mut self, failure: UnlockFailure) -> Option<Keeping> {
+    /// lock screen. A kept one it called wrong isn't given again over this connection, but stays saved: to the host, a
+    /// lock screen that was slow to take the right one looks the same. Where it did change, the one typed next replaces it.
+    pub fn fail(&mut self, failure: UnlockFailure) {
         let wrong = failure == UnlockFailure::WrongPassword;
         if self.state.prompt_step == PromptStep::Answering {
             match failure {
@@ -141,11 +130,16 @@ impl Unlock {
                 UnlockFailure::TooManyAttempts => self.state.prompt_step = PromptStep::TooManyAttempts,
                 UnlockFailure::PromptGone => self.show_prompt(None),
             }
-            return if wrong && self.answers_kept { self.forget() } else { None };
+            if wrong && self.answers_kept {
+                self.set_password(None);
+            }
+            return;
         }
         self.state.step = UnlockStep::Failed { failure };
         self.state.rejections += u32::from(wrong);
-        if self.typed.take().is_none() && wrong { self.forget() } else { None }
+        if self.typed.take().is_none() && wrong {
+            self.set_password(None);
+        }
     }
 }
 
@@ -167,19 +161,21 @@ mod tests {
         assert_eq!(unlock.unlock(None), None);
         assert_eq!(unlock.unlock(Some("typo".into())).as_deref(), Some("typo"));
         assert_eq!(unlock.unlock(Some("again".into())), None, "one at a time");
-        assert_eq!(unlock.fail(UnlockFailure::WrongPassword), None);
+        unlock.fail(UnlockFailure::WrongPassword);
         assert_eq!(unlock.state.rejections, 1);
         unlock.unlock(Some("right".into()));
-        assert_eq!(unlock.screen_lock(None), Some(Keeping::Keep("right".into())));
+        assert_eq!(unlock.screen_lock(None), Some("right".into()));
         assert_eq!((unlock.state.rejections, unlock.unlock(Some("late".into()))), (1, None));
     }
 
     #[test]
-    fn a_kept_password_that_is_wrong_is_forgotten() {
+    fn a_kept_password_the_lock_screen_did_not_take_is_not_given_again() {
         let mut unlock = locked(Some("old"));
         assert_eq!(unlock.unlock(None).as_deref(), Some("old"));
-        assert_eq!(unlock.fail(UnlockFailure::WrongPassword), Some(Keeping::Forget("old".into())));
+        unlock.fail(UnlockFailure::WrongPassword);
         assert!(!unlock.state.has_password);
+        assert_eq!(unlock.unlock(None), None);
+        assert_eq!(unlock.turned_down(), None, "nothing to forget");
     }
 
     #[test]
@@ -187,10 +183,10 @@ mod tests {
         let mut unlock = locked(Some("old"));
         unlock.show_prompt(Some(AuthPrompt { text: "Install?".into(), pattern: false }));
         assert_eq!(unlock.answer(Some("typo".into())).as_deref(), Some("typo"));
-        assert_eq!(unlock.fail(UnlockFailure::WrongPassword), None);
+        unlock.fail(UnlockFailure::WrongPassword);
         assert_eq!(unlock.state.prompt_step, PromptStep::WrongPassword);
         assert_eq!(unlock.answer(None).as_deref(), Some("old"));
-        assert_eq!(unlock.fail(UnlockFailure::PromptGone), None);
+        unlock.fail(UnlockFailure::PromptGone);
         assert_eq!((unlock.state.prompt.as_ref(), unlock.state.prompt_step), (None, PromptStep::Ready));
         assert_eq!((unlock.state.rejections, &unlock.state.step), (0, &UnlockStep::Ready));
     }
