@@ -73,12 +73,9 @@ impl TailnetNode {
                 return None;
             };
             let slot = st.peers.get_mut(&peer)?;
-            let path = slot.current_path_kind();
+            let kind = Arc::new(AtomicU8::new(PathKind::Relayed as u8));
+            let path = slot.watch_path(PathUpdater::new(&kind));
             log::info!("Tailnet dial: {} at {ip}, {}, {path:?} now", slot.info.name, slot.info.presence());
-            slot.cached_path = path;
-            slot.path_watchers.retain(|watcher| watcher.set(path));
-            let kind = Arc::new(AtomicU8::new(path as u8));
-            slot.path_watchers.push(PathUpdater::new(&kind));
             (peer, own, kind)
         };
         self.trigger_probe(peer, true);
@@ -86,15 +83,18 @@ impl TailnetNode {
         Some(paths.add(key, label.to_owned(), way, false))
     }
 
+    /// Has the control server asked for the netmap at once when it isn't connected, and waits for it when no peer is
+    /// known yet. The peers known from before are dialled as they are: they seldom change, and a probe finds them where
+    /// they are now.
     async fn wait_for_netmap(&self) {
-        if self.status_tx.borrow().connected {
-            return;
-        }
         let notified = self.netmap_ready.notified();
         if self.status_tx.borrow().connected {
             return;
         }
         self.netmap_wanted.notify_one();
+        if !self.lock_overlay().peers.is_empty() {
+            return;
+        }
         if tokio::time::timeout(NETMAP_READY_WAIT, notified).await.is_err() {
             log::warn!("Tailnet dial: still no netmap after {} s", NETMAP_READY_WAIT.as_secs());
         }
@@ -125,23 +125,13 @@ impl TailnetNode {
     /// Marks a host's connection whose handshake came over the Tailnet: what the Tailnet carries the peer over, kept
     /// current, and whether the peer is this host's own Tailnet user.
     fn bind_connection(&self, conn: &mut Connection) {
-        let peer_ip = conn.address().ip();
-        let mut st = self.lock_overlay();
-        let self_uid = st.self_user_id;
-        let Some(&nk) = st.by_ip.get(&peer_ip) else {
-            conn.set_path_kind(PathKind::Relayed);
-            return;
+        let mut guard = self.lock_overlay();
+        let st = &mut *guard;
+        let Some(slot) = st.by_ip.get(&conn.address().ip()).and_then(|peer| st.peers.get_mut(peer)) else {
+            return conn.set_path_kind(PathKind::Relayed);
         };
-        let Some(slot) = st.peers.get_mut(&nk) else {
-            conn.set_path_kind(PathKind::Relayed);
-            return;
-        };
-        let kind = slot.current_path_kind();
-        slot.cached_path = kind;
-        slot.path_watchers.retain(|w| w.set(kind));
-        slot.path_watchers.push(conn.path_updater());
-        conn.set_path_kind(kind);
-        conn.set_same_tailnet_user(self_uid != 0 && slot.info.user_id == self_uid);
+        slot.watch_path(conn.path_updater());
+        conn.set_same_tailnet_user(st.self_user_id != 0 && slot.info.user_id == st.self_user_id);
     }
 }
 

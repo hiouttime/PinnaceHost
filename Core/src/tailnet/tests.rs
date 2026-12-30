@@ -24,7 +24,7 @@ use crate::wire::{Channel, Frame};
 fn synthetic_node(state_json: &str, udp4: Option<Arc<UdpSocket>>) -> Arc<TailnetNode> {
     let node = TailnetNode::new(TailnetState::from_json(state_json).unwrap(), [vec![udp4], vec![None]]).unwrap();
     node.status_tx.send_modify(|status| status.connected = true);
-    node.lock_overlay().preferred_derp = 900;
+    node.lock_overlay().preferred_derp.send_replace(900);
     node
 }
 
@@ -113,14 +113,17 @@ async fn attach_mock_derp_pair(node_a: &Arc<TailnetNode>, node_b: &Arc<TailnetNo
         let _ = tokio::join!(fwd_ab, fwd_ba);
     });
 
-    let ha = derp::handshake_and_spawn(ca, Vec::new(), 900, &node_a.node_key, true, node_a.derp_ev_tx.clone())
+    attach_derp(node_a, ca).await;
+    attach_derp(node_b, cb).await;
+}
+
+/// Puts `node` on DERP region 900 over `stream`.
+async fn attach_derp(node: &TailnetNode, stream: tokio::io::DuplexStream) {
+    let home = node.lock_overlay().preferred_derp.subscribe();
+    let handle = derp::handshake_and_spawn(stream, Vec::new(), 900, &node.node_key, home, node.derp_tx.clone())
         .await
         .unwrap();
-    let hb = derp::handshake_and_spawn(cb, Vec::new(), 900, &node_b.node_key, true, node_b.derp_ev_tx.clone())
-        .await
-        .unwrap();
-    node_a.lock_overlay().derp_clients.insert(900, ha);
-    node_b.lock_overlay().derp_clients.insert(900, hb);
+    node.lock_overlay().derp_clients.insert(900, handle);
 }
 
 #[tokio::test]
@@ -299,7 +302,7 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
 
     // 3-way mock DERP hub (mac <-> phone <-> vps) with an atomic kill-switch to sever DERP mid-session.
     let derp_enabled = Arc::new(AtomicBool::new(true));
-    let (vps_derp_ev_tx, mut vps_derp_ev_rx) = mpsc::channel(128);
+    let (vps_derp_tx, mut vps_derp_rx) = mpsc::channel(128);
     let derp_srv_key = PrivateKey::generate();
     let mut client_ios = Vec::new();
     let mut server_ios = Vec::new();
@@ -392,38 +395,19 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
     });
 
     let mut c_iter = client_ios.into_iter();
-    let h_mac = derp::handshake_and_spawn(
-        c_iter.next().unwrap(),
-        Vec::new(),
-        900,
-        &mac_node.node_key,
-        true,
-        mac_node.derp_ev_tx.clone(),
-    )
-    .await
-    .unwrap();
-    let h_phone = derp::handshake_and_spawn(
-        c_iter.next().unwrap(),
-        Vec::new(),
-        900,
-        &phone_node.node_key,
-        true,
-        phone_node.derp_ev_tx.clone(),
-    )
-    .await
-    .unwrap();
+    attach_derp(&mac_node, c_iter.next().unwrap()).await;
+    attach_derp(&phone_node, c_iter.next().unwrap()).await;
+    let vps_home = watch::Sender::new(900);
     let h_vps = derp::handshake_and_spawn(
         c_iter.next().unwrap(),
         Vec::new(),
         900,
         &vps_node_key,
-        true,
-        vps_derp_ev_tx,
+        vps_home.subscribe(),
+        vps_derp_tx,
     )
     .await
     .unwrap();
-    mac_node.lock_overlay().derp_clients.insert(900, h_mac);
-    phone_node.lock_overlay().derp_clients.insert(900, h_phone);
 
     // Mock VPS `tailscaled` udprelay Server: handles DERP 0x08/0x09 + Geneve 0x04/0x05/0x06 + raw VNI forwarding.
     let relayed_wg_pkts = Arc::new(AtomicUsize::new(0));
@@ -441,9 +425,8 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
 
         loop {
             tokio::select! {
-                Some(ev) = vps_derp_ev_rx.recv() => {
-                    if let DerpEvent::Packet { src_key, data, .. } = ev
-                        && let Some(sender_disco) = source_probe_key(&data)
+                Some(DerpPacket { src_key, data, .. }) = vps_derp_rx.recv() => {
+                    if let Some(sender_disco) = source_probe_key(&data)
                         && let Ok(ProbeMessage::AllocRelayReq { client_disco, generation }) =
                             probe::open(&vps_disco_for_task, &sender_disco, &data)
                     {
@@ -714,40 +697,28 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
 }
 
 #[tokio::test]
-async fn udp_lane_replaces_defunct_socket_and_backs_off_repeated_failures() {
+async fn a_failed_socket_is_replaced_at_once_and_one_failing_again_after_a_pause() {
     use super::overlay::UdpLane;
     use crate::transport::Exit;
+    use tokio::time::Instant;
 
-    let state = TailnetState::new(None, "iphone-client", "");
-    let initial_udp = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
-    let initial_port = initial_udp.local_addr().unwrap().port();
-    let node = synthetic_node(&state.to_json().unwrap(), Some(initial_udp));
-
+    let first = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+    let node = synthetic_node(&TailnetState::new(None, "phone", "").to_json().unwrap(), Some(Arc::clone(&first)));
     let mut lane = UdpLane::new(false, 0, node.udp_socket(false, 0));
-    assert!(lane.sock.is_some());
-    assert!(lane.rebind_at.is_none());
 
-    // First `ENOTCONN` (iOS NECP socket invalidation after resume/network switch) immediately binds a fresh socket.
-    lane.handle_err(&node, io::Error::from(io::ErrorKind::NotConnected)).await;
-    let rebound = lane.sock.as_ref().expect("first error should immediately rebind");
-    assert!(lane.rebind_at.is_none());
-    assert_ne!(rebound.local_addr().unwrap().port(), initial_port);
-    assert!(node.udp_socket(false, 0).is_some());
+    // As receiving on a socket iOS ended does.
+    let ended = io::Error::from(io::ErrorKind::NotConnected);
+    lane.failed(&node, &ended);
+    assert!(lane.sock.is_none() && node.udp_socket(false, 0).is_none(), "nothing sends by a socket that failed");
+    assert!(lane.next_bind <= Instant::now());
 
-    // Immediate second failure within the cooldown drops the dead fd and parks on exponential backoff instead of spinning.
-    lane.handle_err(&node, io::Error::from(io::ErrorKind::NotConnected)).await;
-    assert!(lane.sock.is_none());
-    assert!(node.udp_socket(false, 0).is_none());
-    assert!(lane.rebind_at.is_some());
-
-    // Scheduled retry brings the socket back online once interfaces recover.
     lane.rebind(&node, Some(Exit::System)).await;
-    assert!(lane.sock.is_some());
-    assert!(lane.rebind_at.is_none());
-    assert!(node.udp_socket(false, 0).is_some());
+    assert!(!Arc::ptr_eq(&first, &node.udp_socket(false, 0).expect("a fresh socket")));
+
+    lane.failed(&node, &ended);
+    assert!(lane.next_bind > Instant::now(), "failing at once again doesn't spin");
 
     node.close();
-    assert!(node.udp_socket(false, 0).is_none());
 }
 
 #[tokio::test]
@@ -767,6 +738,39 @@ async fn a_dial_ends_the_pause_between_tries_at_the_control_server() {
     let dialing = Arc::clone(&node);
     let dial = tokio::spawn(async move { dialing.join(&paths, None, None, "tailnet").await });
     tokio::time::timeout(Duration::from_secs(1), control.accept()).await.expect("it tries at once").unwrap();
+    dial.abort();
+    node.close();
+}
+
+#[tokio::test]
+async fn a_known_peer_is_dialled_without_waiting_for_the_control_server() {
+    use crate::tailnet::keys::format_prefixed_key;
+
+    let mut snap = NetMapSnapshot::default();
+    snap.apply(
+        serde_json::from_value(serde_json::json!({
+            "Node": { "ID": 2, "User": 7, "Addresses": ["100.64.0.2/32"] },
+            "Peers": [{
+                "ID": 11, "User": 7, "Name": "studio.ts.net.", "Addresses": ["100.64.0.11/32"],
+                "Key": format_prefixed_key("nodekey", &[11; 32]), "Online": true, "Hostinfo": { "OS": "macOS" }
+            }]
+        }))
+        .unwrap(),
+    );
+    let node = synthetic_node(&TailnetState::new(None, "phone", "").to_json().unwrap(), None);
+    node.apply_netmap_snapshot(&snap);
+    node.status_tx.send_modify(|status| status.connected = false);
+
+    let paths = Paths::new(tls::client_config(&Identity::generate().unwrap(), AcceptedKeys::Any).unwrap()).unwrap();
+    let dialing = Arc::clone(&node);
+    let dial = tokio::spawn(async move { dialing.join(&paths, None, "100.64.0.11".parse().ok(), "tailnet").await });
+    let dialled = async {
+        while node.lock_overlay().peers[&[11; 32]].path_watchers.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(1), dialled).await.expect("it doesn't wait for a netmap");
+    tokio::time::timeout(Duration::from_secs(1), node.netmap_wanted.notified()).await.expect("but asks for one");
     dial.abort();
     node.close();
 }
@@ -799,7 +803,6 @@ async fn a_lane_for_another_way_out_follows_the_ones_there_are() {
 
     lane.rescope(&node, None).await;
     assert_eq!((lane.sock.is_some(), node.lanes(false)), (false, 0), "the network went");
-    assert!(lane.rebind_at.is_none(), "with no network there is nothing to try again");
     node.close();
 }
 
@@ -845,6 +848,41 @@ async fn an_android_peer_is_offered_as_a_host_and_an_iphone_is_not() {
     let node = synthetic_node(&TailnetState::new(None, "phone", "").to_json().unwrap(), None);
     node.apply_netmap_snapshot(&snap);
     assert_eq!(node.peers().into_iter().map(|peer| peer.ip).collect::<Vec<_>>(), ["100.64.0.11"]);
+}
+
+#[tokio::test]
+async fn every_other_device_with_pinnace_online_counts_once() {
+    use crate::tailnet::keys::format_prefixed_key;
+
+    let peer = |id: u8, host: &str, os: &str, online: bool, endpoints: &[&str]| {
+        serde_json::json!({
+            "ID": id, "User": 7, "Name": format!("{host}.ts.net."), "Addresses": [format!("100.64.0.{id}/32")],
+            "Key": format_prefixed_key("nodekey", &[id; 32]), "Online": online, "Endpoints": endpoints,
+            "Hostinfo": { "OS": os, "Hostname": host }
+        })
+    };
+    let mut snap = NetMapSnapshot::default();
+    snap.apply(
+        serde_json::from_value(serde_json::json!({
+            "Node": { "ID": 2, "User": 7, "Addresses": ["100.64.0.2/32"] },
+            "Peers": [
+                peer(11, "phone-pinnace", "iOS", true, &["198.51.100.1:7001", "192.168.1.11:41641"]),
+                peer(12, "pixel-pinnace", "android", true, &[]),
+                peer(13, "tablet-pinnace", "iOS", false, &["192.168.1.13:41641"]),
+                peer(14, "nas", "linux", true, &["192.168.1.14:41641"]),
+                // A computer's host and client.
+                peer(15, "studio-pinnace", "macOS", true, &["198.51.100.1:7002", "192.168.1.15:5001", "[2001:db8::15]:5001"]),
+                peer(16, "studio-pinnace", "macOS", true, &["198.51.100.1:7003", "192.168.1.15:5002", "[2001:db8::15]:5002"]),
+                // This device's other app.
+                peer(17, "mac-pinnace", "macOS", true, &["198.51.100.1:7004", "192.168.1.2:5003"])
+            ]
+        }))
+        .unwrap(),
+    );
+    let node = synthetic_node(&TailnetState::new(None, "mac", "").to_json().unwrap(), None);
+    node.lock_overlay().lan = vec!["192.168.1.2:5004".parse().unwrap()];
+    node.apply_netmap_snapshot(&snap);
+    assert_eq!(node.status().devices_online, 3);
 }
 
 #[test]

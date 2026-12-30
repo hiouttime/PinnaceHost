@@ -19,9 +19,8 @@ use tokio::time::Instant;
 
 use super::derp::{DerpMap, DerpNode};
 use super::peer::remember_mapping;
-use super::probe::local_lan_endpoints;
 use super::TailnetNode;
-use crate::transport::link::changes;
+use crate::transport::link::{changes, physical_addresses};
 
 /// Every region is measured this often, besides when the network changes or the map does.
 const ROUND_INTERVAL: Duration = Duration::from_secs(180);
@@ -50,21 +49,15 @@ impl TailnetNode {
     /// Measures the regions when asked (`netcheck_notify`), when the network changes and every `ROUND_INTERVAL`, and
     /// moves the home to the fastest when it is clearly faster.
     pub(super) async fn run_netcheck_loop(self: Arc<Self>, mut answers: mpsc::Receiver<StunAnswer>) {
-        let mut closed = self.closed.subscribe();
         let mut changes = changes();
         let mut history = VecDeque::with_capacity(HISTORY_ROUNDS);
         let mut next_round = Instant::now() + ROUND_INTERVAL;
         loop {
             let asked = tokio::select! {
-                _ = closed.changed() => {
-                    if *closed.borrow() {
-                        return;
-                    }
-                    false
-                }
                 () = self.netcheck_notify.notified() => true,
                 () = tokio::time::sleep(NETWORK_POLL) => false,
-                _ = changes.changed() => false,
+                // Our public mappings may have gone though the addresses are the same.
+                _ = changes.changed() => true,
             };
             let moved = self.refresh_lan();
             if moved {
@@ -154,34 +147,26 @@ impl TailnetNode {
         lookups.join_all().await.into_iter().flatten().collect()
     }
 
-    /// Homes on the fastest region of `latencies` when `choose_home` says to: connects its DERP, tells the old home's
-    /// DERP it is no longer preferred, and advertises the new home. The map's pick, which stood in until now, gets no
-    /// head start: it may be the region farthest away.
+    /// Homes on the fastest region of `latencies` when `choose_home` says to, and advertises the new home; the DERP
+    /// connections follow by themselves. The map's pick, which stood in until now, gets no head start: it may be the
+    /// region farthest away.
     fn rehome(&self, latencies: &BTreeMap<u16, Duration>) {
-        let (home, change) = {
-            let mut st = self.lock_overlay();
-            let old = st.preferred_derp;
-            let home = choose_home(if st.home_measured { old } else { 0 }, latencies);
-            if !st.derp_map.regions.contains_key(&home) {
-                return;
-            }
-            st.home_measured = true;
-            if home == old {
-                return;
-            }
-            st.preferred_derp = home;
-            if let Some(client) = st.derp_clients.get(&old) {
-                client.set_preferred(false);
-            }
-            let change = format!(
-                "{} → {}",
-                label(&st.derp_map, old, latencies.get(&old)),
-                label(&st.derp_map, home, latencies.get(&home))
-            );
-            (home, change)
-        };
-        log::info!("Tailnet home DERP: {change}");
-        let _ = self.derp_client(home, true);
+        let mut st = self.lock_overlay();
+        let old = *st.preferred_derp.borrow();
+        let home = choose_home(if st.home_measured { old } else { 0 }, latencies);
+        if !st.derp_map.regions.contains_key(&home) {
+            return;
+        }
+        st.home_measured = true;
+        if home == old {
+            return;
+        }
+        log::info!(
+            "Tailnet home DERP: {} → {}",
+            label(&st.derp_map, old, latencies.get(&old)),
+            label(&st.derp_map, home, latencies.get(&home))
+        );
+        st.preferred_derp.send_replace(home);
         self.map_update_notify.notify_one();
     }
 
@@ -191,6 +176,19 @@ impl TailnetNode {
         fastest_first.sort_by_key(|(region, rtt)| (**rtt, **region));
         fastest_first.into_iter().map(|(region, rtt)| label(&st.derp_map, *region, Some(rtt))).collect::<Vec<_>>().join(", ")
     }
+}
+
+/// This device's addresses on its physical networks, each at the port of its family's socket, sorted so one network
+/// always lists the same way. They are read off the interfaces, not asked of the routes: a VPN's or a virtual machine's
+/// network can own the route, and then the OS picks that network's address as the source. As Tailscale's own nodes do,
+/// every physical address is offered.
+fn local_lan_endpoints(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<SocketAddr> {
+    let mut endpoints: Vec<SocketAddr> = physical_addresses(false)
+        .into_iter()
+        .filter_map(|(_, ip)| (if ip.is_ipv4() { v4_port } else { v6_port }).map(|port| SocketAddr::new(ip, port)))
+        .collect();
+    endpoints.sort_unstable();
+    endpoints
 }
 
 /// A binding request as Tailscale's nodes send it. Its DERP servers answer no other: `derper` drops a request that
@@ -332,6 +330,14 @@ mod tests {
     }
 
     #[test]
+    fn lan_endpoints_take_the_port_of_their_own_family() {
+        let endpoints = local_lan_endpoints(Some(1111), Some(2222));
+        assert!(endpoints.iter().all(|endpoint| endpoint.port() == if endpoint.is_ipv4() { 1111 } else { 2222 }));
+        assert!(local_lan_endpoints(Some(1111), None).iter().all(SocketAddr::is_ipv4));
+        assert!(local_lan_endpoints(None, None).is_empty());
+    }
+
+    #[test]
     fn a_region_counts_its_best_recent_round_trip() {
         let history: VecDeque<_> = [ms(&[(7, 240), (20, 60)]), ms(&[(20, 300)]), ms(&[(7, 55), (20, 70)])].into();
         assert_eq!(best_recent(&history), ms(&[(7, 55), (20, 60)]));
@@ -364,10 +370,9 @@ mod tests {
     #[tokio::test]
     async fn a_round_moves_the_home_to_the_region_answering_first() {
         let (slow, fast) = (stun_server(Duration::from_millis(400)).await, stun_server(Duration::ZERO).await);
-        // Nothing listens at DERP port 9 on loopback: the new home's DERP fails to connect, which the round ignores.
         let map = serde_json::from_value(serde_json::json!({ "Regions": {
-            "1": { "RegionID": 1, "Nodes": [{ "IPv4": "127.0.0.1", "STUNPort": slow, "DERPPort": 9 }] },
-            "7": { "RegionID": 7, "RegionCode": "tok", "Nodes": [{ "IPv4": "127.0.0.1", "STUNPort": fast, "DERPPort": 9 }] }
+            "1": { "RegionID": 1, "Nodes": [{ "IPv4": "127.0.0.1", "STUNPort": slow }] },
+            "7": { "RegionID": 7, "RegionCode": "tok", "Nodes": [{ "IPv4": "127.0.0.1", "STUNPort": fast }] }
         }}))
         .unwrap();
         let udp4 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
@@ -375,11 +380,11 @@ mod tests {
         {
             let mut st = node.lock_overlay();
             st.derp_map = map;
-            st.preferred_derp = 1;
+            st.preferred_derp.send_replace(1);
         }
         node.netcheck_notify.notify_one();
         tokio::time::timeout(Duration::from_secs(5), async {
-            while node.lock_overlay().preferred_derp != 7 {
+            while *node.lock_overlay().preferred_derp.borrow() != 7 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -396,15 +401,15 @@ mod tests {
         {
             let mut st = node.lock_overlay();
             st.derp_map = serde_json::from_value(serde_json::json!({ "Regions": {
-                "1": { "RegionID": 1, "Nodes": [{ "IPv4": "127.0.0.1", "DERPPort": 9 }] },
-                "7": { "RegionID": 7, "Nodes": [{ "IPv4": "127.0.0.1", "DERPPort": 9 }] }
+                "1": { "RegionID": 1 },
+                "7": { "RegionID": 7 }
             }}))
             .unwrap();
-            st.preferred_derp = 1;
+            st.preferred_derp.send_replace(1);
         }
         let home_after = |latencies: &[(u16, u64)]| {
             node.rehome(&ms(latencies));
-            node.lock_overlay().preferred_derp
+            *node.lock_overlay().preferred_derp.borrow()
         };
         assert_eq!(home_after(&[(1, 548), (7, 404)]), 7);
         assert_eq!(home_after(&[(1, 404), (7, 548)]), 7);

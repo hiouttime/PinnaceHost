@@ -48,13 +48,13 @@ pub(crate) fn physical_addresses(include_loopback: bool) -> Vec<(String, IpAddr)
         .collect()
 }
 
-/// The physical links in use that lead to the internet in a family, the fastest first, each once. None where a socket
-/// can't be put on a link by its interface.
-pub(crate) fn links(v6: bool) -> Vec<Interface> {
+/// The physical links of `all` in use that lead to the internet in a family, the fastest first, each once. None where a
+/// socket can't be put on a link by its interface.
+pub(crate) fn links(all: &[Interface], routed: [Option<IpAddr>; 2], v6: bool) -> Vec<Interface> {
     if !cfg!(any(target_os = "macos", target_os = "ios", windows)) {
         return Vec::new();
     }
-    let mut links = links_of(in_use(interfaces::all(), routed_addresses()), v6);
+    let mut links = links_of(in_use(all.to_vec(), routed), v6);
     links.retain(leads_out);
     links
 }
@@ -98,12 +98,11 @@ fn links_of(mut links: Vec<Interface>, v6: bool) -> Vec<Interface> {
     links
 }
 
-/// The physical link the system's own route to the internet leaves by: none while a tunnel has that route, or there is
-/// no route. A VPN that carries IPv4 alone may hold the one for IPv6 too, where it gets nowhere: all there is to send
-/// from is a link-local address, which counts as no link's here either.
-pub(crate) fn routed_link(v6: bool) -> Option<String> {
-    let routed = routed_addresses()[usize::from(v6)]?;
-    let link = interfaces::all().into_iter().find(|link| link.ip == routed && is_physical(&link.name, link.ip))?;
+/// The physical link of `all` the system's own route to the internet leaves by, which sends from `routed`: none while a
+/// tunnel has that route. A VPN that carries IPv4 alone may hold the one for IPv6 too, where it gets nowhere: all there
+/// is to send from is a link-local address, which counts as no link's here either.
+pub(crate) fn routed_link(all: &[Interface], routed: IpAddr) -> Option<String> {
+    let link = all.iter().find(|link| link.ip == routed && is_physical(&link.name, link.ip))?;
     // Android's IPv4 over an IPv6-only network runs over an interface beside the network's own.
     Some(link.name.strip_prefix("v4-").unwrap_or(&link.name).to_owned())
 }

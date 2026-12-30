@@ -76,3 +76,10 @@ nix = { path = "vendor/nix" }
 # rather than stop after seven (candidate/mod.rs, next_check), and relay candidates are gathered over TCP and TLS too,
 # through the connection AgentConfig's relay_dialer makes (agent_gather.rs, allocate_over_stream).
 webrtc-ice = { path = "vendor/webrtc-ice" }
+
+# A debug build is what a phone gets while developing, and wholly unoptimized the cryptography alone is over ten times slower.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

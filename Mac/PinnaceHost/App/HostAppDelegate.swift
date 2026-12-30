@@ -1,14 +1,9 @@
 import AppKit
-import OSLog
 import PinnaceHostKit
-import PinnaceProtocol
-
-private let log = Logger.host("Push")
 
 /// Keeps setup going across a quit for a permission: macOS gives Screen Recording only to a new process, so System
 /// Settings offers Quit & Reopen once it is allowed, and the setup window comes back where it was. Before the app goes,
-/// `beforeQuit` puts the Mac back as a session's end does. Also hosts the status bar `NSPopover` and registers for
-/// silent CloudKit remote notifications so incoming ICE offers on the iCloud account wake `CloudKitSignalChannel`.
+/// `beforeQuit` puts the Mac back as a session's end does. Also hosts the status bar `NSPopover`.
 final class HostAppDelegate: NSObject, NSApplicationDelegate {
   static var beforeQuit: (() -> Task<Void, Never>?)?
   static let remoteControlKey = "remoteControlEnabled"
@@ -34,7 +29,6 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ notification: Notification) {
     statusBar = StatusBarController(model: model, permissions: permissions, updater: updater)
     updater.start()
-    NSApplication.shared.registerForRemoteNotifications()
     // An update puts back a bundle without the flag, so an enabled app sets it again at each launch.
     if UserDefaults.standard.bool(forKey: Self.remoteControlKey) { hideFromApplications(true) }
   }
@@ -65,16 +59,6 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         HostAppDelegate.quit()
       default: break
       }
-    }
-  }
-
-  func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
-    log.info("APNs registration unavailable: \(error.localizedDescription, privacy: .public)")
-  }
-
-  func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
-    if CloudKitMailbox.isSignalNotification(userInfo) {
-      CloudKitMailbox.postPush()
     }
   }
 

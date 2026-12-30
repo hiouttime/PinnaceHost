@@ -81,9 +81,6 @@ final class HostModel {
   @ObservationIgnored private var host: RelayHost?
   @ObservationIgnored private var listener: RelayListener?
   @ObservationIgnored private nonisolated let bridges = DeviceBridges()
-  @ObservationIgnored private var afarResponder: AfarResponder?
-  /// Connecting from afar on the same iCloud account via CloudKit + silent APNs pushes; nil in builds without iCloud.
-  @ObservationIgnored private(set) var cloudKitChannel: CloudKitSignalChannel?
   /// Embedded userspace Tailscale / Headscale overlay node; nil without this Mac's key.
   @ObservationIgnored private(set) var tailscale: TailscaleAccess?
   /// Connecting from afar through Cloudflare; nil without this Mac's key or a Cloudflare OAuth client in the build.
@@ -117,7 +114,7 @@ final class HostModel {
     LocalMac.hiddenIPs = ips
     listener?.updateAdvert()
     remote?.relist()
-    if let trust { Task { await trust.syncAccount() } }
+    Task { await trust?.account?.sync() }
   }
 
   init(updater: HostUpdater = HostUpdater()) {
@@ -157,15 +154,7 @@ final class HostModel {
       let responder = AfarResponder { [weak self] agent, ufrag, pwd in
         try await self?.listener?.answer(agent, remoteUfrag: ufrag, remotePwd: pwd)
       }
-      afarResponder = responder
-      if let container = trust.containerIdentifier {
-        cloudKitChannel = CloudKitSignalChannel(
-          containerIdentifier: container,
-          deviceKey: trust.identity.key(),
-          hasSessions: { [weak self] in self?.hasSessions ?? false },
-          responder: responder
-        )
-      }
+      if trust.account != nil { responder.answerICloud(as: trust.identity.key()) }
       remote = RemoteAccess(
         trust: trust,
         hasSessions: { [weak self] in self?.hasSessions ?? false },

@@ -93,6 +93,8 @@ pub(super) enum InboundPath {
 
 pub(super) struct PeerSlot {
     pub(super) info: PeerInfo,
+    /// Our own LAN endpoints, which tell what is near (see `is_near`).
+    pub(super) lan: Vec<SocketAddr>,
     /// The endpoints the peer's latest CallMeMaybe gave, as it sent them.
     pub(super) call_endpoints: Vec<SocketAddr>,
     pub(super) wg: WgPeerSession,
@@ -109,15 +111,16 @@ pub(super) struct PeerSlot {
     pub(super) last_probe: Option<Instant>,
     /// The time to the next probe round allowed, `PROBE_COOLDOWN` and up (see `PROBE_BACKOFF_MAX`).
     pub(super) probe_gap: Duration,
-    pub(super) cached_path: PathKind,
+    cached_path: PathKind,
     pub(super) path_watchers: Vec<transport::PathUpdater>,
 }
 
 impl PeerSlot {
-    pub(super) fn new(our_node_key: PrivateKey, info: PeerInfo) -> Self {
+    pub(super) fn new(our_node_key: PrivateKey, info: PeerInfo, lan: Vec<SocketAddr>) -> Self {
         Self {
             wg: WgPeerSession::new(our_node_key, info.node_key),
             info,
+            lan,
             call_endpoints: Vec::new(),
             flows: Vec::new(),
             best: None,
@@ -170,7 +173,8 @@ impl PeerSlot {
 
     /// The peer's pong to our ping `tx_id` came over `arrival`, which is heard over. The flow pinged is timed, and
     /// takes the direct path when there is none or it is clearly faster than the one there (see `clearly_faster`). As
-    /// all of a round's pings leave together, the first pong back is the fastest flow's.
+    /// all of a round's pings leave together, the first pong back is the fastest flow's. A flow over the LAN needs only
+    /// not be clearly slower to take it from one through the router's public address, which may answer first.
     pub(super) fn ponged(&mut self, tx_id: [u8; 12], arrival: Flow) {
         let now = Instant::now();
         self.heard(arrival, now);
@@ -178,7 +182,9 @@ impl PeerSlot {
         let (_, flow, at) = self.pings.swap_remove(idx);
         let new = self.heard(flow, now).rtts.time(now - at);
         let take = self.active_direct().is_none_or(|current| {
-            current != flow && self.rtt(current).is_none_or(|old| clearly_faster(new, old))
+            let nearer = self.is_near(flow) && !self.is_near(current);
+            let faster = |old| if nearer { !clearly_faster(old, new) } else { clearly_faster(new, old) };
+            current != flow && self.rtt(current).is_none_or(faster)
         });
         if take {
             self.set_best(flow);
@@ -273,13 +279,32 @@ impl PeerSlot {
         self.call_endpoints.iter().copied().chain(control).take(MAX_PEER_ENDPOINTS).collect()
     }
 
-    pub(super) fn current_path_kind(&self) -> PathKind {
+    /// Keeps `watcher` at what the Tailnet carries the peer over, and gives what that is now.
+    pub(super) fn watch_path(&mut self, watcher: transport::PathUpdater) -> PathKind {
+        self.sync_path();
+        self.path_watchers.push(watcher);
+        self.path_watchers.retain(|watcher| watcher.set(self.cached_path));
+        self.cached_path
+    }
+
+    fn current_path_kind(&self) -> PathKind {
         match self.active_direct() {
-            Some(flow) if is_private_lan_ip(flow.addr.ip()) => PathKind::Lan,
+            Some(flow) if self.is_near(flow) => PathKind::Lan,
             Some(_) => PathKind::Punched,
             None if self.active_relay().is_some() => PathKind::PeerRelay,
             None => PathKind::Relayed,
         }
+    }
+
+    /// Whether `flow` stays on the LAN: to a private address, or to an IPv6 one under a prefix of ours.
+    fn is_near(&self, flow: Flow) -> bool {
+        let prefix = |ip| match ip {
+            IpAddr::V4(_) => None,
+            IpAddr::V6(v6) => Some(v6.to_bits() >> 64),
+        };
+        let ip = flow.addr.ip();
+        is_private_lan_ip(ip)
+            || prefix(ip).is_some_and(|theirs| self.lan.iter().any(|ours| prefix(ours.ip()) == Some(theirs)))
     }
 
     fn sync_path(&mut self) {
@@ -415,7 +440,7 @@ mod tests {
             home_derp: 0,
             online: None,
         };
-        PeerSlot::new(PrivateKey::generate(), info)
+        PeerSlot::new(PrivateKey::generate(), info, Vec::new())
     }
 
     /// Answers our latest ping over `flow` as if it took `ms`.
@@ -467,6 +492,44 @@ mod tests {
         pong(&mut slot, lane(0), 200);
         assert_eq!(slot.active_direct(), Some(lane(0)));
         assert_eq!(slot.rtt(lane(0)).map(|rtt| rtt.as_millis() / 10), Some(2));
+    }
+
+    #[test]
+    fn a_flow_over_the_lan_takes_the_path_from_a_public_address_unless_it_is_clearly_slower() {
+        let near = Flow { lane: 0, addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 9)), 41_641) };
+        let public = Flow { lane: 0, addr: ep(1) };
+        let mut slot = slot(vec![ep(1), near.addr]);
+        slot.ping_round([1, 0]);
+        pong(&mut slot, public, 5);
+        assert_eq!(slot.current_path_kind(), PathKind::Punched);
+        pong(&mut slot, near, 6);
+        assert_eq!(slot.active_direct(), Some(near));
+        assert_eq!(slot.current_path_kind(), PathKind::Lan);
+        // The public one doesn't take it back for being barely faster, only for being clearly so, and then keeps it.
+        slot.ping_round([1, 0]);
+        pong(&mut slot, public, 4);
+        assert_eq!(slot.active_direct(), Some(near));
+        let mut slot = self::slot(vec![ep(1), near.addr]);
+        slot.ping_round([1, 0]);
+        pong(&mut slot, near, 300);
+        pong(&mut slot, public, 40);
+        assert_eq!(slot.active_direct(), Some(public));
+        slot.ping_round([1, 0]);
+        pong(&mut slot, near, 300);
+        assert_eq!(slot.active_direct(), Some(public));
+    }
+
+    #[test]
+    fn a_public_ipv6_address_under_our_prefix_is_on_the_lan() {
+        let v6 = |ip: &str| SocketAddr::new(IpAddr::V6(ip.parse().unwrap()), 41_641);
+        let (beside, elsewhere) = (v6("2001:db8:0:1::2"), v6("2001:db8:0:2::2"));
+        let mut slot = slot(vec![beside, elsewhere]);
+        slot.lan = vec![v6("2001:db8:0:1::9")];
+        slot.ping_round([0, 1]);
+        pong(&mut slot, Flow { lane: 0, addr: elsewhere }, 5);
+        assert_eq!(slot.current_path_kind(), PathKind::Punched);
+        pong(&mut slot, Flow { lane: 0, addr: beside }, 5);
+        assert_eq!(slot.current_path_kind(), PathKind::Lan);
     }
 
     #[test]

@@ -47,6 +47,7 @@ sealed interface Tailscale : SignsIn {
         val connected: Boolean,
         val account: String,
         val ip: String,
+        val devicesOnline: Int,
         override val failure: Failure?,
     ) : Tailscale
 
@@ -56,7 +57,13 @@ sealed interface Tailscale : SignsIn {
             return when (val phase = json.getString("phase")) {
                 "off" -> Off(failure)
                 "signing_in" -> SigningIn(json.textOrNull("page"))
-                "on" -> On(json.getBoolean("connected"), json.getString("account"), json.getString("ip"), failure)
+                "on" -> On(
+                    connected = json.getBoolean("connected"),
+                    account = json.getString("account"),
+                    ip = json.getString("ip"),
+                    devicesOnline = json.getInt("devices_online"),
+                    failure = failure,
+                )
                 else -> throw JSONException("Unknown Tailscale phase $phase")
             }
         }
@@ -64,7 +71,7 @@ sealed interface Tailscale : SignsIn {
 }
 
 @Composable
-fun TailscaleRow(tailscale: Tailscale, online: String, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {
+fun TailscaleRow(tailscale: Tailscale, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {
     val activity = LocalActivity.current as ComponentActivity
     var choosingServer by remember { mutableStateOf(false) }
     fun signIn(server: String? = null, authKey: String? = null) {
@@ -77,7 +84,7 @@ fun TailscaleRow(tailscale: Tailscale, online: String, host: Host, shape: Shape,
         status = when (tailscale) {
             is Tailscale.Off -> stringResource(if (tailscale.failure == null) R.string.not_connected else R.string.error)
             is Tailscale.SigningIn -> stringResource(R.string.connecting)
-            is Tailscale.On -> if (tailscale.connected) online else stringResource(R.string.reconnecting)
+            is Tailscale.On -> if (tailscale.connected) online(tailscale.devicesOnline) else stringResource(R.string.reconnecting)
         },
         warning = tailscale.failure != null || on?.connected == false,
         mark = { Mark(R.drawable.mark_tailscale, lit = tailscale.signingIn || on?.connected == true, tint = MaterialTheme.colorScheme.onSurface) },

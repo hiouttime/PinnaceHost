@@ -21,7 +21,7 @@ mod tests;
 pub(crate) mod tls_http;
 mod wireguard;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -36,7 +36,7 @@ use tokio::task::JoinHandle;
 use crate::transport::{self, Answerer, Port, Reply, Sink};
 
 use control::{ControlSession, EndpointType, PeerInfo};
-use derp::{DerpEvent, DerpHandle, DerpMap};
+use derp::{DerpHandle, DerpMap, DerpPacket};
 pub use keys::generate_machine_key;
 use keys::{PrivateKey, TailnetState};
 pub use login::{LoginSession, login_with_auth_key};
@@ -133,6 +133,8 @@ pub struct TailnetStatus {
     pub connected: bool,
     pub account: String,
     pub ipv4: String,
+    /// The other devices with Pinnace online, hosts and clients alike.
+    pub devices_online: u32,
     /// Why the node isn't connected, after it was.
     pub problem: Option<Problem>,
 }
@@ -150,7 +152,8 @@ pub struct TailnetPeer {
 struct OverlayState {
     persisted: TailnetState,
     self_user_id: i64,
-    preferred_derp: u16,
+    /// Our home region, which its DERP connection follows; 0 while there is none.
+    preferred_derp: watch::Sender<u16>,
     /// Whether `netcheck` chose the home by its round trip, rather than the map's pick standing in.
     home_measured: bool,
     derp_map: DerpMap,
@@ -162,6 +165,7 @@ struct OverlayState {
     peers: HashMap<[u8; 32], PeerSlot>,
     by_disco: HashMap<[u8; 32], [u8; 32]>,
     by_ip: HashMap<IpAddr, [u8; 32]>,
+    /// One for every region of `derp_map`.
     derp_clients: HashMap<u16, DerpHandle>,
     /// The clients' ways open, by the overlay port each sends from: the peer it goes to, and where the peer's
     /// datagrams go.
@@ -184,6 +188,9 @@ impl OverlayState {
         if self.lan == fresh {
             return false;
         }
+        for slot in self.peers.values_mut() {
+            slot.lan.clone_from(&fresh);
+        }
         self.lan = fresh;
         self.mapped.clear();
         true
@@ -205,7 +212,7 @@ pub struct TailnetNode {
     /// The UDP sockets, IPv4's then IPv6's, by lane. Lane 0 is the one our LAN endpoints are at and peer relays bind.
     udp: [Vec<RwLock<Option<Arc<UdpSocket>>>>; 2],
     overlay: Mutex<OverlayState>,
-    derp_ev_tx: mpsc::Sender<DerpEvent>,
+    derp_tx: mpsc::Sender<DerpPacket>,
     map_update_notify: Notify,
     netmap_ready: Notify,
     /// A dial waits for the netmap: the control loop tries again at once, rather than after its pause.
@@ -245,9 +252,10 @@ impl TailnetNode {
             connected: false,
             account: persisted.account_display(),
             ipv4: persisted.ipv4.map_or_else(String::new, |ip| ip.to_string()),
+            devices_online: 0,
             problem: None,
         };
-        let (derp_ev_tx, derp_ev_rx) = mpsc::channel(256);
+        let (derp_tx, derp_rx) = mpsc::channel(256);
         let (stun_tx, stun_rx) = mpsc::channel(256);
         let node = Arc::new(Self {
             node_key: persisted.node_key()?,
@@ -256,7 +264,7 @@ impl TailnetNode {
             overlay: Mutex::new(OverlayState {
                 persisted,
                 self_user_id: 0,
-                preferred_derp: 0,
+                preferred_derp: watch::Sender::new(0),
                 home_measured: false,
                 derp_map: DerpMap::default(),
                 lan: Vec::new(),
@@ -269,7 +277,7 @@ impl TailnetNode {
                 ways: HashMap::new(),
                 host: None,
             }),
-            derp_ev_tx,
+            derp_tx,
             map_update_notify: Notify::new(),
             netmap_ready: Notify::new(),
             netmap_wanted: Notify::new(),
@@ -282,7 +290,7 @@ impl TailnetNode {
         let dataplane = Arc::clone(&node);
         let netcheck = Arc::clone(&node);
         node.lock_tasks().extend([
-            tokio::spawn(async move { dataplane.run_dataplane_loop(derp_ev_rx).await }),
+            tokio::spawn(async move { dataplane.run_dataplane_loop(derp_rx).await }),
             tokio::spawn(async move { netcheck.run_netcheck_loop(stun_rx).await }),
         ]);
         for v6 in [false, true] {
@@ -416,6 +424,23 @@ fn peers_from_overlay(st: &OverlayState) -> Vec<TailnetPeer> {
         (!peer.is_pinnace, !peer.online, !peer.same_user, !peer.os.eq_ignore_ascii_case("macos"), peer.ip.clone())
     });
     list
+}
+
+/// Counts the other devices with Pinnace online. A computer's host and client are a node each: they share its addresses
+/// on its own networks, and so count once, or not at all on that computer. A public IPv4 address says nothing, as every
+/// device behind one router has it.
+fn devices_online(st: &OverlayState) -> u32 {
+    let mut seen: HashSet<IpAddr> = st.lan.iter().map(SocketAddr::ip).collect();
+    let others = st.peers.values().filter(|slot| {
+        let own = slot.info.endpoints.iter().map(SocketAddr::ip).filter(|ip| match ip {
+            IpAddr::V4(ip) => ip.is_private(),
+            IpAddr::V6(_) => true,
+        });
+        slot.info.online == Some(true)
+            && is_pinnace_peer(&slot.info)
+            && own.fold(true, |is_new, ip| seen.insert(ip) && is_new)
+    });
+    others.count() as u32
 }
 
 /// Whether a peer could be a host: not known to be offline, and not on iOS, which has no host. An Android device may be

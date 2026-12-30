@@ -76,7 +76,7 @@ struct SetupNetworkStep: View {
   @ViewBuilder private func cloudflareRows(_ remote: RemoteAccess) -> some View {
     if case .off = remote.phase {
       intro(
-        .cloudflare, model.cloudKitChannel != nil ? .Setup.cloudflareIntroWithICloud : .Setup.cloudflareIntro,
+        .cloudflare, model.trust?.account != nil ? .Setup.cloudflareIntroWithICloud : .Setup.cloudflareIntro,
         failure: remote.failure
       ) {
         Button(String(localized: .Setup.signInCloudflare)) { remote.confirm() }

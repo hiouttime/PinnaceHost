@@ -250,9 +250,6 @@ impl TailnetNode {
                     let peer_disco = common.remote_key;
                     tokio::spawn(async move {
                         tokio::time::sleep(Duration::from_millis(30)).await;
-                        if *node.closed.borrow() {
-                            return;
-                        }
                         let needs_ping = {
                             let st = node.lock_overlay();
                             st.peers

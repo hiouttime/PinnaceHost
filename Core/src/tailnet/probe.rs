@@ -5,7 +5,6 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use rand::RngCore;
 
 use super::Error;
-use crate::transport::link::physical_addresses;
 use super::keys::{PrivateKey, nacl_box_open, nacl_box_seal};
 
 pub const PROBE_MAGIC: [u8; 6] = [0x54, 0x53, 0xf0, 0x9f, 0x92, 0xac];
@@ -308,31 +307,10 @@ fn take<const N: usize>(bytes: &[u8]) -> [u8; N] {
     bytes[..N].try_into().expect("a length checked before")
 }
 
-/// This device's addresses on its physical networks, each at the port of its family's socket, sorted so one network
-/// always lists the same way. They are read off the interfaces, not asked of the routes: a VPN's or a virtual machine's
-/// network can own the route, and then the OS picks that network's address as the source. As Tailscale's own nodes do,
-/// every physical address is offered.
-pub fn local_lan_endpoints(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<SocketAddr> {
-    let mut endpoints: Vec<SocketAddr> = physical_addresses(false)
-        .into_iter()
-        .filter_map(|(_, ip)| (if ip.is_ipv4() { v4_port } else { v6_port }).map(|port| SocketAddr::new(ip, port)))
-        .collect();
-    endpoints.sort_unstable();
-    endpoints
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
-
-    #[test]
-    fn lan_endpoints_take_the_port_of_their_own_family() {
-        let endpoints = local_lan_endpoints(Some(1111), Some(2222));
-        assert!(endpoints.iter().all(|endpoint| endpoint.port() == if endpoint.is_ipv4() { 1111 } else { 2222 }));
-        assert!(local_lan_endpoints(Some(1111), None).iter().all(SocketAddr::is_ipv4));
-        assert!(local_lan_endpoints(None, None).is_empty());
-    }
 
     #[test]
     fn probe_messages_and_geneve_roundtrip() {

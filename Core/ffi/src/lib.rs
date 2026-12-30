@@ -28,7 +28,7 @@ use std::future::poll_fn;
 use std::net::IpAddr;
 use std::pin::pin;
 use std::sync::{Arc, LazyLock, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use pinnace_core::tailnet::{self, LoginSession, Problem as TailnetProblem, TailnetNode, TailnetPeer, TailnetStatus};
 use pinnace_core::tls::{self, AcceptedKeys};
@@ -387,12 +387,25 @@ pub fn set_log_sink(sink: Arc<dyn LogSink>) {
 /// Hands the runtime a task twice a second, from a thread of its own, and tells when it ran late: with every worker held
 /// up, no socket is read, so no video arrives and no connection is made, on any of the paths. A wait that goes on is told
 /// again each time it doubles. Every 10 s it tells how many tasks are alive and queued, where a leak would show.
+///
+/// It also notices that the app was suspended or the device asleep, by the wall clock, which goes on meanwhile. The
+/// platform tells no change when the network looks the same as before, but the servers have hung up by then and the
+/// routers have forgotten our sockets, so everything starts anew as if it had changed.
 fn watch_runtime() {
+    /// A shorter pause leaves the connections be, as they mostly outlive it.
+    const SUSPENDED: Duration = Duration::from_secs(60);
     let metrics = RUNTIME.metrics();
     let counts = || format!("{} tasks alive, {} queued", metrics.num_alive_tasks(), metrics.global_queue_depth());
     let mut beats = 0u32;
+    let mut seen = SystemTime::now();
     loop {
         std::thread::sleep(Duration::from_millis(500));
+        let away = seen.elapsed().unwrap_or_default();
+        seen = SystemTime::now();
+        if away >= SUSPENDED {
+            log::info!("the core was suspended for {} s; connecting afresh", away.as_secs());
+            pinnace_core::transport::network_changed();
+        }
         let (ran, running) = std::sync::mpsc::sync_channel(1);
         let asked = Instant::now();
         RUNTIME.spawn(async move {
@@ -401,7 +414,7 @@ fn watch_runtime() {
         let mut wait = Duration::from_secs(1);
         while running.recv_timeout(wait.saturating_sub(asked.elapsed())).is_err() {
             log::warn!("the core has run no task for {} ms; {}", asked.elapsed().as_millis(), counts());
-            wait *= 2;
+            wait = asked.elapsed() * 2;
         }
         if asked.elapsed() >= Duration::from_millis(250) {
             log::warn!("the core ran a task {} ms late; {}", asked.elapsed().as_millis(), counts());
@@ -725,6 +738,7 @@ pub struct TailnetStatus {
     pub connected: bool,
     pub account: String,
     pub ipv4: String,
+    pub devices_online: u32,
     pub problem: Option<TailnetProblem>,
 }
 

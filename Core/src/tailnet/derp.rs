@@ -4,13 +4,16 @@
 //! performs the NaCl box greeting, answers server pings, and relays encrypted WireGuard + Disco packets.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::time::Duration;
 
 use bytes::{Buf, Bytes, BytesMut};
 use rand::RngCore;
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::{Error, null_as_empty};
 use super::keys::{PrivateKey, nacl_box_open, nacl_box_seal};
@@ -32,6 +35,9 @@ const FRAME_RESTARTING: u8 = 0x15;
 const MAX_FRAME_SIZE: usize = 256 * 1024;
 const CLIENT_INFO_JSON: &[u8] = br#"{"version":2,"CanAckPings":true}"#;
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(130);
+/// A region is connected to no sooner than this after the time before: at once when that connection lived longer, and
+/// with a pause when it failed.
+const RECONNECT_GAP: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct DerpMap {
@@ -94,76 +100,93 @@ pub struct DerpNode {
     pub insecure_for_tests: bool,
 }
 
+/// A packet for the peer whose node key leads it.
+type Outbound = ([u8; 32], Bytes);
+
+/// A packet from the peer `src_key`, by way of `region_id`.
 #[derive(Debug)]
-pub enum DerpEvent {
-    Packet { region_id: u16, src_key: [u8; 32], data: Bytes },
-    Disconnected { region_id: u16 },
+pub struct DerpPacket {
+    pub region_id: u16,
+    pub src_key: [u8; 32],
+    pub data: Bytes,
 }
 
-enum OutboundCmd {
-    SendPacket { dst_key: [u8; 32], data: Bytes },
-    Pong([u8; 8]),
-    Preferred(bool),
-}
-
-#[derive(Clone)]
+/// A region of the map. Dropping it ends its connection.
 pub struct DerpHandle {
-    tx: mpsc::Sender<OutboundCmd>,
+    tx: mpsc::Sender<Outbound>,
+    task: JoinHandle<()>,
 }
 
 impl DerpHandle {
     pub fn try_send_packet(&self, dst_key: [u8; 32], data: Bytes) -> bool {
-        self.tx.try_send(OutboundCmd::SendPacket { dst_key, data }).is_ok()
-    }
-
-    #[cfg(test)]
-    pub async fn send_packet(&self, dst_key: [u8; 32], data: Bytes) -> Result<(), Error> {
-        self.tx
-            .send(OutboundCmd::SendPacket { dst_key, data })
-            .await
-            .map_err(|_| Error::Closed)
-    }
-
-    pub fn set_preferred(&self, preferred: bool) {
-        let _ = self.tx.try_send(OutboundCmd::Preferred(preferred));
-    }
-
-    pub fn is_closed(&self) -> bool {
-        self.tx.is_closed()
+        self.tx.try_send((dst_key, data)).is_ok()
     }
 }
 
-/// Immediately creates a queued `DerpHandle` for `region` and connects + pumps frames in the background.
+impl Drop for DerpHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Keeps `region` connected while it is the `home`, and connects to it otherwise once something is sent to it.
 pub fn spawn_region(
     region: DerpRegion,
     node_key: PrivateKey,
-    preferred: bool,
-    events: mpsc::Sender<DerpEvent>,
+    mut home: watch::Receiver<u16>,
+    packets: mpsc::Sender<DerpPacket>,
 ) -> DerpHandle {
-    let (tx, rx) = mpsc::channel(256);
-    let pong_tx = tx.clone();
-    tokio::spawn(async move {
-        let region_id = region.region_id;
-        let name = region.name();
-        for node in region.nodes.iter().filter(|n| !n.stun_only) {
-            let host = &node.host_name;
-            let connected = async {
-                let (stream, preread) = dial_node(node).await?;
-                handshake(stream, preread, &node_key, preferred).await
+    let (tx, mut rx) = mpsc::channel(256);
+    let task = tokio::spawn(async move {
+        loop {
+            let first = tokio::select! {
+                biased;
+                Some(packet) = rx.recv() => Some(packet),
+                _ = home.wait_for(|home| *home == region.region_id) => None,
             };
-            match connected.await {
-                Ok((stream, rx_buf)) => {
-                    log::info!("Tailnet DERP {name}: connected to {host}{}", if preferred { " as home" } else { "" });
-                    run_io(stream, rx_buf, &name, region_id, rx, pong_tx, events).await;
-                    return;
-                }
-                Err(err) => log::warn!("Tailnet DERP {name}: {host} failed: {err}"),
+            let started = Instant::now();
+            let mut changes = changes();
+            let attempt = async {
+                run_region(&region, &node_key, &mut home, first, &mut rx, &packets).await;
+                // What waited for a connection that failed is too old to send over the next.
+                while rx.try_recv().is_ok() {}
+                tokio::time::sleep_until(started + RECONNECT_GAP).await;
+            };
+            tokio::select! {
+                () = attempt => {}
+                _ = changes.changed() => log::info!("Tailnet DERP {}: the network changed", region.name()),
             }
         }
-        drop(rx);
-        let _ = events.send(DerpEvent::Disconnected { region_id }).await;
     });
-    DerpHandle { tx }
+    DerpHandle { tx, task }
+}
+
+/// Connects to the first node of `region` that lets us, and pumps frames until that connection ends.
+async fn run_region(
+    region: &DerpRegion,
+    node_key: &PrivateKey,
+    home: &mut watch::Receiver<u16>,
+    first: Option<Outbound>,
+    rx: &mut mpsc::Receiver<Outbound>,
+    packets: &mpsc::Sender<DerpPacket>,
+) {
+    let name = region.name();
+    for node in region.nodes.iter().filter(|n| !n.stun_only) {
+        let host = &node.host_name;
+        let connected = async {
+            let (stream, preread) = dial_node(node).await?;
+            handshake(stream, preread, node_key).await
+        };
+        match connected.await {
+            Ok((stream, rx_buf)) => {
+                let as_home = if *home.borrow() == region.region_id { " as home" } else { "" };
+                log::info!("Tailnet DERP {name}: connected to {host}{as_home}");
+                let ended = run_io(stream, rx_buf, region, home, first, rx, packets).await;
+                return log::info!("Tailnet DERP {name}: connection ended ({ended})");
+            }
+            Err(err) => log::warn!("Tailnet DERP {name}: {host} failed: {err}"),
+        }
+    }
 }
 
 async fn dial_node(node: &DerpNode) -> Result<(super::tls_http::BoxStream, Vec<u8>), Error> {
@@ -192,12 +215,7 @@ async fn dial_node(node: &DerpNode) -> Result<(super::tls_http::BoxStream, Vec<u
     http1_upgrade(stream, "GET", "/derp", host_hdr, "DERP", &[]).await
 }
 
-async fn handshake<S>(
-    mut stream: S,
-    preread: Vec<u8>,
-    node_key: &PrivateKey,
-    preferred: bool,
-) -> Result<(S, BytesMut), Error>
+async fn handshake<S>(mut stream: S, preread: Vec<u8>, node_key: &PrivateKey) -> Result<(S, BytesMut), Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -217,6 +235,7 @@ where
     client_info.extend_from_slice(&nonce);
     client_info.extend_from_slice(&boxed);
     write_frame(&mut stream, FRAME_CLIENT_INFO, &client_info).await?;
+    stream.flush().await?;
 
     let (ft, server_info_frame) = read_frame(&mut stream, &mut rx_buf).await?;
     if ft != FRAME_SERVER_INFO {
@@ -226,86 +245,90 @@ where
         let srv_nonce: [u8; 24] = server_info_frame[0..24].try_into().expect("24-byte nonce");
         let _ = nacl_box_open(node_key, &server_pub, &srv_nonce, &server_info_frame[24..])?;
     }
-
-    if preferred {
-        write_frame(&mut stream, FRAME_NOTE_PREFERRED, &[0x01]).await?;
-    }
-    stream.flush().await?;
     Ok((stream, rx_buf))
 }
 
-async fn run_io<S>(
+/// Pumps frames both ways until the connection ends, and gives why it did.
+async fn run_io<S: AsyncRead + AsyncWrite>(
     stream: S,
-    mut rx_buf: BytesMut,
-    name: &str,
-    region_id: u16,
-    mut rx: mpsc::Receiver<OutboundCmd>,
-    pong_tx: mpsc::Sender<OutboundCmd>,
-    events: mpsc::Sender<DerpEvent>,
-) where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let mut changes = changes();
-    let (mut rd, mut wr) = tokio::io::split(stream);
-    let writer = tokio::spawn(async move {
-        let mut frame_buf = Vec::with_capacity(2048);
-        while let Some(cmd) = rx.recv().await {
-            frame_buf.clear();
-            let res = match cmd {
-                OutboundCmd::SendPacket { dst_key, data } => {
-                    let len = 32 + data.len();
-                    frame_buf.push(FRAME_SEND_PACKET);
-                    frame_buf.extend_from_slice(&(len as u32).to_be_bytes());
-                    frame_buf.extend_from_slice(&dst_key);
-                    frame_buf.extend_from_slice(&data);
-                    wr.write_all(&frame_buf).await
-                }
-                OutboundCmd::Pong(payload) => write_frame(&mut wr, FRAME_PONG, &payload).await,
-                OutboundCmd::Preferred(is_pref) => {
-                    write_frame(&mut wr, FRAME_NOTE_PREFERRED, &[u8::from(is_pref)]).await
-                }
-            };
-            if res.is_err() || wr.flush().await.is_err() {
-                break;
-            }
-        }
-    });
+    rx_buf: BytesMut,
+    region: &DerpRegion,
+    home: &mut watch::Receiver<u16>,
+    first: Option<Outbound>,
+    rx: &mut mpsc::Receiver<Outbound>,
+    packets: &mpsc::Sender<DerpPacket>,
+) -> Error {
+    let (rd, wr) = tokio::io::split(stream);
+    let (ping_tx, pings) = mpsc::channel(1);
+    let Err(ended) = tokio::select! {
+        ended = read_packets(rd, rx_buf, region, ping_tx, packets) => ended,
+        ended = write_packets(wr, region.region_id, home, first, rx, pings) => ended,
+    };
+    ended
+}
 
-    let ended = loop {
-        let read = tokio::select! {
-            read = tokio::time::timeout(READ_IDLE_TIMEOUT, read_frame(&mut rd, &mut rx_buf)) => read,
-            _ = changes.changed() => break "the network changed".to_owned(),
-        };
-        let (ft, payload) = match read {
-            Ok(Ok(frame)) => frame,
-            Ok(Err(err)) => break err.to_string(),
-            Err(_) => break format!("nothing heard for {} s", READ_IDLE_TIMEOUT.as_secs()),
-        };
+async fn read_packets<R: AsyncRead + Unpin>(
+    mut rd: R,
+    mut rx_buf: BytesMut,
+    region: &DerpRegion,
+    pings: mpsc::Sender<BytesMut>,
+    packets: &mpsc::Sender<DerpPacket>,
+) -> Result<Infallible, Error> {
+    loop {
+        let (ft, payload) = tokio::time::timeout(READ_IDLE_TIMEOUT, read_frame(&mut rd, &mut rx_buf))
+            .await
+            .map_err(|_| Error::Protocol(format!("nothing heard for {} s", READ_IDLE_TIMEOUT.as_secs())))??;
         match ft {
             FRAME_RECV_PACKET if payload.len() >= 32 => {
                 let mut src_key = [0u8; 32];
                 src_key.copy_from_slice(&payload[0..32]);
                 let data = payload.freeze().slice(32..);
-                if events.send(DerpEvent::Packet { region_id, src_key, data }).await.is_err() {
-                    break "the node stopped".to_owned();
-                }
+                let packet = DerpPacket { region_id: region.region_id, src_key, data };
+                packets.send(packet).await.map_err(|_| Error::Closed)?;
             }
             FRAME_PING if payload.len() == 8 => {
-                let mut data = [0u8; 8];
-                data.copy_from_slice(&payload);
-                let _ = pong_tx.try_send(OutboundCmd::Pong(data));
+                let _ = pings.try_send(payload);
             }
             // An empty message says the server is healthy again.
             FRAME_HEALTH if !payload.is_empty() => {
-                log::warn!("Tailnet DERP {name}: the server reports {}", String::from_utf8_lossy(&payload));
+                log::warn!("Tailnet DERP {}: the server reports {}", region.name(), String::from_utf8_lossy(&payload));
             }
-            FRAME_RESTARTING => log::info!("Tailnet DERP {name}: the server is restarting"),
+            FRAME_RESTARTING => log::info!("Tailnet DERP {}: the server is restarting", region.name()),
             _ => {}
         }
-    };
-    writer.abort();
-    log::info!("Tailnet DERP {name}: connection ended ({ended})");
-    let _ = events.send(DerpEvent::Disconnected { region_id }).await;
+    }
+}
+
+/// Sends `packet` and then what `rx` brings, answers the server's `pings`, and tells it whether this is our home.
+async fn write_packets<W: AsyncWrite + Unpin>(
+    mut wr: W,
+    region_id: u16,
+    home: &mut watch::Receiver<u16>,
+    mut packet: Option<Outbound>,
+    rx: &mut mpsc::Receiver<Outbound>,
+    mut pings: mpsc::Receiver<BytesMut>,
+) -> Result<Infallible, Error> {
+    let mut noted_home = false;
+    loop {
+        let is_home = *home.borrow_and_update() == region_id;
+        if is_home != noted_home {
+            write_frame(&mut wr, FRAME_NOTE_PREFERRED, &[u8::from(is_home)]).await?;
+            noted_home = is_home;
+        }
+        if let Some((dst_key, data)) = packet.take() {
+            write_frame(&mut wr, FRAME_SEND_PACKET, &[&dst_key, &data[..]].concat()).await?;
+        }
+        wr.flush().await?;
+        packet = tokio::select! {
+            biased;
+            Some(ping) = pings.recv() => {
+                write_frame(&mut wr, FRAME_PONG, &ping).await?;
+                None
+            }
+            Ok(()) = home.changed() => None,
+            Some(packet) = rx.recv() => Some(packet),
+        };
+    }
 }
 
 #[cfg(test)]
@@ -314,17 +337,19 @@ pub(crate) async fn handshake_and_spawn<S>(
     preread: Vec<u8>,
     region_id: u16,
     node_key: &PrivateKey,
-    preferred: bool,
-    events: mpsc::Sender<DerpEvent>,
+    mut home: watch::Receiver<u16>,
+    packets: mpsc::Sender<DerpPacket>,
 ) -> Result<DerpHandle, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (stream, rx_buf) = handshake(stream, preread, node_key, preferred).await?;
-    let (tx, rx) = mpsc::channel(256);
-    let pong_tx = tx.clone();
-    tokio::spawn(run_io(stream, rx_buf, "test", region_id, rx, pong_tx, events));
-    Ok(DerpHandle { tx })
+    let (stream, rx_buf) = handshake(stream, preread, node_key).await?;
+    let (tx, mut rx) = mpsc::channel(256);
+    let region = DerpRegion { region_id, ..DerpRegion::default() };
+    let task = tokio::spawn(async move {
+        run_io(stream, rx_buf, &region, &mut home, None, &mut rx, &packets).await;
+    });
+    Ok(DerpHandle { tx, task })
 }
 
 async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R, buf: &mut BytesMut) -> Result<(u8, BytesMut), Error> {
@@ -347,17 +372,19 @@ async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R, buf: &mut BytesMut) ->
     Ok((ft, buf.split_to(len)))
 }
 
+/// Writes a frame in one go, as TLS makes a record of every write.
 async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, ft: u8, payload: &[u8]) -> std::io::Result<()> {
-    let mut hdr = [0u8; 5];
-    hdr[0] = ft;
-    hdr[1..5].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-    writer.write_all(&hdr).await?;
-    writer.write_all(payload).await
+    writer.write_all(&[&[ft][..], &(payload.len() as u32).to_be_bytes(), payload].concat()).await
 }
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
+    use tokio::net::TcpListener;
+
     use super::*;
+    use crate::tailnet::tls_http::tests::acceptor;
 
     #[tokio::test]
     async fn derp_v2_handshake_ping_and_relay_roundtrip() {
@@ -425,19 +452,66 @@ mod tests {
             b.flush().await.unwrap();
         });
 
-        let (ev_tx, mut ev_rx) = mpsc::channel(16);
-        let handle = handshake_and_spawn(a, Vec::new(), 900, &client_key, true, ev_tx).await.unwrap();
-        handle.send_packet(peer_key.public_bytes(), Bytes::from_static(b"hello-derp")).await.unwrap();
+        let (packet_tx, mut packet_rx) = mpsc::channel(16);
+        let home = watch::Sender::new(900);
+        let handle =
+            handshake_and_spawn(a, Vec::new(), 900, &client_key, home.subscribe(), packet_tx).await.unwrap();
+        assert!(handle.try_send_packet(peer_key.public_bytes(), Bytes::from_static(b"hello-derp")));
 
-        let ev = ev_rx.recv().await.unwrap();
-        match ev {
-            DerpEvent::Packet { region_id, src_key, data } => {
-                assert_eq!(region_id, 900);
-                assert_eq!(src_key, peer_key.public_bytes());
-                assert_eq!(&data[..], b"reply-derp");
-            }
-            other => panic!("unexpected event: {other:?}"),
-        }
+        let packet = packet_rx.recv().await.unwrap();
+        assert_eq!(packet.region_id, 900);
+        assert_eq!(packet.src_key, peer_key.public_bytes());
+        assert_eq!(&packet.data[..], b"reply-derp");
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_region_is_connected_to_for_a_packet_and_again_while_it_is_home() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let node = DerpNode {
+            ipv4: "127.0.0.1".to_owned(),
+            derp_port: listener.local_addr().unwrap().port(),
+            insecure_for_tests: true,
+            ..DerpNode::default()
+        };
+        let region = DerpRegion { region_id: 900, nodes: vec![node], ..DerpRegion::default() };
+        let acceptor = acceptor();
+        let greeting = [&DERP_MAGIC[..], &PrivateKey::generate().public_bytes()].concat();
+        // The next connection, past its handshake.
+        let next = async || {
+            let mut stream = acceptor.accept(listener.accept().await.unwrap().0).await.unwrap();
+            let mut heard = BytesMut::new();
+            while !heard.ends_with(b"\r\n\r\n") {
+                stream.read_buf(&mut heard).await.unwrap();
+            }
+            heard.clear();
+            stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n").await.unwrap();
+            write_frame(&mut stream, FRAME_SERVER_KEY, &greeting).await.unwrap();
+            stream.flush().await.unwrap();
+            assert_eq!(read_frame(&mut stream, &mut heard).await.unwrap().0, FRAME_CLIENT_INFO);
+            write_frame(&mut stream, FRAME_SERVER_INFO, &[]).await.unwrap();
+            stream.flush().await.unwrap();
+            (stream, heard)
+        };
+
+        let home = watch::Sender::new(1);
+        let (packet_tx, _packets) = mpsc::channel(16);
+        let handle = spawn_region(region, PrivateKey::generate(), home.subscribe(), packet_tx);
+        handle.try_send_packet([5; 32], Bytes::from_static(b"hello"));
+        let (mut stream, mut heard) = next().await;
+        let (ft, sent) = read_frame(&mut stream, &mut heard).await.unwrap();
+        assert_eq!((ft, &sent[32..]), (FRAME_SEND_PACKET, &b"hello"[..]));
+
+        home.send_replace(900);
+        let (ft, noted) = read_frame(&mut stream, &mut heard).await.unwrap();
+        assert_eq!((ft, &noted[..]), (FRAME_NOTE_PREFERRED, &[1][..]));
+
+        drop(stream);
+        let (mut stream, mut heard) = next().await;
+        let (ft, noted) = read_frame(&mut stream, &mut heard).await.unwrap();
+        assert_eq!((ft, &noted[..]), (FRAME_NOTE_PREFERRED, &[1][..]), "nothing was sent, but it is home");
+
+        drop(handle);
+        assert!(read_frame(&mut stream, &mut heard).await.is_err(), "the connection ends with its handle");
     }
 }

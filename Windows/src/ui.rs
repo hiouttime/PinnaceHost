@@ -581,10 +581,9 @@ fn lan_row(app: &App) -> (Channel, Vec<Address>) {
     (channel, rows)
 }
 
-/// How many devices that come by `service` are connected now; with none, that this PC is on it.
-fn online(panel: &Panel, service: Service) -> String {
-    let connected = panel.connections.keys();
-    match panel.trust.approved().iter().filter(|device| device.services.contains(&service) && connected.contains(&device.key)).count() {
+/// How many other devices are online; with none, that this PC is.
+fn online(devices: usize) -> String {
+    match devices {
         0 => t(T::Connected).to_owned(),
         count => tf(T::DevicesOnline, count),
     }
@@ -597,7 +596,7 @@ fn tailscale_row(panel: &Panel) -> (Channel, TailscaleState) {
     let failed = matches!(&phase, TailnetPhase::Off { problem: Some(_) });
     let channel = Channel {
         subtitle: match &phase {
-            TailnetPhase::On(status) if status.connected => online(panel, Service::Tailscale),
+            TailnetPhase::On(status) if status.connected => online(status.devices_online as usize),
             TailnetPhase::On(_) => t(T::Reconnecting).to_owned(),
             TailnetPhase::SigningIn { .. } => t(T::Connecting).to_owned(),
             TailnetPhase::Off { problem: None } => t(T::NotConnected).to_owned(),
@@ -626,14 +625,18 @@ fn tailscale_row(panel: &Panel) -> (Channel, TailscaleState) {
 }
 
 /// Cloudflare's row, held open while something is under way or asked, and its controls, as the Mac's
-/// `RemoteSection`.
+/// `RemoteSection`. Of the account's other devices, only hosts tell it that they are online, so clients count while
+/// connected here.
 fn cloudflare_row(remote: &CloudflareAccess, panel: &Panel) -> (Channel, CloudflareState) {
     let (phase, failure) = (remote.remote.phase(), crate::remote::failure(&remote.remote));
     let connecting = matches!(phase, RemotePhase::SigningIn | RemotePhase::SettingUp);
     let failed = matches!(phase, RemotePhase::Off | RemotePhase::Confirming) && failure.is_some();
+    let connected = panel.connections.keys();
+    let approved = panel.trust.approved();
+    let clients = approved.iter().filter(|it| it.services.contains(&Service::Cloudflare) && connected.contains(&it.key));
     let channel = Channel {
         subtitle: match phase {
-            RemotePhase::On { .. } => online(panel, Service::Cloudflare),
+            RemotePhase::On { hosts_online, .. } => online(hosts_online as usize + clients.count()),
             _ if connecting => t(T::Connecting).to_owned(),
             _ if failed => t(T::Error).to_owned(),
             _ => t(T::NotConnected).to_owned(),
@@ -649,7 +652,7 @@ fn cloudflare_row(remote: &CloudflareAccess, panel: &Panel) -> (Channel, Cloudfl
         RemotePhase::Confirming => (1, String::new()),
         RemotePhase::SigningIn => (2, String::new()),
         RemotePhase::SettingUp => (3, String::new()),
-        RemotePhase::On { account_name } => (4, account_name),
+        RemotePhase::On { account_name, .. } => (4, account_name),
         RemotePhase::TurningOff => (5, String::new()),
     };
     (channel, CloudflareState { phase: number, account: account.into(), failure: failure.unwrap_or_default().into() })

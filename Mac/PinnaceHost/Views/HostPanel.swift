@@ -37,6 +37,8 @@ struct HostPanel: View {
   @State private var natProbing = false
   /// The keys of the devices connected now.
   @State private var connected: Set<String> = []
+  /// The keys of the iCloud account's hosts that answered last.
+  @State private var answeringHosts: Set<String> = []
 
   var body: some View {
     TopAnchoredLayout {
@@ -75,8 +77,8 @@ struct HostPanel: View {
         tab = .settings
         expanded = .permissions
       }
-      if tab == .devices, let trust = model.trust {
-        Task { await trust.syncAccount() }
+      if tab == .devices {
+        Task { await model.trust?.account?.sync() }
       }
       if expanded == .cloudflare {
         model.remote?.refreshUsage()
@@ -88,9 +90,15 @@ struct HostPanel: View {
         try? await Task.sleep(for: .seconds(1))
       }
     }
+    .task(id: state.isShown) {
+      while state.isShown, !Task.isCancelled, let trust = model.trust {
+        answeringHosts = await trust.answeringHosts()
+        try? await Task.sleep(for: .seconds(10))
+      }
+    }
     .onChange(of: tab) { _, newTab in
-      if newTab == .devices, state.isShown, let trust = model.trust {
-        Task { await trust.syncAccount() }
+      if newTab == .devices, state.isShown {
+        Task { await model.trust?.account?.sync() }
       }
     }
     .onChange(of: model.trust?.isPairingOpen, initial: true) { _, isOpen in
@@ -153,9 +161,9 @@ struct HostPanel: View {
   private var connectionsTab: some View {
     PanelBox {
       lanRow
-      if let cloudKit = model.cloudKitChannel {
+      if let account = model.trust?.account {
         Divider()
-        icloudRow(cloudKit)
+        icloudRow(account)
       }
       if let tailscale = model.tailscale {
         Divider()
@@ -205,13 +213,11 @@ struct HostPanel: View {
   /// them on, or with no internet to connect over.
   private var reachLimit: (rating: LocalizedStringResource, explanation: LocalizedStringResource)? {
     guard !model.relays, let kind = nat?.kind, kind != .blocked, kind != .unknown else { return nil }
-    guard let cloudKit = model.cloudKitChannel else { return (.Panel.reachLanOnly, .Panel.reachLanOnlyDetail) }
-    guard iCloudIssue(cloudKit) == nil else { return (.Panel.reachLanOnly, .Panel.reachLanOnlyDetailWithICloud) }
+    guard model.trust?.account != nil else { return (.Panel.reachLanOnly, .Panel.reachLanOnlyDetail) }
+    guard model.services.contains(.icloud) else {
+      return (.Panel.reachLanOnly, .Panel.reachLanOnlyDetailWithICloud)
+    }
     return (.Panel.reachICloud, .Panel.reachICloudDetail)
-  }
-
-  private func iCloudIssue(_ cloudKit: CloudKitSignalChannel) -> LocalizedStringResource? {
-    model.trust?.accountFailure ?? cloudKit.failure
   }
 
   private func probeNat() {
@@ -276,15 +282,11 @@ struct HostPanel: View {
     model.hideAddresses(state.hiddenIPs)
   }
 
-  /// On `way`, with the devices connected now that come by it.
-  private func connected(by way: LinkIcon.Kind) -> ServiceStatus {
-    .connected(devices: model.listedDevices.count { $0.ways.contains(way) && connected.contains($0.id) })
-  }
-
-  private func icloudRow(_ cloudKit: CloudKitSignalChannel) -> some View {
-    let issue = iCloudIssue(cloudKit)
-    let status = issue == nil
-      ? connected(by: .icloud) : model.trust?.isAccountSignedOut == true ? ServiceStatus.off : .failed
+  /// iCloud doesn't say which of the account's devices are online, so hosts count while they answer on the network and
+  /// clients while connected here, and a Mac with both once.
+  private func icloudRow(_ account: ICloudAccount) -> some View {
+    let online = account.devices.filter { connected.union(answeringHosts).contains($0.key) }
+    let status = account.status(online: Set(online.map { $0.machine ?? $0.key }).count)
     return DisclosureRow(
       title: Text(verbatim: "iCloud"), note: Text(status.text), warns: status.warns,
       isExpanded: expanded == .icloud, onToggle: { toggle(.icloud) }
@@ -292,11 +294,9 @@ struct HostPanel: View {
       LinkIcon(kind: .icloud, active: status.isLit)
     } detail: {
       VStack(alignment: .leading, spacing: 5) {
-        Text(.Panel.icloudHint)
-        if let published = model.trust?.accountPublished {
-          Text(.Panel.icloudPublished(time: published.formatted(date: .abbreviated, time: .shortened)))
-        }
-        if let issue { WarningText(text: issue) }
+        Text(ICloudAccount.note)
+        if let lastUpdate = account.lastUpdate { Text(lastUpdate) }
+        if let failure = account.failure { WarningText(text: failure) }
       }
       .foregroundStyle(.secondary)
     }
@@ -304,7 +304,7 @@ struct HostPanel: View {
 
   private func tailscaleRow(_ tailscale: TailscaleAccess) -> some View {
     let status: ServiceStatus = switch tailscale.phase {
-    case .on(let s): s.connected ? connected(by: .tailscale) : .reconnecting
+    case .on(let s): s.connected ? .connected(devices: Int(s.devicesOnline)) : .reconnecting
     case .signingIn: .connecting
     case .configuring: .off
     case .off: tailscale.failure == nil ? .off : .failed
@@ -325,8 +325,10 @@ struct HostPanel: View {
   }
 
   private func cloudflareRow(_ remote: RemoteAccess) -> some View {
+    // Of the account's other devices, only hosts tell it that they are online, so clients count while connected here.
+    let clients = model.listedDevices.count { $0.ways.contains(.cloudflare) && connected.contains($0.id) }
     let status: ServiceStatus = switch remote.phase {
-    case .on: connected(by: .cloudflare)
+    case .on(_, let hostsOnline): .connected(devices: Int(hostsOnline) + clients)
     case .signingIn, .settingUp: .connecting
     case .turningOff: .off
     case .confirming, .off: remote.failure == nil ? .off : .failed
@@ -389,7 +391,7 @@ struct HostPanel: View {
           }
         }
 
-        if trust.containerIdentifier != nil, let failure = trust.accountFailure {
+        if let failure = trust.account?.failure {
           WarningText(text: failure)
         }
 

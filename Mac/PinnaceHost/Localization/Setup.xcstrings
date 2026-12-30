@@ -596,37 +596,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Devices on the same iCloud account connect directly from afar through CloudKit. Signing in to Cloudflare also connects devices on other accounts, and relays over TURN when a direct connection is blocked."
+            "value" : "Devices on the same iCloud account connect directly from afar. Signing in to Cloudflare also connects devices on other accounts, and relays over TURN when a direct connection is blocked."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同一 iCloud 账号下的设备会自动通过 CloudKit 建立异地直连；登录 Cloudflare 还能支持跨账号连接，并在直连受阻时提供 TURN 中转。"
+            "value" : "同一 iCloud 账号下的设备会自动建立异地直连；登录 Cloudflare 还能支持跨账号连接，并在直连受阻时提供 TURN 中转。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同一 iCloud 帳號下的裝置會自動透過 CloudKit 建立異地直連；登入 Cloudflare 還能支援跨帳號連線，並在直連受阻時提供 TURN 中繼。"
+            "value" : "同一 iCloud 帳號下的裝置會自動建立異地直連；登入 Cloudflare 還能支援跨帳號連線，並在直連受阻時提供 TURN 中繼。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同じ iCloud アカウントのデバイスは、CloudKit を通じて離れた場所からでも自動的に直接接続します。Cloudflare にサインインすると別のアカウントのデバイスとも接続でき、直接接続できない場合は TURN で中継します。"
+            "value" : "同じ iCloud アカウントのデバイスは、離れた場所からでも自動的に直接接続します。Cloudflare にサインインすると別のアカウントのデバイスとも接続でき、直接接続できない場合は TURN で中継します。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Устройства с той же учётной записью iCloud подключаются напрямую издалека через CloudKit. Вход в Cloudflare позволяет подключаться и с других учётных записей, а если прямое подключение невозможно, данные передаются через TURN."
+            "value" : "Устройства с той же учётной записью iCloud подключаются напрямую издалека. Вход в Cloudflare позволяет подключаться и с других учётных записей, а если прямое подключение невозможно, данные передаются через TURN."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aynı iCloud hesabındaki cihazlar CloudKit üzerinden uzaktan otomatik olarak doğrudan bağlanır. Cloudflare’e giriş yapmak başka hesaplardaki cihazların da bağlanmasını sağlar ve doğrudan bağlantı engellendiğinde TURN üzerinden aktarır."
+            "value" : "Aynı iCloud hesabındaki cihazlar uzaktan otomatik olarak doğrudan bağlanır. Cloudflare’e giriş yapmak başka hesaplardaki cihazların da bağlanmasını sağlar ve doğrudan bağlantı engellendiğinde TURN üzerinden aktarır."
           }
         }
       }

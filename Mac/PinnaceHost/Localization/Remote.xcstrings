@@ -211,48 +211,6 @@
         }
       }
     },
-    "iCloudSubscribeFailed" : {
-      "comment" : "Shown in the iCloud channel when the Mac can't subscribe to connection requests. The placeholder is the system's error.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Can’t subscribe to iCloud connection requests: %1$(detail)@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法订阅 iCloud 连接通知：%1$(detail)@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法訂閱 iCloud 連線通知：%1$(detail)@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iCloud の接続通知を登録できません：%1$(detail)@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не удаётся подписаться на запросы подключения iCloud: %1$(detail)@"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iCloud bağlantı bildirimlerine abone olunamıyor: %1$(detail)@"
-          }
-        }
-      }
-    },
     "nodeIP" : {
       "comment" : "Label before this Mac's address on the tailnet.",
       "extractionState" : "manual",

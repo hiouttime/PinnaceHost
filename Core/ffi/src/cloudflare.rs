@@ -54,13 +54,7 @@ pub enum SignalBody {
     Answer(Ice),
 }
 
-/// How long an uncollected signal lives in a mailbox before cleanup clears it away, in seconds.
-#[uniffi::export]
-pub fn signal_lifetime() -> u64 {
-    cloudflare::SIGNAL_LIFETIME
-}
-
-/// `body` as a mailbox that isn't the core's own, such as CloudKit, carries it: the JSON object of section 11.
+/// `body` as a mailbox that isn't the core's own, such as iCloud's, carries it: the JSON object of section 11.
 #[uniffi::export]
 pub fn encode_signal(body: SignalBody) -> String {
     serde_json::to_string(&body).expect("strings and a tag always serialize")

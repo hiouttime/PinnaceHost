@@ -169,90 +169,6 @@
         }
       }
     },
-    "iCloudFailed" : {
-      "comment" : "Shown when the devices on the iCloud account can't be read. The placeholder is the system's error.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Can’t read iCloud: %1$(detail)@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法读取 iCloud：%1$(detail)@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法讀取 iCloud：%1$(detail)@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iCloud を読み込めません：%1$(detail)@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не удаётся прочитать iCloud: %1$(detail)@"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iCloud okunamıyor: %1$(detail)@"
-          }
-        }
-      }
-    },
-    "iCloudSignedOut" : {
-      "comment" : "Why the account's devices can't be listed: no one is signed in to iCloud on this device.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Not signed in to iCloud"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "尚未登录 iCloud"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "尚未登入 iCloud"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iCloudにサインインしていません"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вход в iCloud не выполнен"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iCloud'a giriş yapılmamış"
-          }
-        }
-      }
-    },
     "noDevices" : {
       "comment" : "Shown in an empty list of devices.",
       "extractionState" : "manual",
@@ -291,48 +207,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cihaz yok"
-          }
-        }
-      }
-    },
-    "noICloudInBuild" : {
-      "comment" : "Shown instead of the iCloud devices when this build of the app has no iCloud.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iCloud isn’t enabled in this build."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此版本未启用 iCloud"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此版本未啟用 iCloud"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このビルドでは iCloud が有効になっていません。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "В этой сборке iCloud не включён."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu derlemede iCloud etkin değil."
           }
         }
       }

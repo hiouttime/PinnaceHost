@@ -4,51 +4,39 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::watch;
-
 use super::control::{ControlSession, EndpointType, NetMapSnapshot, WireNode};
-use super::derp::DerpRegion;
+use super::derp::{self, DerpRegion};
 use super::peer::PeerSlot;
-use super::{Error, PROBE_COOLDOWN, Problem, TailnetNode, TailnetStatus, peers_from_overlay};
+use super::{Error, PROBE_COOLDOWN, Problem, TailnetNode, TailnetStatus, devices_online, peers_from_overlay};
 use crate::transport::link::changes;
 
 impl TailnetNode {
     pub(super) async fn run_control_loop(self: Arc<Self>) {
-        let mut closed = self.closed.subscribe();
         let mut backoff = Duration::from_secs(1);
-
-        while !*closed.borrow() {
-            let session_res = self.run_single_control_session(&mut closed).await;
-            if *closed.borrow() {
-                return;
-            }
+        loop {
+            // Without an error it ends as the network changed, and goes on with no wait.
+            let Err(err) = self.run_single_control_session().await else { continue };
             // A session that brought a netmap worked: the waits start over.
             if self.status_tx.borrow().connected {
                 backoff = Duration::from_secs(1);
             }
-            if let Err(err) = session_res {
-                log::warn!("Tailnet control session ended: {err}");
-                self.status_tx.send_modify(|s| {
-                    s.connected = false;
-                    s.problem = Some(Problem::from(&err));
-                });
-                if matches!(err, Error::Auth(_)) {
-                    return;
-                }
+            log::warn!("Tailnet control session ended: {err}");
+            self.status_tx.send_modify(|s| {
+                s.connected = false;
+                s.problem = Some(Problem::from(&err));
+            });
+            if matches!(err, Error::Auth(_)) {
+                return;
             }
             tokio::select! {
                 () = tokio::time::sleep(backoff) => {}
                 () = self.netmap_wanted.notified() => {}
-                _ = closed.changed() => if *closed.borrow() { return },
             }
             backoff = (backoff * 2).min(Duration::from_secs(15));
         }
     }
 
-    async fn run_single_control_session(
-        self: &Arc<Self>,
-        closed: &mut watch::Receiver<bool>,
-    ) -> Result<(), Error> {
+    async fn run_single_control_session(&self) -> Result<(), Error> {
         let (persisted, machine_key, node_pub, disco_pub) = {
             let st = self.lock_overlay();
             (
@@ -67,7 +55,6 @@ impl TailnetNode {
 
         loop {
             tokio::select! {
-                _ = closed.changed() => if *closed.borrow() { return Ok(()) },
                 _ = changes.changed() => return Ok(()),
                 () = self.map_update_notify.notified(), if !first => self.advertise(&control).await,
                 next_msg = stream.next() => {
@@ -99,7 +86,8 @@ impl TailnetNode {
     async fn advertise(&self, control: &ControlSession) {
         let (state, endpoints, home_derp, home_name) = {
             let st = self.lock_overlay();
-            (st.persisted.clone(), st.advertised(), st.preferred_derp, st.derp_map.region_name(st.preferred_derp))
+            let home = *st.preferred_derp.borrow();
+            (st.persisted.clone(), st.advertised(), home, st.derp_map.region_name(home))
         };
         let mapped: Vec<SocketAddr> =
             endpoints.iter().filter(|(_, kind)| *kind != EndpointType::Local).map(|(ep, _)| *ep).collect();
@@ -116,21 +104,32 @@ impl TailnetNode {
     pub(super) fn apply_netmap_snapshot(&self, snap: &NetMapSnapshot) -> bool {
         let pref = snap.pick_preferred_derp();
         let relay_candidates = snap.candidate_relay_keys();
-        let mut st = self.lock_overlay();
-        let prev_pref = st.preferred_derp;
-        let prev_peers = peers_from_overlay(&st);
+        let mut guard = self.lock_overlay();
+        let st = &mut *guard;
+        let prev_pref = *st.preferred_derp.borrow();
+        let prev_peers = peers_from_overlay(st);
         if snap.self_user_id != 0 {
             st.self_user_id = snap.self_user_id;
         }
         let state_changed = st.persisted.absorb(snap);
         let derp_map_changed = !snap.derp_map.regions.is_empty() && st.derp_map != snap.derp_map;
         if derp_map_changed {
-            st.derp_map = snap.derp_map.clone();
+            // The regions that stay as they are keep their connections.
+            let old = std::mem::replace(&mut st.derp_map, snap.derp_map.clone());
+            st.derp_clients.retain(|id, _| old.regions.get(id) == st.derp_map.regions.get(id));
+            for (id, region) in &st.derp_map.regions {
+                st.derp_clients.entry(*id).or_insert_with(|| {
+                    let home = st.preferred_derp.subscribe();
+                    derp::spawn_region(region.clone(), self.node_key.clone(), home, self.derp_tx.clone())
+                });
+            }
         }
         // The home `netcheck` measured stays while the map lets us home there; the map's pick stands in until then.
-        if pref != 0 && pref != prev_pref && !st.derp_map.regions.get(&prev_pref).is_some_and(DerpRegion::homeable) {
+        let homeable = st.derp_map.regions.get(&prev_pref).is_some_and(DerpRegion::homeable);
+        let home_changed = pref != 0 && pref != prev_pref && !homeable;
+        if home_changed {
             log::info!("Tailnet home DERP: {pref}, from the map until the regions are measured");
-            st.preferred_derp = pref;
+            st.preferred_derp.send_replace(pref);
             st.home_measured = false;
         }
         st.relay_candidates = relay_candidates;
@@ -165,30 +164,27 @@ impl TailnetNode {
                 }
                 existing.info = info.clone();
             } else {
-                st.peers
-                    .insert(info.node_key, PeerSlot::new(self.node_key.clone(), info.clone()));
+                let slot = PeerSlot::new(self.node_key.clone(), info.clone(), st.lan.clone());
+                st.peers.insert(info.node_key, slot);
             }
         }
         st.peers.retain(|k, _| active_keys.contains(k));
 
-        let peers_changed = peers_from_overlay(&st) != prev_peers;
+        let peers_changed = peers_from_overlay(st) != prev_peers;
         let status = TailnetStatus {
             connected: true,
             account: st.persisted.account_display(),
             ipv4: st.persisted.ipv4.map_or_else(String::new, |ip| ip.to_string()),
+            devices_online: devices_online(st),
             problem: None,
         };
-        let home_derp = st.preferred_derp;
-        drop(st);
+        drop(guard);
 
         self.status_tx.send_if_modified(|cur| {
             let changed = state_changed || peers_changed || *cur != status;
             *cur = status;
             changed
         });
-        if home_derp != 0 {
-            let _ = self.derp_client(home_derp, true);
-        }
-        home_derp != prev_pref || derp_map_changed
+        home_changed || derp_map_changed
     }
 }

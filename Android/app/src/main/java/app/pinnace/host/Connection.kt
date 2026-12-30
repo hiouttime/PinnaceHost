@@ -111,20 +111,18 @@ fun ConnectionSection(host: Host, reach: Reach, devices: List<Device>) {
             val toggle = { open = way.takeIf { open != way } }
             when (way) {
                 Way.LOCAL_NETWORK -> LocalNetworkRow(reach.addresses, host, shape, open == way, toggle)
-                Way.TAILSCALE -> TailscaleRow(reach.tailscale, online(devices, "tailscale"), host, shape, open == way, toggle)
-                Way.CLOUDFLARE -> reach.cloudflare?.let { CloudflareRow(it, online(devices, "cloudflare"), host, shape, open == way, toggle) }
+                Way.TAILSCALE -> TailscaleRow(reach.tailscale, host, shape, open == way, toggle)
+                Way.CLOUDFLARE -> reach.cloudflare?.let { CloudflareRow(it, devices, host, shape, open == way, toggle) }
                 Way.NETWORK_STATUS -> NetworkStatusRow(reach, host, shape, open == way, toggle)
             }
         }
     }
 }
 
-/** How many [devices] that come by [service] are connected now; with none, that this one is on it. */
+/** How many other [devices] are online; with none, that this one is. */
 @Composable
-private fun online(devices: List<Device>, service: String): String {
-    val count = devices.count { it.connected && service in it.services }
-    return if (count == 0) stringResource(R.string.connected) else pluralStringResource(R.plurals.devices_online, count, count)
-}
+fun online(devices: Int) =
+    if (devices == 0) stringResource(R.string.connected) else pluralStringResource(R.plurals.devices_online, devices, devices)
 
 @Composable
 private fun LocalNetworkRow(addresses: List<Address>, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {

@@ -48,6 +48,8 @@ data class Cloudflare(
     val phase: CloudflarePhase,
     override val page: String?,
     val account: String?,
+    /** The account's other hosts online. */
+    val hostsOnline: Int,
     /** Null until it was read; asked for by [Host.cloudflareUsage]. */
     val usage: CloudflareUsage?,
     val usageFailure: Failure?,
@@ -64,6 +66,7 @@ data class Cloudflare(
                 phase = CloudflarePhase.valueOf(json.getString("phase").uppercase()),
                 page = json.textOrNull("page"),
                 account = json.textOrNull("account"),
+                hostsOnline = json.getInt("hosts_online"),
                 usage = json.optJSONObject("usage")?.let {
                     CloudflareUsage(free = Meter.parse(it.getJSONArray("free")), workersPaid = Meter.parse(it.getJSONArray("workers_paid")))
                 },
@@ -95,8 +98,9 @@ data class Meter(val title: Int, val used: Long, val limit: Long, val resets: Lo
     }
 }
 
+/** Of the account's other devices, only hosts tell it that they are online, so clients count while connected here. */
 @Composable
-fun CloudflareRow(cloudflare: Cloudflare, online: String, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {
+fun CloudflareRow(cloudflare: Cloudflare, devices: List<Device>, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {
     val activity = LocalActivity.current as ComponentActivity
     val phase = cloudflare.phase
     val connecting = phase == CloudflarePhase.SIGNING_IN || phase == CloudflarePhase.SETTING_UP
@@ -104,7 +108,7 @@ fun CloudflareRow(cloudflare: Cloudflare, online: String, host: Host, shape: Sha
     ConnectionRow(
         title = stringResource(R.string.cloudflare),
         status = when {
-            phase == CloudflarePhase.ON -> online
+            phase == CloudflarePhase.ON -> online(cloudflare.hostsOnline + devices.count { it.connected && "cloudflare" in it.services })
             connecting -> stringResource(R.string.connecting)
             failed -> stringResource(R.string.error)
             else -> stringResource(R.string.not_connected)

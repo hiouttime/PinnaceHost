@@ -23,7 +23,7 @@ nonisolated private final class IceLog: LogSink {
   }
 }
 
-/// Answers incoming ICE offers from every signaling channel (`CloudKitSignalChannel`, `RemoteAccess`) the same way,
+/// Answers incoming ICE offers from every signaling channel (iCloud, `RemoteAccess`) the same way,
 /// through the core's `SignalResponder`: a phone leaves one offer in each mailbox it shares with this Mac, so the first
 /// delivery of an attempt is answered, over the channel it came by, and every later one, from any channel, is ignored.
 nonisolated final class AfarResponder: Sendable {
@@ -42,6 +42,24 @@ nonisolated final class AfarResponder: Sendable {
     sendAnswer: @escaping @Sendable (Ice) async throws -> Void
   ) {
     core.answer(offer: offer, phone: phone, via: channel, sender: Sender(sending: sendAnswer))
+  }
+
+  /// Answers, as long as the app runs, the offers that devices on this Mac's iCloud account leave for it, whose key is
+  /// `deviceKey`.
+  func answerICloud(as deviceKey: String) {
+    Task {
+      NSUbiquitousKeyValueStore.default.synchronize()
+      let changes = NotificationCenter.default.notifications(
+        named: NSUbiquitousKeyValueStore.didChangeExternallyNotification
+      )
+      for await change in changes {
+        for (client, offer) in ICloudMailbox.offers(in: change, for: deviceKey) {
+          answer(offer, from: client, via: "icloud") { answer in
+            ICloudMailbox.send(.answer(answer), from: deviceKey, to: client)
+          }
+        }
+      }
+    }
   }
 }
 

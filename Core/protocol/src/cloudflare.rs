@@ -110,7 +110,11 @@ pub enum RemotePhase {
     /// The browser is open on Cloudflare's sign-in page.
     SigningIn,
     SettingUp,
-    On { account_name: String },
+    On {
+        account_name: String,
+        /// The account's other hosts online.
+        hosts_online: u32,
+    },
     TurningOff,
 }
 
@@ -375,7 +379,7 @@ impl CloudflareRemote {
 
     fn run(self: &Arc<Self>, account: RemoteAccount, session: Arc<Session>) {
         let mut state = self.lock();
-        state.phase = RemotePhase::On { account_name: account.account.name.clone() };
+        state.phase = RemotePhase::On { account_name: account.account.name.clone(), hosts_online: 0 };
         let remote = Arc::clone(self);
         state.polling = Some(tokio::spawn(async move {
             let (host, listing_host, reporting, relist) =
@@ -395,7 +399,12 @@ impl CloudflareRemote {
                 },
                 move || relist.swap(false, Ordering::Relaxed),
                 move |event| match event {
-                    RemoteEvent::Listed | RemoteEvent::Polled => {
+                    RemoteEvent::HostsOnline(count) => reporting.update(|state| {
+                        if let RemotePhase::On { hosts_online, .. } = &mut state.phase {
+                            *hosts_online = count;
+                        }
+                    }),
+                    RemoteEvent::Polled => {
                         if reporting.lock().failure.is_some() {
                             reporting.update(|state| state.failure = None);
                         }

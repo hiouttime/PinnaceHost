@@ -16,19 +16,25 @@ use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
+use tokio::sync::watch;
 
 use super::link::{
-    AsSocket, bind_interface, links, mark_screen_sharing, network_changed, reach_neighbour, routed_addresses, routed_link,
+    AsSocket, bind_interface, changes, links, mark_screen_sharing, network_changed, reach_neighbour, routed_addresses,
+    routed_link,
 };
-use crate::interfaces::index_of;
+use crate::interfaces::{self, Interface, index_of};
 
 /// At most this many ways out are used, as each takes sockets of its own and is asked everything the others are.
 const MAX_EXITS: usize = 3;
+/// What was read of the network serves this long, unless the platform says it changed. Reading it holds the thread for
+/// milliseconds, and every socket and dial asks at once when the network changes or the app wakes.
+const READ_LASTS: Duration = Duration::from_secs(1);
 
 static NETWORKS: RwLock<Vec<Network>> = RwLock::new(Vec::new());
-static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(|| Mutex::new(Known::new(changes())));
 
 /// Puts a socket on the network a handle names, before it is connected.
 pub type Tie = fn(&socket2::Socket, u64) -> io::Result<()>;
@@ -63,10 +69,14 @@ pub fn set_networks(networks: Vec<Network>) {
 }
 
 /// What is known of the network this device is on, for as long as that stays the same.
-#[derive(Default)]
 struct Known {
+    /// Tells that the network changed since `read`, when it was last looked at.
+    changes: watch::Receiver<()>,
+    read: Option<Instant>,
     /// The addresses the system sends from, which change as a tunnel comes or goes.
     routed: [Option<IpAddr>; 2],
+    /// The physical links the system's route leaves by, for IPv4 and IPv6.
+    routed_links: [Option<String>; 2],
     /// The ways out past the system's route, for IPv4 and IPv6. Their order stays too: the rate of a Wi-Fi follows its
     /// signal up and down, and the sockets peers know us by move with the first way out.
     physical: [Vec<Exit>; 2],
@@ -74,22 +84,49 @@ struct Known {
     fastest: HashMap<(String, u16), Exit>,
 }
 
+impl Known {
+    fn new(changes: watch::Receiver<()>) -> Self {
+        Self {
+            changes,
+            read: None,
+            routed: Default::default(),
+            routed_links: Default::default(),
+            physical: Default::default(),
+            fastest: HashMap::new(),
+        }
+    }
+
+    fn is_current(&self) -> bool {
+        self.read.is_some_and(|at| at.elapsed() < READ_LASTS) && matches!(self.changes.has_changed(), Ok(false))
+    }
+}
+
 fn known() -> MutexGuard<'static, Known> {
-    let (routed, physical) = (routed_addresses(), [false, true].map(physical));
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if known.is_current() {
+        return known;
+    }
+    // Before the reading, so that a change in the middle of it has the next caller read again.
+    known.changes.mark_unchanged();
+    let (all, routed) = (interfaces::all(), routed_addresses());
+    let physical = [false, true].map(|v6| physical(&all, routed, v6));
     let same = |(a, b): (&Vec<Exit>, &Vec<Exit>)| a.len() == b.len() && a.iter().all(|exit| b.contains(exit));
     if known.routed != routed || !known.physical.iter().zip(&physical).all(same) {
-        *known = Known { routed, physical, fastest: HashMap::new() };
+        known.physical = physical;
+        known.fastest.clear();
     }
+    known.routed = routed;
+    known.routed_links = routed.map(|ip| routed_link(&all, ip?));
+    known.read = Some(Instant::now());
     known
 }
 
-fn physical(v6: bool) -> Vec<Exit> {
+fn physical(all: &[Interface], routed: [Option<IpAddr>; 2], v6: bool) -> Vec<Exit> {
     let networks = NETWORKS.read().unwrap_or_else(PoisonError::into_inner);
     if !networks.is_empty() {
         return networks.iter().cloned().map(Exit::Network).collect();
     }
-    links(v6)
+    links(all, routed, v6)
         .into_iter()
         .filter_map(|link| Some(Exit::Link { index: link.index?, name: link.name, ip: link.ip }))
         .collect()
@@ -97,7 +134,8 @@ fn physical(v6: bool) -> Vec<Exit> {
 
 /// Every way out there is for a family now, the one to try first in front and the system's route always among them.
 pub(crate) fn exits(v6: bool) -> Vec<Exit> {
-    in_order(known().physical[usize::from(v6)].clone(), routed_link(v6).as_deref())
+    let (known, family) = (known(), usize::from(v6));
+    in_order(known.physical[family].clone(), known.routed_links[family].as_deref())
 }
 
 /// The way out that got through to `server` first, once one did on this network.
@@ -220,6 +258,21 @@ mod tests {
         let gone = network(|_, _| Err(io::ErrorKind::NetworkUnreachable.into()));
         assert!(gone.udp(false).await.is_err());
         assert!(gone.tcp(address).await.is_err());
+    }
+
+    #[test]
+    fn the_network_is_read_again_once_it_changes_or_the_reading_is_old() {
+        let changed = watch::Sender::new(());
+        let mut known = Known::new(changed.subscribe());
+        assert!(!known.is_current(), "never read");
+        known.read = Some(Instant::now());
+        assert!(known.is_current());
+        changed.send_replace(());
+        assert!(!known.is_current());
+        known.changes.mark_unchanged();
+        assert!(known.is_current());
+        known.read = Some(Instant::now() - READ_LASTS);
+        assert!(!known.is_current());
     }
 
     #[test]

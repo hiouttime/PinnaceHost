@@ -161,7 +161,7 @@ struct SetupView: View {
   /// that's said before going on, as the app's welcome does. Tailscale and Cloudflare relay what can't connect directly,
   /// and a global IPv6 address needs no punching.
   private func leaveNetwork(to next: Step) {
-    guard model.cloudKitChannel != nil, !model.relays else { return withAnimation { step = next } }
+    guard model.trust?.account != nil, !model.relays else { return withAnimation { step = next } }
     checkingNetwork = true
     Task {
       let nat = try? await probeNat()

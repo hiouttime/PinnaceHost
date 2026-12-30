@@ -21,8 +21,8 @@ const RELIST: Duration = Duration::from_secs(3600);
 /// What the loop tells the host about each round.
 #[derive(Debug, Clone)]
 pub enum RemoteEvent {
-    /// The host listed itself in the mailbox.
-    Listed,
+    /// This many other hosts wrote their heartbeat lately, looked at whenever this one writes its own.
+    HostsOnline(u32),
     /// A round read the mailbox.
     Polled,
     /// The device with this key left an offer in the mailbox.
@@ -71,8 +71,10 @@ impl Remote {
                     written = Instant::now();
                     if relisting {
                         listed = Some(written);
-                        report(RemoteEvent::Listed);
                     }
+                    let hosts = mailbox.hosts(&session.api().await?).await?;
+                    let others = hosts.iter().filter(|other| other.online && other.key != host.key);
+                    report(RemoteEvent::HostsOnline(others.count() as u32));
                 }
                 for envelope in mailbox.take_signals(&host.key, &session.api().await?).await? {
                     let SignalBody::Offer(offer) = envelope.body else { continue };

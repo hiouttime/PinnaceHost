@@ -15,7 +15,7 @@ mod usage;
 
 pub use account::{RemoteAccount, TurnKeySecret};
 pub use api::{Account, Api, Database, IceServerEntry, STUN_SERVERS, TurnKey, generate_ice_servers, merged, stun_entry};
-pub use mailbox::{AccountHost, Ice, Mailbox, SIGNAL_LIFETIME, SignalBody, SignalEnvelope, SignalMapping};
+pub use mailbox::{AccountHost, Ice, Mailbox, SignalBody, SignalEnvelope, SignalMapping};
 pub use oauth::{DEFAULT_SCOPES, OAuth, PendingSignIn, RedirectPage, Tokens};
 pub use remote::{Listing, Remote, RemoteEvent};
 pub use responder::{Answering, Outcome, Responder};

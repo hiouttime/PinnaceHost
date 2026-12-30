@@ -53,7 +53,7 @@ Core/                         pinnace-core 纯安全 Rust 传输层、Tailnet、
   bindgen/                    独立的 uniffi-bindgen 绑定生成工具 crate
 Apple/                        共享 Swift 包
   PinnaceCore/                封装 pinnace-ffi 的生成 Swift 包与 xcframework
-  PinnaceProtocol/            Swift 协议封装、配对调度、CloudKit 信令与 PinnaceCloudflare
+  PinnaceProtocol/            Swift 协议封装、配对调度、iCloud 账号（设备列表与信令）与 PinnaceCloudflare
 Mac/                          macOS 服务端
   PinnaceHost.xcodeproj       通用二进制 macOS 菜单栏应用工程（Apple 芯片 + Intel）
   PinnaceHost/                应用生命周期、MacSession、异地连接、设备信任、设置向导与菜单栏界面
@@ -100,7 +100,7 @@ PINNACE_CLOUDFLARE_CLIENT_ID = your_oauth_client_id
 ```
 
 - 在 entitlements 中加入 `com.apple.developer.system-extension.install` 可安装调试 `PinnaceCamera` 摄像头扩展（需付费 Apple Developer 团队，且应用必须从 `/Applications` 启动；macOS 仅在 `CURRENT_PROJECT_VERSION` 递增时升级已安装的系统扩展，`install.sh` 会自动递增版本号）。可通过 `systemextensionsctl list` 查看扩展状态。
-- 配置带 CloudKit 的 iCloud 容器（`com.apple.developer.icloud-container-identifiers` 与 `com.apple.developer.icloud-services`）可开启同账号免码互信与 P2P 信令。
+- 配置带 CloudKit 的 iCloud 容器（`com.apple.developer.icloud-container-identifiers` 与 `com.apple.developer.icloud-services`）可开启同账号免码互信；再配上键值存储（`com.apple.developer.ubiquity-kvstore-identifier`，取值与客户端相同），即可开启 iCloud P2P 信令。
 - `PINNACE_CLOUDFLARE_CLIENT_ID` 用于开启 Cloudflare OAuth 登录（内置 Tailscale / Headscale 登录无需额外参数）。
 
 ### Windows

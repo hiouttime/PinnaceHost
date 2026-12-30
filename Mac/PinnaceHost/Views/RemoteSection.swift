@@ -27,7 +27,7 @@ struct RemoteSection: View {
         progress(.Remote.waitingForBrowser, cancellable: true)
       case .settingUp:
         progress(.Remote.settingUpResources, cancellable: false)
-      case .on(let accountName):
+      case .on(let accountName, _):
         usage
           .task { remote.refreshUsage() }
         HStack {

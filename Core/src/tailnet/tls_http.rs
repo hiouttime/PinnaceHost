@@ -391,7 +391,7 @@ fn decode_chunked(mut raw: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use rustls::pki_types::PrivateKeyDer;
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(fastest(&server), Some(Exit::System));
     }
 
-    fn acceptor() -> TlsAcceptor {
+    pub(in crate::tailnet) fn acceptor() -> TlsAcceptor {
         let identity = Identity::generate().unwrap();
         let key = PrivateKeyDer::try_from(identity.private_key_der().to_vec()).unwrap();
         let config = rustls::ServerConfig::builder_with_provider(crate::tls::webpki_provider())

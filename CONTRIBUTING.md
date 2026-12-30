@@ -53,7 +53,7 @@ Core/                         pinnace-core safe Rust transport, tailnet, ICE/QUI
   bindgen/                    Standalone uniffi-bindgen CLI crate
 Apple/                        Shared Swift packages
   PinnaceCore/                Generated Swift package & xcframework wrapping pinnace-ffi
-  PinnaceProtocol/            Swift protocol helpers, pairing schedule, CloudKit signaling & PinnaceCloudflare
+  PinnaceProtocol/            Swift protocol helpers, pairing schedule, the iCloud account (device list and signaling) & PinnaceCloudflare
 Mac/                          macOS Host
   PinnaceHost.xcodeproj       Universal macOS menu bar app project (Apple silicon + Intel)
   PinnaceHost/                App lifecycle, MacSession, remote connectivity, device trust, setup & menu bar UI
@@ -100,7 +100,7 @@ PINNACE_CLOUDFLARE_CLIENT_ID = your_oauth_client_id
 ```
 
 - `com.apple.developer.system-extension.install` in your entitlements enables installing `PinnaceCamera` (requires a paid Apple Developer team and running the app from `/Applications`; macOS upgrades installed system extensions only when `CURRENT_PROJECT_VERSION` increases, which `install.sh` increments automatically). Check extension status via `systemextensionsctl list`.
-- CloudKit container entitlements (`com.apple.developer.icloud-container-identifiers` and `com.apple.developer.icloud-services`) enable same-account iCloud trust and P2P signaling.
+- CloudKit container entitlements (`com.apple.developer.icloud-container-identifiers` and `com.apple.developer.icloud-services`) enable same-account iCloud trust; with the key-value store's (`com.apple.developer.ubiquity-kvstore-identifier`, the same value as the client's) they also enable iCloud P2P signaling.
 - `PINNACE_CLOUDFLARE_CLIENT_ID` enables Cloudflare OAuth sign-in (embedded Tailscale / Headscale requires no extra flags).
 
 ### Windows

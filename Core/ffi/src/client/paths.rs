@@ -5,7 +5,8 @@
 //!
 //! What is here is the looking. The saved addresses and the Tailnet are looked at for every connection. Ways from afar are
 //! looked for only while a connection asks, only after a quarter second, and only while nothing as good as a punched hole
-//! has answered.
+//! has answered. For as long as that look goes on, the Tailnet is looked at again and again, so whichever finds the host
+//! first carries the connection.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -24,6 +25,8 @@ use crate::{
 
 /// A look from afar waits this long first: a way nearby that answers in the meantime makes it unneeded.
 const AFAR_AFTER: Duration = Duration::from_millis(250);
+/// How long after a look on the Tailnet that found nothing the next one begins, while the look from afar goes on.
+const TAILNET_AGAIN: Duration = Duration::from_secs(2);
 /// How long a connection goes by a way worse than a punched hole before it looks for a better one, twice as long after
 /// each look that found none, and at most this long.
 const IMPROVE_AFTER: Duration = Duration::from_secs(10);
@@ -398,10 +401,7 @@ impl Inner {
             && !under_way(&state.tailnet)
         {
             log::info!("{}: looking on the Tailnet", self.name);
-            let (group, host_key) = (self.group.clone(), self.host_key.clone());
-            state.tailnet = Some(tokio::spawn(async move {
-                tailscale.node.join(group, host_key, tailscale.ip, "Tailscale".to_owned()).await;
-            }));
+            state.tailnet = Some(tokio::spawn(look_on_tailnet(self.clone(), tailscale)));
         }
         if !from_afar || under_way(&state.afar) {
             return;
@@ -502,6 +502,19 @@ async fn look_near(inner: Arc<Inner>, sources: PathSources) {
     inner.group.settled().await;
 }
 
+/// Looks for the host on the Tailnet, and again while the look from afar goes on without a way as good as a punched hole.
+/// One look isn't enough: an app that comes back after a while finds the node's connections dead, and that look may end
+/// just before the node is connected again.
+async fn look_on_tailnet(inner: Arc<Inner>, tailscale: TailscaleSource) {
+    let look = || {
+        let (group, host_key) = (inner.group.clone(), inner.host_key.clone());
+        tailscale.node.join(group, host_key, tailscale.ip.clone(), "Tailscale".to_owned())
+    };
+    while !look().await && rank(inner.group.best()) > rank(Some(PathKind::Punched)) && under_way(&inner.state().afar) {
+        tokio::time::sleep(TAILNET_AGAIN).await;
+    }
+}
+
 /// Looks for the host from afar: the mailboxes are asked for its ways in, and the first answer's path is joined.
 async fn look_afar(inner: Arc<Inner>, sources: PathSources) {
     tokio::time::sleep(AFAR_AFTER).await;
@@ -541,15 +554,20 @@ mod tests {
         assert_eq!(ip(None, None, false).as_deref(), Some("studio.local"));
     }
 
-    /// An app looks at the addresses as it launches, before its node is up, and silent ones keep that look going.
-    #[tokio::test]
-    async fn the_tailnet_is_looked_at_while_an_earlier_look_at_the_addresses_goes_on() {
+    /// A node that never gets its netmap, so a look on its Tailnet finds nothing.
+    async fn unconnected_node() -> Arc<Tailnet> {
         let state = format!(
             r#"{{"control_url":"http://127.0.0.1:9","hostname":"phone","machine_key_hex":"{0}","node_key_hex":"{0}",
             "nl_pub_hex":"{0}","backend_log_id":"","login_name":"","tailnet_name":"","ipv4":null,"ipv6":null,"host_peers":{{}}}}"#,
             pinnace_core::tailnet::generate_machine_key(),
         );
-        let node = Tailnet::resume(state).await.unwrap();
+        Tailnet::resume(state).await.unwrap()
+    }
+
+    /// An app looks at the addresses as it launches, before its node is up, and silent ones keep that look going.
+    #[tokio::test]
+    async fn the_tailnet_is_looked_at_while_an_earlier_look_at_the_addresses_goes_on() {
+        let node = unconnected_node().await;
         let sources = PathSources { addresses: vec![], tailscale: None, mailboxes: vec![], choice: PathChoice::Automatic };
         let paths = HostPaths::new(Identity::generate().unwrap(), Some("host-key".into()), sources.clone()).unwrap();
         paths.0.state().near = Some(tokio::spawn(std::future::pending()));
@@ -559,6 +577,21 @@ mod tests {
         paths.set_sources(PathSources { tailscale: Some(TailscaleSource { node, ip: None }), ..sources });
         paths.0.search(false);
         assert!(under_way(&paths.0.state().tailnet));
+    }
+
+    #[tokio::test]
+    async fn the_tailnet_is_looked_at_again_while_the_look_from_afar_goes_on() {
+        let tailscale = Some(TailscaleSource { node: unconnected_node().await, ip: None });
+        let sources = PathSources { addresses: vec![], tailscale, mailboxes: vec![], choice: PathChoice::Automatic };
+        let [waiting, alone] = [(); 2]
+            .map(|()| HostPaths::new(Identity::generate().unwrap(), Some("host-key".into()), sources.clone()).unwrap());
+        waiting.0.state().afar = Some(tokio::spawn(std::future::pending()));
+        waiting.0.search(false);
+        alone.0.search(false);
+        // A look gives up on the netmap after 6 seconds.
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        assert!(under_way(&waiting.0.state().tailnet));
+        assert!(!under_way(&alone.0.state().tailnet));
     }
 
     #[tokio::test(start_paused = true)]

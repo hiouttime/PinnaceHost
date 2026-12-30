@@ -40,7 +40,7 @@ enum Tailscale {
     Off { failure: Option<Failure> },
     /// `page` is where the person signs in: none before the server gave it, and none again once they did.
     SigningIn { page: Option<String> },
-    On { connected: bool, account: String, ip: String, failure: Option<Failure> },
+    On { connected: bool, account: String, ip: String, devices_online: u32, failure: Option<Failure> },
 }
 
 #[derive(Serialize)]
@@ -50,6 +50,8 @@ struct Cloudflare {
     page: Option<String>,
     /// The account's name, while on.
     account: Option<String>,
+    /// The account's other hosts online.
+    hosts_online: u32,
     /// What the account used of its plan, once the app asked and it was read.
     usage: Option<CloudflareUsage>,
     usage_failure: Option<Failure>,
@@ -300,6 +302,7 @@ fn tailscale(phase: TailnetPhase) -> Tailscale {
             connected: status.connected,
             account: status.account,
             ip: status.ipv4,
+            devices_online: status.devices_online,
             failure: status.problem.filter(|_| !status.connected).map(tailscale_failure),
         },
     }
@@ -325,13 +328,13 @@ fn cloudflare(
     usage: Option<Result<CloudflareUsage, CloudflareError>>,
     failure: Option<RemoteFailure>,
 ) -> Cloudflare {
-    let (phase, account) = match phase {
-        RemotePhase::Off => ("off", None),
-        RemotePhase::Confirming => ("confirming", None),
-        RemotePhase::SigningIn => ("signing_in", None),
-        RemotePhase::SettingUp => ("setting_up", None),
-        RemotePhase::On { account_name } => ("on", Some(account_name)),
-        RemotePhase::TurningOff => ("turning_off", None),
+    let (phase, account, hosts_online) = match phase {
+        RemotePhase::Off => ("off", None, 0),
+        RemotePhase::Confirming => ("confirming", None, 0),
+        RemotePhase::SigningIn => ("signing_in", None, 0),
+        RemotePhase::SettingUp => ("setting_up", None, 0),
+        RemotePhase::On { account_name, hosts_online } => ("on", Some(account_name), hosts_online),
+        RemotePhase::TurningOff => ("turning_off", None, 0),
     };
     let (usage, usage_failure) = match usage {
         Some(Ok(usage)) => (Some(usage), None),
@@ -347,7 +350,7 @@ fn cloudflare(
         };
         StepFailure { step, failure: cloudflare_failure(error) }
     });
-    Cloudflare { phase, page, account, usage, usage_failure, failure }
+    Cloudflare { phase, page, account, hosts_online, usage, usage_failure, failure }
 }
 
 fn cloudflare_failure(error: CloudflareError) -> Failure {
@@ -387,6 +390,7 @@ mod tests {
             connected: true,
             account: "a@example.com".into(),
             ipv4: "100.64.0.1".into(),
+            devices_online: 2,
             ..Default::default()
         };
         assert_eq!(
@@ -396,6 +400,7 @@ mod tests {
                 "connected": true,
                 "account": "a@example.com",
                 "ip": "100.64.0.1",
+                "devices_online": 2,
                 "failure": null,
             }),
         );
@@ -410,6 +415,7 @@ mod tests {
                 "phase": "off",
                 "page": null,
                 "account": null,
+                "hosts_online": 0,
                 "usage": null,
                 "usage_failure": null,
                 "failure": { "step": "turn_on", "error": "denied", "detail": "access_denied" },
@@ -417,13 +423,14 @@ mod tests {
         );
         let meter = UsageMeter { kind: UsageKind::D1Reads, used: 1, limit: 2, resets: 3 };
         let usage = CloudflareUsage { free: vec![meter], workers_paid: Vec::new() };
-        let on = RemotePhase::On { account_name: "Mine".into() };
+        let on = RemotePhase::On { account_name: "Mine".into(), hosts_online: 1 };
         assert_eq!(
             serde_json::to_value(cloudflare(on, None, Some(Ok(usage)), None)).unwrap(),
             json!({
                 "phase": "on",
                 "page": null,
                 "account": "Mine",
+                "hosts_online": 1,
                 "usage": {
                     "free": [{ "kind": "d1_reads", "used": 1, "limit": 2, "resets": 3 }],
                     "workers_paid": [],

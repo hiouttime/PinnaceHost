@@ -1,5 +1,5 @@
 //! The mailboxes a phone and a host leave each other's ICE offers and answers in, when neither reaches the other directly
-//! (section 11). Cloudflare's is built in; a platform's own, such as CloudKit on Apple, comes in through `MailboxChannel`.
+//! (section 11). Cloudflare's is built in; a platform's own, such as iCloud's on Apple, comes in through `MailboxChannel`.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;

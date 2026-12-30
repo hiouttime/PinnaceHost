@@ -16,7 +16,7 @@ struct ListedDevice: Identifiable {
 extension HostModel {
   /// What this Mac is signed in to that devices get here by.
   var services: [LinkIcon.Kind] {
-    let onICloud = trust.map { $0.accountFailure == nil } ?? false
+    let onICloud = trust?.account?.state == .listed
     let onTailscale = if case .on = tailscale?.phase { true } else { false }
     let onCloudflare = if case .on = remote?.phase { true } else { false }
     let services: [LinkIcon.Kind?] = [
@@ -30,7 +30,7 @@ extension HostModel {
   var listedDevices: [ListedDevice] {
     guard let trust else { return [] }
     let services = services
-    let onAccount = trust.accountDevices.filter { $0.role == .client }
+    let onAccount = trust.account?.devices.filter { $0.role == .client } ?? []
     let approved = trust.approved.map { device in
       let ways: [LinkIcon.Kind?] = [
         onAccount.contains { $0.key == device.key } ? .icloud : nil,

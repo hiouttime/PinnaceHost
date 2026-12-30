@@ -64,7 +64,7 @@ Your devices talk directly to each other, and every remote channel runs inside a
 
 - **End-to-end encrypted.** Client and host talk TLS 1.3 or QUIC on port `5988` (with `X25519MLKEM768` post-quantum hybrid key exchange) and authenticate strictly by device public key, pinned at pairing. Video, audio, input, camera, files, and coding-agent threads all travel inside this encrypted tunnel, relayed or direct.
 - **Passwords stay between your devices.** Your login password is sent inside the encrypted channel and checked directly against the host OS login service—never saved in plaintext on disk, with rate limiting and lockouts against repeated wrong attempts.
-- **Your own accounts.** iCloud signaling lives in your Apple Account's *private* CloudKit database; the embedded Tailnet node connects directly to your Tailscale or Headscale account; Cloudflare OAuth + PKCE creates the D1 mailbox and Realtime TURN credentials inside *your* Cloudflare account.
+- **Your own accounts.** iCloud signaling and your list of devices live in your Apple Account's *private* iCloud storage; the embedded Tailnet node connects directly to your Tailscale or Headscale account; Cloudflare OAuth + PKCE creates the D1 mailbox and Realtime TURN credentials inside *your* Cloudflare account.
 - **Active only when used.** Remote cameras and microphones turn on strictly while a host app is reading from them, and physical displays show a privacy screen whenever a remote device is connected.
 
 ## Development & Contributing

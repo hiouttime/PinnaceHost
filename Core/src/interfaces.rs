@@ -90,40 +90,39 @@ pub(crate) fn all() -> Vec<Interface> {
     use nix::net::if_::InterfaceFlags;
     let Ok(addresses) = nix::ifaddrs::getifaddrs() else { return Vec::new() };
     let addresses: Vec<_> = addresses.collect();
+    // Each interface is asked about once, however many addresses it has: the asking is what takes the time.
+    let mut links = std::collections::HashMap::new();
     addresses
         .iter()
         .filter_map(|ifa| {
             let ip = ifa.address.as_ref().and_then(sockaddr_ip)?;
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            let rate = {
-                let same = addresses.iter().filter(|other| other.interface_name == ifa.interface_name);
-                same.map(|other| other.baudrate)
-            };
-            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-            let rate = std::iter::empty::<u32>();
+            let name = &ifa.interface_name;
+            let (index, medium, rate) = *links.entry(name).or_insert_with(|| {
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                let rate = addresses.iter().filter(|other| other.interface_name == *name).map(|other| other.baudrate);
+                #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                let rate = std::iter::empty::<u32>();
+                (index_of(name), medium(name), rate.max().unwrap_or(0).into())
+            });
             Some(Interface {
-                index: nix::net::if_::if_nametoindex(ifa.interface_name.as_str()).ok(),
+                index,
                 ip,
                 netmask: ifa.netmask.as_ref().and_then(sockaddr_ip).and_then(|mask| match mask {
                     IpAddr::V4(mask) => Some(mask),
                     IpAddr::V6(_) => None,
                 }),
                 running: ifa.flags.contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING),
-                medium: medium(&ifa.interface_name, ip),
-                rate: rate.max().unwrap_or(0).into(),
-                name: ifa.interface_name.clone(),
+                medium: if is_iphone_hotspot(ip) { Medium::Cellular } else { medium },
+                rate,
+                name: name.clone(),
             })
         })
         .collect()
 }
 
-/// What the interface called `name`, which has the address `ip`, runs over; a tunnel, on Apple's systems, over what the
-/// link below it does.
+/// What the interface called `name` runs over; a tunnel, on Apple's systems, over what the link below it does.
 #[cfg(unix)]
-fn medium(name: &str, ip: IpAddr) -> Medium {
-    if is_iphone_hotspot(ip) {
-        return Medium::Cellular;
-    }
+fn medium(name: &str) -> Medium {
     // The IFRTYPE_FUNCTIONAL_* of <net/if.h>.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     match nix::ifaddrs::functional_type(name) {
