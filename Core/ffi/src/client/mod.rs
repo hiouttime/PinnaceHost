@@ -20,7 +20,7 @@ pub mod session;
 pub mod stream;
 pub mod traits;
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use pinnace_core::transport::PORT;
 
@@ -182,6 +182,13 @@ impl SavedAddress {
             port if host.contains(':') => format!("[{host}]:{port}"),
             port => format!("{host}:{port}"),
         }
+    }
+}
+
+impl SavedAddress {
+    /// Whether it is in 100.64.0.0/10, which Tailscale gives its devices' addresses from.
+    fn is_on_tailnet(&self) -> bool {
+        self.host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.octets()[0] == 100 && ip.octets()[1] & 0xC0 == 64)
     }
 }
 

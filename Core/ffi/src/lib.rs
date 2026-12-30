@@ -763,6 +763,7 @@ pub struct TailnetPeer {
     pub same_user: bool,
     pub online: bool,
     pub is_pinnace: bool,
+    pub host_key: Option<String>,
 }
 
 /// Generates a persistent 32-byte hex `MachineKey` stored once per device in Keychain across Tailscale sign-outs.

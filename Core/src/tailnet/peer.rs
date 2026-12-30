@@ -1,7 +1,7 @@
 //! What the node knows of one peer: its WireGuard session and its direct, relay and DERP paths.
 
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use crate::transport::{self, PathKind, RoundTrips, clearly_faster};
@@ -296,6 +296,17 @@ impl PeerSlot {
         }
     }
 
+    /// Where the peer answers on our LAN, by the fastest flow there. IPv4 only, as this is to be saved and a device's
+    /// IPv6 addresses change by the day.
+    pub(super) fn lan_ip(&self) -> Option<Ipv4Addr> {
+        let live = self.flows.iter().filter(|s| s.is_live());
+        let near = live.filter_map(|s| match s.flow.addr.ip() {
+            IpAddr::V4(ip) if ip.is_private() => Some((s.rtts.rtt()?, ip)),
+            _ => None,
+        });
+        near.min().map(|(_, ip)| ip)
+    }
+
     /// Whether `flow` stays on the LAN: to a private address, or to an IPv6 one under a prefix of ours.
     fn is_near(&self, flow: Flow) -> bool {
         let prefix = |ip| match ip {
@@ -517,6 +528,18 @@ mod tests {
         slot.ping_round([1, 0]);
         pong(&mut slot, near, 300);
         assert_eq!(slot.active_direct(), Some(public));
+    }
+
+    #[test]
+    fn the_lan_address_is_the_ipv4_one_that_answers_whichever_flow_is_taken() {
+        let near = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 9)), 41_641);
+        let mut slot = slot(vec![ep(1), near]);
+        slot.ping_round([1, 0]);
+        pong(&mut slot, Flow { lane: 0, addr: ep(1) }, 5);
+        assert_eq!(slot.lan_ip(), None);
+        pong(&mut slot, Flow { lane: 0, addr: near }, 300);
+        assert_eq!(slot.active_direct(), Some(Flow { lane: 0, addr: ep(1) }));
+        assert_eq!(slot.lan_ip(), Some(Ipv4Addr::new(192, 168, 1, 9)));
     }
 
     #[test]

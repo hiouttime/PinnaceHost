@@ -69,22 +69,14 @@ impl Tailnet {
     /// This node as a way to a host, by its tailnet address where `addresses` has one, else by its key. `None` when there
     /// is neither a key nor an address to find it by.
     pub fn way_to(self: Arc<Self>, host_key: Option<String>, addresses: Vec<SavedAddress>) -> Option<TailscaleSource> {
-        let owned = addresses.iter().find(|address| self.owns_address((*address).clone()));
-        let ip = tailnet_ip(host_key.as_deref(), &addresses, owned, self.node.status().connected);
+        // Before it is connected the node knows no peers, so any of Tailscale's addresses may be one's.
+        let connected = self.node.status().connected;
+        let is_peer = |address: &SavedAddress| {
+            if connected { self.owns_address(address.clone()) } else { address.is_on_tailnet() }
+        };
+        let ip = addresses.into_iter().find(is_peer).map(|address| address.host);
         (host_key.is_some() || ip.is_some()).then_some(TailscaleSource { node: self, ip })
     }
-}
-
-/// Where on the tailnet to look for a host: at the address this node knows as a peer's. Not connected yet, the node knows
-/// no peers, so without a key to tell the host by, its first address is taken for one.
-fn tailnet_ip(
-    host_key: Option<&str>,
-    addresses: &[SavedAddress],
-    owned: Option<&SavedAddress>,
-    connected: bool,
-) -> Option<String> {
-    let guess = || addresses.first().filter(|_| host_key.is_none() && !connected);
-    owned.or_else(guess).map(|address| address.host.clone())
 }
 
 /// How far the look from afar has come, and through which channels: the mailboxes it uses, or the one that answered
@@ -541,19 +533,6 @@ mod tests {
     use super::super::mailbox::Exchange;
     use super::*;
 
-    #[test]
-    fn a_host_is_looked_for_at_the_address_the_tailnet_knows() {
-        let addresses = ["studio.local", "100.64.0.10"].map(|host| SavedAddress { host: host.into(), port: PORT });
-        let ip = |host_key, owned, connected| tailnet_ip(host_key, &addresses, owned, connected);
-        assert_eq!(ip(None, Some(&addresses[1]), true).as_deref(), Some("100.64.0.10"));
-        assert_eq!(ip(Some("key"), Some(&addresses[1]), false).as_deref(), Some("100.64.0.10"));
-        // The key finds it, or nothing does.
-        assert_eq!(ip(Some("key"), None, false), None);
-        assert_eq!(ip(None, None, true), None);
-        // Before the node is connected, the first address is taken for one of the tailnet's.
-        assert_eq!(ip(None, None, false).as_deref(), Some("studio.local"));
-    }
-
     /// A node that never gets its netmap, so a look on its Tailnet finds nothing.
     async fn unconnected_node() -> Arc<Tailnet> {
         let state = format!(
@@ -562,6 +541,18 @@ mod tests {
             pinnace_core::tailnet::generate_machine_key(),
         );
         Tailnet::resume(state).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_node_not_connected_yet_takes_a_tailscale_address_for_a_peers() {
+        let node = unconnected_node().await;
+        let way = |key: Option<&str>, hosts: &[&str]| {
+            let addresses = hosts.iter().map(|&host| SavedAddress { host: host.into(), port: PORT }).collect();
+            node.clone().way_to(key.map(Into::into), addresses).map(|way| way.ip)
+        };
+        assert_eq!(way(None, &["studio.local", "100.64.0.10"]), Some(Some("100.64.0.10".into())));
+        assert_eq!(way(Some("key"), &["studio.local"]), Some(None));
+        assert_eq!(way(None, &["studio.local", "100.128.0.1"]), None);
     }
 
     /// An app looks at the addresses as it launches, before its node is up, and silent ones keep that look going.

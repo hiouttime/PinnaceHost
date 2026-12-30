@@ -496,15 +496,15 @@ impl DeviceList {
                     }
                     continue;
                 };
-                let device = &mut devices[index];
+                let id = devices[index].id.clone();
+                self.pin(contents, host.key, host.machine, &id);
+                let Some(device) = contents.find_mut(&id) else { continue };
                 let replaces = replaces_addresses && host.online && !device.custom_addresses;
                 if !addresses.is_empty() && (device.addresses.is_empty() || replaces) {
                     device.addresses = addresses;
                 }
                 device.mac_name = given(&host.name).or(device.mac_name.take());
                 device.kind = device.kind.or(host.kind);
-                let id = device.id.clone();
-                self.pin(contents, host.key, host.machine, &id);
             }
         });
     }
@@ -586,6 +586,11 @@ impl DeviceList {
             device.absorb(contents.devices.remove(other));
         }
         contents.deleted.remove(&key);
+        // The Tailnet finds it by its key from now on. An address the person typed stays: Tailscale's own app may be
+        // what reaches it there.
+        if !device.custom_addresses {
+            device.addresses.retain(|address| !address.is_on_tailnet());
+        }
         device.hint_key = None;
         device.host_key = Some(key);
         contents.devices.insert(index, device);
@@ -721,6 +726,19 @@ mod tests {
         assert_eq!(devices[1].addresses, [at("mine")]);
         assert_eq!(devices[2].host_key.as_deref(), Some("u"));
         assert_eq!(devices.len(), 3);
+    }
+
+    #[test]
+    fn a_paired_host_keeps_its_lan_address_instead_of_its_tailnet_one() {
+        let typed = SavedDevice { custom_addresses: true, ..device("typed", "100.64.0.2", None) };
+        let (list, _) = list(vec![device("found", "100.64.0.1", None), typed, device("lan", "100.128.0.1", None)]);
+        list.set_host_key("f".into(), "found".into());
+        list.set_host_key("t".into(), "typed".into());
+        list.set_host_key("l".into(), "lan".into());
+        let addresses = || list.devices().into_iter().map(|device| device.addresses).collect::<Vec<_>>();
+        assert_eq!(addresses(), [vec![], vec![at("100.64.0.2")], vec![at("100.128.0.1")]]);
+        list.add_account_hosts(vec![host("f", "", &["192.168.1.9"]), host("t", "", &["192.168.1.8"])], false);
+        assert_eq!(addresses(), [vec![at("192.168.1.9")], vec![at("100.64.0.2")], vec![at("100.128.0.1")]]);
     }
 
     #[test]

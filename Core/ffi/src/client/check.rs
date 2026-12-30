@@ -114,8 +114,9 @@ async fn local_host_key_on(identity: Arc<Identity>, port: u16) -> Option<String>
 
 #[uniffi::export]
 impl Tailnet {
-    /// The Pinnace hosts currently reachable on `:5988` among the tailnet's candidate peers, by their address on the
-    /// tailnet. Verified peers stand for `HOST_REVERIFY_AFTER` while the tailnet still lists them, and are re-checked
+    /// The Pinnace hosts currently reachable on `:5988` among the tailnet's candidate peers, each with its address on our
+    /// own network once the tailnet has reached it there. Its address on the tailnet isn't one of them: the node finds it
+    /// by its key. Verified peers stand for `HOST_REVERIFY_AFTER` while the tailnet still lists them, and are re-checked
     /// after so a host app that quit leaves the online list.
     pub async fn account_hosts(self: Arc<Self>, identity: Arc<Identity>) -> Vec<AccountHost> {
         let (to_probe, stale_ips): (Vec<(TailnetPeer, u32)>, HashSet<String>) = {
@@ -141,16 +142,22 @@ impl Tailnet {
             let (node, identity) = (node.clone(), identity.clone());
             async move {
                 let relay = tailnet_relay(node, &peer.ip, identity)?;
-                within_deadline(&relay, timeout_ms, account_host(&relay, &peer)).await
+                let host = within_deadline(&relay, timeout_ms, account_host(&relay, &peer)).await?;
+                Some((peer.ip, host))
             }
         }))
         .await;
         let now = Instant::now();
-        let answered_ips: HashSet<String> = found.iter().flat_map(|host| host.addresses.clone()).collect();
+        let answered_ips: HashSet<String> = found.iter().map(|(ip, _)| ip.clone()).collect();
         let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
         let live_peers: HashSet<String> = self.node.peers().into_iter().map(|peer| peer.ip).collect();
         hosts.retain(|ip, _| live_peers.contains(ip) && (!stale_ips.contains(ip) || answered_ips.contains(ip)));
-        hosts.extend(found.into_iter().map(|host| (host.addresses[0].clone(), (now, host))));
+        hosts.extend(found.into_iter().map(|(ip, host)| (ip, (now, host))));
+        for (ip, (_, host)) in hosts.iter_mut() {
+            if let Some(lan) = self.node.lan_ip(ip) {
+                host.addresses = vec![lan.to_string()];
+            }
+        }
         hosts.values().map(|(_, host)| host.clone()).collect()
     }
 
@@ -244,7 +251,7 @@ async fn account_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<Account
         }
         _ => return None,
     };
-    Some(AccountHost { key, name, addresses: vec![peer.ip.clone()], kind: Some(kind), machine: None, online: true })
+    Some(AccountHost { key, name, addresses: Vec::new(), kind: Some(kind), machine: None, online: true })
 }
 
 async fn pairing_host(relay: &RelayClient, peer: &TailnetPeer) -> Option<NearbyHost> {
@@ -336,6 +343,7 @@ mod tests {
             same_user: true,
             online: true,
             is_pinnace: false,
+            host_key: None,
         });
         let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let mut found = probe_all(peers.collect(), |peer| {

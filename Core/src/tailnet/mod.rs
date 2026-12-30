@@ -24,7 +24,7 @@ mod wireguard;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
@@ -147,6 +147,8 @@ pub struct TailnetPeer {
     pub same_user: bool,
     pub online: bool,
     pub is_pinnace: bool,
+    /// The key of the host last found there.
+    pub host_key: Option<String>,
 }
 
 struct OverlayState {
@@ -324,6 +326,12 @@ impl TailnetNode {
         peers_from_overlay(&st)
     }
 
+    /// Where the peer at `ip` answers on our own network, while it does.
+    pub fn lan_ip(&self, ip: &str) -> Option<Ipv4Addr> {
+        let st = self.lock_overlay();
+        st.peers.get(st.by_ip.get(&ip.parse().ok()?)?)?.lan_ip()
+    }
+
     /// Whether `ip` belongs to a known peer in the current Tailnet NetMap.
     pub fn has_peer_ip(&self, ip: &str) -> bool {
         ip.trim()
@@ -417,7 +425,9 @@ fn peers_from_overlay(st: &OverlayState) -> Vec<TailnetPeer> {
             let same_user = st.self_user_id != 0 && slot.info.user_id == st.self_user_id;
             let online = slot.info.online == Some(true);
             let is_pinnace = is_pinnace_peer(&slot.info);
-            Some(TailnetPeer { ip, name, os: slot.info.os.clone(), same_user, online, is_pinnace })
+            let hosts = &st.persisted.host_peers;
+            let host_key = hosts.iter().find(|(_, at)| Some(**at) == slot.info.primary_ip()).map(|(key, _)| key.clone());
+            Some(TailnetPeer { ip, name, os: slot.info.os.clone(), same_user, online, is_pinnace, host_key })
         })
         .collect();
     list.sort_by_cached_key(|peer| {

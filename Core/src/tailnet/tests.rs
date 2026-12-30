@@ -198,6 +198,7 @@ async fn quic_session_runs_over_tailnet_derp_and_wireguard_and_finds_the_host_ag
             same_user: true,
             online: true,
             is_pinnace: true,
+            host_key: None,
         }]
     );
     assert!(phone_node.has_peer_ip("100.64.0.10"));
@@ -242,6 +243,7 @@ async fn quic_session_runs_over_tailnet_derp_and_wireguard_and_finds_the_host_ag
         phone_node.lock_overlay().persisted.host_peers.get(&host_key).copied(),
         Some(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10)))
     );
+    assert_eq!(phone_node.peers()[0].host_key.as_ref(), Some(&host_key));
     assert!(status_rx.has_changed().unwrap());
     assert_eq!(client_conn.peer_key(), host_key);
     assert_eq!(client_conn.path_kind(), PathKind::Relayed);
