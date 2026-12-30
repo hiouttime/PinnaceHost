@@ -3,7 +3,6 @@ import CoreAudio
 import Foundation
 import OSLog
 import PinnaceHostKit
-import Synchronization
 
 nonisolated private let log = Logger.host("Microphone")
 
@@ -193,83 +192,80 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
   }
 }
 
-/// Decodes the phone's Opus packets, 480 samples of 48 kHz mono each, and plays them into the driver's feed. Packets
-/// come in bursts over the network, so it starts playing once 40 ms wait, and again after the queue runs dry; beyond
-/// 150 ms queued, packets are dropped, which bounds the delay apps hear. Confined to the feed's queue; only the atomic
-/// `queued` is touched from the player's own thread.
-nonisolated private final class MicrophonePlayer: @unchecked Sendable {
-  private static let prebuffer = 4
-  private static let limit = 15
-
-  private let engine = AVAudioEngine()
-  private let player = AVAudioPlayerNode()
+/// Plays the phone's Opus packets, 480 samples of 48 kHz mono each, into the driver's feed, whose only format is the one
+/// they decode to. Confined to the feed's queue; Core Audio takes the samples on a thread of its own.
+nonisolated private final class MicrophonePlayer {
+  private let feed: AudioObjectID
   private let opus: AVAudioFormat
-  private let pcm = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
   private let decoder: AVAudioConverter
-  /// Packets handed to the player and not yet rendered.
-  private let queued = Atomic<Int>(0)
-  /// Packets held back after the queue ran dry, until there are enough to ride out the next burst.
-  private var waiting: [AVAudioPCMBuffer] = []
+  private let decoded: AVAudioPCMBuffer
+  private let samples = OSAllocatedUnfairLock(initialState: SampleQueue())
+  private var output: AudioDeviceIOProcID?
 
   init?(feed: AudioObjectID) {
     var description = AudioStreamBasicDescription(
       mSampleRate: 48000, mFormatID: kAudioFormatOpus, mFormatFlags: 0, mBytesPerPacket: 0, mFramesPerPacket: 480,
       mBytesPerFrame: 0, mChannelsPerFrame: 1, mBitsPerChannel: 0, mReserved: 0)
-    var feed = feed
     guard let opus = AVAudioFormat(streamDescription: &description),
+      let pcm = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1),
       let decoder = AVAudioConverter(from: opus, to: pcm),
-      let output = engine.outputNode.audioUnit,
-      AudioUnitSetProperty(
-        output, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &feed,
-        UInt32(MemoryLayout<AudioObjectID>.size)) == noErr
+      let decoded = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 480)
     else { return nil }
+    self.feed = feed
     self.opus = opus
     self.decoder = decoder
-    engine.attach(player)
-    engine.connect(player, to: engine.mainMixerNode, format: pcm)
-    engine.prepare()
-    guard (try? engine.start()) != nil else { return nil }
-    player.play()
+    self.decoded = decoded
+    let created = AudioDeviceCreateIOProcIDWithBlock(&output, feed, nil) { [samples] _, _, _, buffers, _ in
+      samples.withLockUnchecked { $0.take(into: UnsafeMutableBufferPointer(buffers.pointee.mBuffers)) }
+    }
+    guard created == noErr, AudioDeviceStart(feed, output) == noErr else { return nil }
   }
 
   deinit {
-    player.stop()
-    engine.stop()
+    guard let output else { return }
+    AudioDeviceStop(feed, output)
+    AudioDeviceDestroyIOProcID(feed, output)
   }
 
   func play(_ payload: Data) {
-    guard !payload.isEmpty, let buffer = decode(payload) else { return }
-    let pending = queued.load(ordering: .relaxed)
-    guard pending < Self.limit else { return }
-    waiting.append(buffer)
-    guard pending > 0 || waiting.count >= Self.prebuffer else { return }
-    waiting.forEach { buffer in
-      queued.add(1, ordering: .relaxed)
-      player.scheduleBuffer(buffer, completionCallbackType: .dataRendered) { [weak self] _ in
-        self?.queued.subtract(1, ordering: .relaxed)
-      }
-    }
-    waiting = []
-  }
-
-  private func decode(_ payload: Data) -> AVAudioPCMBuffer? {
+    guard !payload.isEmpty else { return }
     let packet = AVAudioCompressedBuffer(format: opus, packetCapacity: 1, maximumPacketSize: payload.count)
     payload.withUnsafeBytes { packet.data.copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
     packet.byteLength = UInt32(payload.count)
     packet.packetCount = 1
     packet.packetDescriptions?.pointee = AudioStreamPacketDescription(
       mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(payload.count))
-    guard let buffer = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 480) else { return nil }
-    var supplied = false
-    let status = decoder.convert(to: buffer, error: nil) { _, inputStatus in
-      guard !supplied else {
-        inputStatus.pointee = .noDataNow
-        return nil
-      }
-      supplied = true
-      inputStatus.pointee = .haveData
-      return packet
+    var input: AVAudioCompressedBuffer? = packet
+    let status = decoder.convert(to: decoded, error: nil) { _, status in
+      defer { input = nil }
+      status.pointee = input == nil ? .noDataNow : .haveData
+      return input
     }
-    return status != .error && buffer.frameLength > 0 ? buffer : nil
+    guard status != .error else { return }
+    samples.withLockUnchecked {
+      $0.add(UnsafeBufferPointer(start: decoded.floatChannelData![0], count: Int(decoded.frameLength)))
+    }
+  }
+}
+
+/// Decoded samples waiting for the feed. Packets come in bursts over the network, so the samples are held until there
+/// are 40 ms of them, and again after they run out; once 150 ms wait, more are dropped, which bounds the delay apps hear.
+nonisolated private struct SampleQueue {
+  private var samples: [Float] = []
+  private var isPlaying = false
+
+  mutating func add(_ new: UnsafeBufferPointer<Float>) {
+    guard samples.count < 7200 else { return }
+    samples += new
+    isPlaying = isPlaying || samples.count >= 1920
+  }
+
+  /// Fills `buffer`, which Core Audio hands over silent, as far as the samples go.
+  mutating func take(into buffer: UnsafeMutableBufferPointer<Float>) {
+    guard isPlaying else { return }
+    let count = min(samples.count, buffer.count)
+    _ = buffer.update(fromContentsOf: samples[..<count])
+    samples.removeFirst(count)
+    isPlaying = count == buffer.count
   }
 }
