@@ -1,8 +1,8 @@
 // The welcome guide, a window of its own laid out as Windows 11's Settings: the steps down the left, any of them a
 // click away, and the selected one's page on the right with Back and Continue under it. It walks someone at the PC
 // through what the host needs before a phone can use it: the welcome; installing, which on Windows an administrator
-// allows, the system service and the virtual display driver; how phones find it; and adding the first one, with
-// opening at startup and keeping up to date. Opened at launch until finished once, and again from the tray icon's menu.
+// allows, the system service and the drivers; how phones find it; and adding the first one, with opening at startup and
+// keeping up to date. Opened at launch until finished once, and again from the tray icon's menu.
 
 import { Button, CheckBox, ScrollView, Spinner } from "std-widgets.slint";
 import {
@@ -253,9 +253,9 @@ component Welcome inherits Page {
 }
 
 // Everything Windows asks an administrator to allow (UAC), here and nowhere later: the host, as the system service,
-// and the virtual display driver with it, both of which the guide goes no further without, installed by the footer's
-// Install in one prompt, which installs whichever failed when pressed again. Installed, the host restarts as the
-// system service's, which opens this guide again on this page. What it does without comes last.
+// and the drivers with it, installed by the footer's Install in one prompt, which installs whichever failed when
+// pressed again. Installed, the host restarts as the system service's, which opens this guide again on this page. The
+// guide goes on without the microphone's driver, whose row then installs it.
 component Install inherits Page {
     title: Words.t("installTitle");
     detail: Words.t("installDetail");
@@ -281,6 +281,11 @@ component Install inherits Page {
             }
         }
     }
+    Card {
+        MicrophoneRow {
+            installs: Host.service.done && Host.display.done;
+        }
+    }
     // Where it goes, which the person may change until it is installed.
     Card {
         Row {
@@ -294,12 +299,6 @@ component Install inherits Page {
                 }
             }
         }
-    }
-    Section {
-        text: Words.t("optional");
-    }
-    Card {
-        MicrophoneRow { }
     }
 }
 
@@ -682,9 +681,9 @@ export component Guide inherits Window {
                             min-width: 96px;
                             enabled: root.step != 1 || !(Host.service.busy || Host.display.busy);
                             clicked => {
-                                // The service's own host has only the driver left to install.
+                                // The service's own host has only the drivers left to install.
                                 if root.to-install && Host.service.done {
-                                    Host.enable-display();
+                                    Host.enable-drivers();
                                     return;
                                 }
                                 if root.to-install {

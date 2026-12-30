@@ -84,8 +84,6 @@ pub const QUIT: PCWSTR = w!("Local\\PinnaceHostQuit");
 const GUIDE: (f32, f32) = (800.0, 592.0);
 /// The page on making punching from afar work, a placeholder until it is written, as the Mac's.
 const NAT_HELP: &str = "https://pinnace.app/help/network";
-/// Where VB-CABLE comes from, one of the loopback pairs a device's microphone reaches apps through (`microphone.rs`).
-const VIRTUAL_CABLE: &str = "https://vb-audio.com/Cable/";
 /// Where phones download the client.
 const DOWNLOAD: &str = "https://pinnace.app";
 
@@ -136,14 +134,14 @@ struct App {
     addresses: RefCell<Vec<String>>,
     /// The addresses the person keeps from phones (the local network's unchecked ones).
     hidden: RefCell<Vec<String>>,
-    /// The input this PC's apps hear a device's microphone from; none without a loopback pair.
-    microphone: RefCell<Option<String>>,
-    /// When the addresses, the microphone and the virtual display were last looked at; none to look at them now.
+    /// When the addresses and the drivers were last looked at; none to look at them now.
     looked_at: Cell<Option<Instant>>,
     display_installed: Cell<bool>,
     /// The virtual display's driver is in but turned off, which this host can't change without an administrator.
     display_needs_admin: Cell<bool>,
-    display_install: Cell<Install>,
+    /// There is a virtual USB controller to plug the microphone into.
+    microphone_installed: Cell<bool>,
+    drivers_install: Cell<Install>,
     /// How this network treats punching from afar, as last probed; none while a probe runs.
     nat: Cell<Option<NatKind>>,
     /// The system service is installed: always, for the service's own host.
@@ -270,11 +268,11 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
         ticker: Timer::default(),
         addresses: RefCell::default(),
         hidden: RefCell::new(advertise::hidden()),
-        microphone: RefCell::default(),
         looked_at: Cell::new(None),
         display_installed: Cell::new(false),
         display_needs_admin: Cell::new(false),
-        display_install: Cell::default(),
+        microphone_installed: Cell::new(false),
+        drivers_install: Cell::default(),
         nat: Cell::new(Some(NatKind::Unknown)),
         service_installed: Cell::new(crate::system::is_agent() || crate::service::is_installed()),
         service_install: Cell::default(),
@@ -437,7 +435,6 @@ fn wire(host: &Host, words: &Words, app: &App) {
     host.on_set_pays_for_workers(|pays| act(move |_| crate::remote::set_pays_for_workers(pays)));
     host.on_probe(|| act(probe_nat));
     host.on_nat_help(|| open_page(NAT_HELP));
-    host.on_get_virtual_cable(|| open_page(VIRTUAL_CABLE));
     host.on_toggle_pairing(|| {
         act(|app| {
             let trust = &app.panel.trust;
@@ -453,7 +450,7 @@ fn wire(host: &Host, words: &Words, app: &App) {
             app.panel.trust.remove(&key);
         })
     });
-    host.on_enable_display(|| act(install_display_driver));
+    host.on_enable_drivers(|| act(install_drivers));
     host.on_enable_service(|| act(install_service));
     host.on_choose_install_folder(|| act(choose_install_folder));
     host.on_set_automatic_updates(|on| act(move |_| crate::updater::set_automatic(on)));
@@ -499,12 +496,12 @@ fn act_on_updater(action: impl FnOnce(&Updater) + Send + 'static) {
 fn refresh(app: &App) {
     if app.looked_at.get().is_none_or(|at| at.elapsed() >= LOOK_AGAIN) {
         *app.addresses.borrow_mut() = advertise::addresses();
-        *app.microphone.borrow_mut() = crate::microphone::input();
         let installed = crate::vdisplay::adapter_installed();
         app.display_installed.set(installed);
         app.display_needs_admin.set(
             installed && crate::vdisplay::adapter_disabled_now() && !crate::system::is_elevated(),
         );
+        app.microphone_installed.set(crate::microphone::is_installed());
         app.looked_at.set(Some(Instant::now()));
     }
     let (lan, addresses) = lan_row(app);
@@ -785,19 +782,18 @@ pub fn kind_name(kind: DeviceKind) -> &'static str {
 /// Settings' rows: the virtual display; the system service, which reaches the lock screen and UAC prompts; and the
 /// microphone.
 fn setting_rows(app: &App) -> [Setting; 3] {
-    let installed = app.display_installed.get();
-    let display = Setting {
+    let driver = |installed: bool| Setting {
         done: installed,
-        // Installing the service puts the driver in too.
-        busy: app.display_install.get() == Install::Busy || app.service_install.get() == Install::Busy,
-        note: match () {
-            _ if app.display_install.get() == Install::Failed && !installed => t(T::DisplayInstallFailed),
-            _ if app.display_needs_admin.get() => t(T::DisplayNeedsAdmin),
-            _ => "",
-        }
-        .into(),
+        // Installing the service puts the drivers in too.
+        busy: app.drivers_install.get() == Install::Busy || app.service_install.get() == Install::Busy,
+        note: if app.drivers_install.get() == Install::Failed && !installed { t(T::DriverInstallFailed) } else { "" }
+            .into(),
         ..Default::default()
     };
+    let mut display = driver(app.display_installed.get());
+    if app.display_needs_admin.get() {
+        display.note = t(T::DisplayNeedsAdmin).into();
+    }
 
     let installed = app.service_installed.get();
     let service = Setting {
@@ -811,14 +807,7 @@ fn setting_rows(app: &App) -> [Setting; 3] {
         .into(),
         note: if app.service_install.get() == Install::Failed && !installed { t(T::NeedsApproval) } else { "" }.into(),
     };
-
-    let input = app.microphone.borrow();
-    let microphone = Setting {
-        done: input.is_some(),
-        detail: input.as_ref().map_or_else(|| t(T::MicrophoneOff).into(), |input| tf(T::MicrophoneOn, input).into()),
-        ..Default::default()
-    };
-    [display, service, microphone]
+    [display, service, driver(app.microphone_installed.get())]
 }
 
 /// Puts `rows` in `model`, changing only the rows that differ while their count stays, so that what shows them stays
@@ -1286,12 +1275,12 @@ fn install_service(app: &App) {
     });
 }
 
-/// Installs the virtual display driver this host carries; driver.log says why it failed.
-fn install_display_driver(app: &App) {
-    app.display_install.set(Install::Busy);
-    as_administrator("--install-display-driver".into(), "the virtual display driver", |app, installed| {
-        app.display_install.set(if installed { Install::Idle } else { Install::Failed });
-        // Whether the driver is in is looked at again now, not when it would be next.
+/// Installs the drivers this host carries; driver.log says why one failed.
+fn install_drivers(app: &App) {
+    app.drivers_install.set(Install::Busy);
+    as_administrator("--install-drivers".into(), "the drivers", |app, installed| {
+        app.drivers_install.set(if installed { Install::Idle } else { Install::Failed });
+        // Whether each is in is looked at again now, not when it would be next.
         app.looked_at.set(None);
     });
 }

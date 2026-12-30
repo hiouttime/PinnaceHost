@@ -1,2 +1,2 @@
-# The virtual display driver's catalog holds each file's exact hash: a changed line ending makes it uninstallable.
+# A driver's catalog holds each file's exact hash: a changed line ending makes the driver uninstallable.
 Windows/drivers/** binary

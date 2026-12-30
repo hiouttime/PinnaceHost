@@ -42,7 +42,7 @@ pub struct Session {
     full_chroma: bool,
     /// Whether the device takes Opus, the only sound this host sends: AAC-ELD has no encoder on Windows.
     opus: bool,
-    /// Whether the device has a microphone to give, and this PC a loopback pair to play it into.
+    /// Whether the device has a microphone to give, and this PC the controller to plug it into.
     gives_microphone: bool,
     operating: bool,
     streamer: Option<Streamer>,
@@ -97,7 +97,7 @@ impl Session {
             video_codec,
             full_chroma,
             opus,
-            gives_microphone: captures.contains(&CaptureSource::Microphone) && crate::microphone::available(),
+            gives_microphone: captures.contains(&CaptureSource::Microphone) && crate::microphone::is_installed(),
             operating: false,
             streamer: None,
             injector: None,
@@ -277,7 +277,7 @@ impl pinnace_host_common::Session for Session {
     fn microphone(&mut self, packet: Vec<u8>, lost: u32) {
         // Sound still on its way after a newer session took the microphone over is dropped there.
         if let Some(microphone) = &self.microphone {
-            microphone.play(packet, lost);
+            microphone.play(&packet, lost);
         }
     }
 

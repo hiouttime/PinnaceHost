@@ -1,5 +1,5 @@
-//! Windows' sounds for a device plugged in and out, kept off while the phone's display comes or goes: Windows takes it
-//! for a monitor being plugged in or out, each time the phone connects, turns or leaves.
+//! Windows' sounds for a device plugged in and out, kept off while the phone's display or microphone comes or goes:
+//! Windows takes them for hardware being plugged in or out, each time the phone connects, turns or leaves.
 //!
 //! Windows looks each sound up in the user's sound scheme as it plays it, so they are emptied there for a few seconds,
 //! and every other sound plays on. What they were is kept beside them, as the host may be ended meanwhile: they are
@@ -27,7 +27,7 @@ const SOUND: PCWSTR = PCWSTR::null();
 /// The value that keeps a sound's file while the sound is off.
 const KEPT: PCWSTR = w!("PinnaceHost");
 
-/// How long the sounds stay off after a display came or went: Windows plays them a third of a second on, later on a
+/// How long the sounds stay off after a device came or went: Windows plays them a third of a second on, later on a
 /// busy PC.
 pub const LASTS: Duration = Duration::from_secs(3);
 
@@ -38,7 +38,7 @@ fn off_until() -> MutexGuard<'static, Option<Instant>> {
     OFF_UNTIL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Keeps the sounds off for the next few seconds: called just before a display comes or goes.
+/// Keeps the sounds off for the next few seconds: called just before a device comes or goes.
 pub fn hush() {
     let mut off_until = off_until();
     match user_registry() {

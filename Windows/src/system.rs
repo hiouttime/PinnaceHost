@@ -51,6 +51,10 @@ pub fn user_app_data() -> Option<PathBuf> {
     known_folder(&FOLDERID_RoamingAppData, user.as_deref().copied())
 }
 
+pub fn windows_folder() -> PathBuf {
+    std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
 /// A folder Windows knows by `id`, as Program Files: `user`'s, or this process's own user's.
 pub fn known_folder(id: &windows::core::GUID, user: Option<HANDLE>) -> Option<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
@@ -351,8 +355,7 @@ pub fn open_for_user(target: &str) -> Result<(), String> {
 }
 
 fn open_as_console_user(target: &str) -> windows::core::Result<()> {
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let explorer = root.join("explorer.exe");
+    let explorer = windows_folder().join("explorer.exe");
     let command = format!("\"{}\" \"{target}\"", explorer.display());
     start_as(*console_user()?, &explorer, &command, PROCESS_CREATION_FLAGS(0), None)?;
     Ok(())

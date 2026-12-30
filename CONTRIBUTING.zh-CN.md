@@ -34,7 +34,7 @@ Core/protocol/ (pinnace-protocol)
 Core/host/ (pinnace-host-common)
   │   所有主机共用的连接、配对与会话 · 信任 · 隐私遮罩规则 · Opus 音频
   │   跨平台 AgentHub 与官方编程智能体适配器 (agents/)
-  ├──► Windows/   Rust + Slint 托盘/引导界面 + SudoVDA 虚拟显示器驱动
+  ├──► Windows/   Rust + Slint 托盘/引导界面 + SudoVDA 虚拟显示器驱动与 usbip-win2 虚拟 USB 控制器驱动
   ├──► Android/   Rust 主机守护进程 + Jetpack Compose APK/输入法 + app_process Java 平台服务
   ▼
 Core/ffi/ (pinnace-ffi — UniFFI 绑定)
@@ -63,7 +63,7 @@ Mac/                          macOS 服务端
   PinnaceMic/                 CoreAudio 虚拟麦克风插件（含免安装独立测试工具 Harness/）
   Config/  scripts/           构建配置与 entitlements；install.sh、package.sh、check-mic-driver.sh、
                               forget-displays.swift、check-localization.py
-Windows/                      Windows 服务端（Rust + Slint 界面）、SudoVDA 虚拟显示器驱动、网络测试探针 probe/
+Windows/                      Windows 服务端（Rust + Slint 界面）、SudoVDA 与 usbip-win2 驱动、网络测试探针 probe/
 Android/                      Android 服务端 Gradle 工程：app/（Compose + 输入法）、core/（Rust）、platform/（app_process）
 ```
 
@@ -112,7 +112,7 @@ cd Windows
 cargo build --release
 ```
 
-在编译或运行环境变量中设置 `PINNACE_CLOUDFLARE_CLIENT_ID` 可开启 Cloudflare 登录。虚拟显示器依赖 `Windows/drivers/sudovda/` 下的 SudoVDA 驱动；未安装该驱动时直接采集物理显示器。
+在编译或运行环境变量中设置 `PINNACE_CLOUDFLARE_CLIENT_ID` 可开启 Cloudflare 登录。虚拟显示器依赖 `Windows/drivers/sudovda/` 下的 SudoVDA 驱动；未安装该驱动时直接采集物理显示器。设备的麦克风是一个模拟的 USB 麦克风，接在 `Windows/drivers/usbip/` 的虚拟 USB 控制器上；没有它，主机就不提供麦克风。`--install-drivers` 会安装这两个驱动（需要管理员）。
 
 ### Android
 

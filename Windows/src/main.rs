@@ -81,8 +81,8 @@ enum Mode {
     /// Putting the host in place and registering its service (`install`), as the guide and updates do.
     Install,
     Uninstall,
-    InstallDisplayDriver,
-    UninstallDisplayDriver,
+    InstallDrivers,
+    UninstallDrivers,
     /// `pinnace-host://enable` and `disable`, from another app's switch for remote control (`open` runs as `Host`).
     Enable,
     Disable,
@@ -150,8 +150,8 @@ fn options() -> anyhow::Result<Options> {
             }
             install::BUNDLED => options.bundled = true,
             install::UNINSTALL => options.mode = Mode::Uninstall,
-            "--install-display-driver" => options.mode = Mode::InstallDisplayDriver,
-            "--uninstall-display-driver" => options.mode = Mode::UninstallDisplayDriver,
+            "--install-drivers" => options.mode = Mode::InstallDrivers,
+            "--uninstall-drivers" => options.mode = Mode::UninstallDrivers,
             "--console" => options.console = true,
             service::IN_BACKGROUND => options.background = true,
             updater::UPDATED => options.updated = true,
@@ -179,7 +179,7 @@ fn options() -> anyhow::Result<Options> {
             }
             "-h" | "--help" => {
                 println!(
-                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --version        print this host's version\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install [FOLDER]  install this program in FOLDER, or where it is installed already, else Program Files, as a system service, which reaches the lock screen and UAC prompts, with the virtual display driver and a Windows Firewall rule that lets devices in (as administrator)\n  --uninstall    remove it, the virtual display driver and the firewall rule included\n  --install-display-driver    install the virtual display driver this host carries (as administrator)\n  --uninstall-display-driver  remove the virtual display driver (as administrator)\n\nIn a console:\n{HELP}"
+                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --version        print this host's version\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install [FOLDER]  install this program in FOLDER, or where it is installed already, else Program Files, as a system service, which reaches the lock screen and UAC prompts, with the drivers of the virtual display and the microphone and a Windows Firewall rule that lets devices in (as administrator)\n  --uninstall    remove it, the drivers and the firewall rule included\n  --install-drivers    install the drivers this host carries, the virtual display's and the microphone's (as administrator)\n  --uninstall-drivers  remove them (as administrator)\n\nIn a console:\n{HELP}"
                 );
                 std::process::exit(0);
             }
@@ -235,7 +235,7 @@ fn main() -> anyhow::Result<()> {
     let log_name = match options.mode {
         Mode::Service => "service",
         Mode::Install | Mode::Uninstall => "install",
-        Mode::InstallDisplayDriver | Mode::UninstallDisplayDriver => "driver",
+        Mode::InstallDrivers | Mode::UninstallDrivers => "driver",
         _ => "host",
     };
     let log_file = system::data_dir().join(format!("{log_name}.log"));
@@ -251,8 +251,8 @@ fn main() -> anyhow::Result<()> {
     let done = match options.mode {
         Mode::Install => Some(install::install(options.install_folder.clone(), options.bundled)),
         Mode::Uninstall => Some(install::uninstall()),
-        Mode::InstallDisplayDriver => Some(driver::install()),
-        Mode::UninstallDisplayDriver => Some(driver::uninstall()),
+        Mode::InstallDrivers => Some(driver::install()),
+        Mode::UninstallDrivers => Some(driver::uninstall()),
         Mode::Host | Mode::Agent | Mode::Service | Mode::Enable | Mode::Disable | Mode::Hello | Mode::Apps => None,
     };
     if let Some(done) = done {

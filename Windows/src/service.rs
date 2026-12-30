@@ -25,14 +25,15 @@ use windows::Win32::Security::{
 use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
 use windows::Win32::System::Services::{
     ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
-    OpenSCManagerW, OpenServiceW, QueryServiceStatus, RegisterServiceCtrlHandlerExW, SC_ACTION, SC_ACTION_RESTART,
-    SC_HANDLE, SC_MANAGER_ALL_ACCESS, SC_MANAGER_CONNECT, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN,
-    SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
+    ENUM_SERVICE_TYPE, OpenSCManagerW, OpenServiceW, QueryServiceStatus, RegisterServiceCtrlHandlerExW, SC_ACTION,
+    SC_ACTION_RESTART, SC_HANDLE, SC_MANAGER_ALL_ACCESS, SC_MANAGER_CONNECT, SERVICE_ACCEPT_SESSIONCHANGE,
+    SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
     SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SESSIONCHANGE,
-    SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL,
-    SERVICE_FAILURE_ACTIONSW, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS,
-    SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED,
-    SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
+    SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL,
+    SERVICE_FAILURE_ACTIONSW, SERVICE_KERNEL_DRIVER, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING,
+    SERVICE_START_TYPE, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOP,
+    SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus,
+    StartServiceCtrlDispatcherW, StartServiceW,
 };
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, ResetEvent, TerminateProcess,
@@ -346,7 +347,7 @@ pub fn install(program: &std::path::Path) -> anyhow::Result<()> {
     let display_name = HSTRING::from(DISPLAY_NAME);
     // SAFETY: handles close as they drop; strings and structures outlive the calls that read them.
     unsafe {
-        let service = match open(SERVICE_ALL_ACCESS)? {
+        let service = match open(NAME, SERVICE_ALL_ACCESS)? {
             // Installed before, perhaps from another folder: points it at `program`.
             Some(service) => {
                 ChangeServiceConfigW(
@@ -365,22 +366,7 @@ pub fn install(program: &std::path::Path) -> anyhow::Result<()> {
                 service
             }
             None => {
-                let manager = Managed(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS)?);
-                Managed(CreateServiceW(
-                    manager.0,
-                    &HSTRING::from(NAME),
-                    &display_name,
-                    SERVICE_ALL_ACCESS,
-                    SERVICE_WIN32_OWN_PROCESS,
-                    SERVICE_AUTO_START,
-                    SERVICE_ERROR_NORMAL,
-                    &command,
-                    PCWSTR::null(),
-                    None,
-                    PCWSTR::null(),
-                    PCWSTR::null(),
-                    PCWSTR::null(),
-                )?)
+                create(&HSTRING::from(NAME), &display_name, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, &command)?
             }
         };
         let mut description: Vec<u16> = DESCRIPTION.encode_utf16().chain(Some(0)).collect();
@@ -404,7 +390,7 @@ pub fn install(program: &std::path::Path) -> anyhow::Result<()> {
 
 /// Stops the service, and the host it started with it, waiting until it has. Not installed or not running is fine.
 pub fn stop() -> anyhow::Result<()> {
-    let Some(service) = open(SERVICE_STOP | SERVICE_QUERY_STATUS)? else {
+    let Some(service) = open(NAME, SERVICE_STOP | SERVICE_QUERY_STATUS)? else {
         return Ok(());
     };
     let until = Instant::now() + Duration::from_secs(30);
@@ -426,12 +412,23 @@ pub fn stop() -> anyhow::Result<()> {
 /// Stops the service and removes it. Not installed is fine.
 pub fn uninstall() -> anyhow::Result<()> {
     stop()?;
-    let Some(service) = open(SERVICE_ALL_ACCESS)? else {
+    Ok(delete(NAME)?)
+}
+
+/// Registers the kernel driver at `image`, which Windows loads when a device calls for it.
+pub fn add_driver(name: &str, image: &str) -> windows::core::Result<()> {
+    let name = HSTRING::from(name);
+    create(&name, &name, SERVICE_KERNEL_DRIVER, SERVICE_DEMAND_START, &HSTRING::from(image)).map(drop)
+}
+
+/// Removes the service or driver `name` from Windows' list. Not there is fine.
+pub fn delete(name: &str) -> windows::core::Result<()> {
+    let Some(service) = open(name, SERVICE_ALL_ACCESS)? else {
         return Ok(());
     };
     // SAFETY: a live handle.
     unsafe { DeleteService(service.0)? };
-    log::info!("Removed the system service");
+    log::info!("Removed the service {name}");
     Ok(())
 }
 
@@ -450,15 +447,49 @@ pub fn set_opens_at_startup(on: bool) {
 
 /// Whether the service is installed, which any user may ask.
 pub fn is_installed() -> bool {
-    open(SERVICE_QUERY_STATUS).is_ok_and(|service| service.is_some())
+    exists(NAME)
 }
 
-/// The service, opened for `access`; none when it isn't installed.
-fn open(access: u32) -> windows::core::Result<Option<Managed>> {
+/// Whether Windows knows a service or driver `name`, which any user may ask.
+pub fn exists(name: &str) -> bool {
+    open(name, SERVICE_QUERY_STATUS).is_ok_and(|service| service.is_some())
+}
+
+fn create(
+    name: &HSTRING,
+    display_name: &HSTRING,
+    kind: ENUM_SERVICE_TYPE,
+    start: SERVICE_START_TYPE,
+    command: &HSTRING,
+) -> windows::core::Result<Managed> {
+    // SAFETY: handles close as they drop; the strings outlive the call.
+    unsafe {
+        let manager = Managed(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS)?);
+        CreateServiceW(
+            manager.0,
+            name,
+            display_name,
+            SERVICE_ALL_ACCESS,
+            kind,
+            start,
+            SERVICE_ERROR_NORMAL,
+            command,
+            PCWSTR::null(),
+            None,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+        )
+        .map(Managed)
+    }
+}
+
+/// The service or driver `name`, opened for `access`; none when Windows doesn't know it.
+fn open(name: &str, access: u32) -> windows::core::Result<Option<Managed>> {
     // SAFETY: handles close as they drop.
     unsafe {
         let manager = Managed(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT)?);
-        match OpenServiceW(manager.0, &HSTRING::from(NAME), access) {
+        match OpenServiceW(manager.0, &HSTRING::from(name), access) {
             Ok(service) => Ok(Some(Managed(service))),
             Err(error) if error.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => Ok(None),
             Err(error) => Err(error),

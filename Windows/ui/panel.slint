@@ -361,12 +361,14 @@ component Settings inherits Tab {
                 state: Host.display;
                 installs: true;
                 install => {
-                    Host.enable-display();
+                    Host.enable-drivers();
                 }
             }
         }
         Divider { }
-        MicrophoneRow { }
+        MicrophoneRow {
+            installs: true;
+        }
     }
     Caption {
         padding-top: 6px;

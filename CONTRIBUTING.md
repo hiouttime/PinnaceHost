@@ -34,7 +34,7 @@ Core/protocol/ (pinnace-protocol)
 Core/host/ (pinnace-host-common)
   │   connections, pairing & sessions for every host · trust · privacy cover · Opus audio
   │   cross-platform AgentHub & official coding-agent adapters (agents/)
-  ├──► Windows/   Rust + Slint tray/setup UI + SudoVDA virtual display driver
+  ├──► Windows/   Rust + Slint tray/setup UI + SudoVDA virtual display and usbip-win2 USB controller drivers
   ├──► Android/   Rust host daemon + Jetpack Compose APK/IME + app_process Java service
   ▼
 Core/ffi/ (pinnace-ffi — UniFFI bindings)
@@ -63,7 +63,7 @@ Mac/                          macOS Host
   PinnaceMic/                 CoreAudio virtual microphone plug-in (with standalone test Harness/)
   Config/  scripts/           xcconfigs/entitlements; install.sh, package.sh, check-mic-driver.sh,
                               forget-displays.swift, check-localization.py
-Windows/                      Windows Host in Rust + Slint UI, SudoVDA virtual display driver, network test probe/
+Windows/                      Windows Host in Rust + Slint UI, SudoVDA and usbip-win2 drivers, network test probe/
 Android/                      Android Host Gradle project: app/ (Compose + IME), core/ (Rust), platform/ (app_process)
 ```
 
@@ -112,7 +112,7 @@ cd Windows
 cargo build --release
 ```
 
-Set `PINNACE_CLOUDFLARE_CLIENT_ID` in the build or runtime environment to enable Cloudflare sign-in. Virtual displays use the SudoVDA driver in `Windows/drivers/sudovda/`; without it, the host captures the physical monitor.
+Set `PINNACE_CLOUDFLARE_CLIENT_ID` in the build or runtime environment to enable Cloudflare sign-in. Virtual displays use the SudoVDA driver in `Windows/drivers/sudovda/`; without it, the host captures the physical monitor. The device's microphone is an emulated USB microphone, plugged into the virtual USB controller in `Windows/drivers/usbip/`; without that, the host offers no microphone. `--install-drivers` installs both (as administrator).
 
 ### Android
 

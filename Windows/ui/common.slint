@@ -181,9 +181,8 @@ export global Host {
     callback toggle-pairing;
     callback rename(string, string);
     callback remove(string);
-    callback enable-display;
+    callback enable-drivers;
     callback enable-service;
-    callback get-virtual-cable;
     callback choose-install-folder;
     callback set-automatic-updates(bool);
     callback set-opens-at-startup(bool);
@@ -611,18 +610,18 @@ export component InstallState inherits HorizontalLayout {
     }
 }
 
-// The device's microphone in this PC's apps: the input they pick, or the virtual cable it takes, which its maker gives.
+// The device's microphone in this PC's apps, through a driver of its own.
 export component MicrophoneRow inherits Row {
+    in property <bool> installs;
     glyph: "\u{E720}";
     title: Words.t("virtualMicrophone");
-    detail: Host.microphone.detail;
-    if Host.microphone.done: Done {
-        text: Words.t("installed");
-    }
-    if !Host.microphone.done: Button {
-        text: Words.t("getVirtualCable");
-        clicked => {
-            Host.get-virtual-cable();
+    detail: Words.t("microphoneDetail");
+    note: Host.microphone.note;
+    InstallState {
+        state: Host.microphone;
+        installs: root.installs;
+        install => {
+            Host.enable-drivers();
         }
     }
 }

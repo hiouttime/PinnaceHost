@@ -253,48 +253,6 @@
         }
       }
     },
-    "displayInstallFailed" : {
-      "comment" : "Install step: the virtual display driver didn’t install.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Not installed: Windows asks an administrator to approve it. The log says why."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未能安装：需要在 Windows 弹出的提示中以管理员身份允许，原因见日志。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未能安裝：需要在 Windows 跳出的提示中以系統管理員身分允許，原因請見記錄。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "インストールできませんでした：Windows の確認で管理者として許可する必要があります。理由はログにあります。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не установлен: Windows просит разрешения администратора. Причина — в журнале."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yüklenemedi: Windows bir yöneticinin onayını ister. Nedeni günlükte."
-          }
-        }
-      }
-    },
     "displayNeedsAdmin" : {
       "comment" : "Under the virtual display when the host can’t make displays without an administrator.",
       "extractionState" : "manual",
@@ -333,6 +291,48 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Yönetici olarak çalıştırılması gerekiyor"
+          }
+        }
+      }
+    },
+    "driverInstallFailed" : {
+      "comment" : "Install step and the panel’s settings: a driver didn’t install.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not installed: Windows asks an administrator to approve it. The log says why."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能安装：需要在 Windows 弹出的提示中以管理员身份允许，原因见日志。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能安裝：需要在 Windows 跳出的提示中以系統管理員身分允許，原因請見記錄。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インストールできませんでした：Windows の確認で管理者として許可する必要があります。理由はログにあります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не установлен: Windows просит разрешения администратора. Причина — в журнале."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yüklenemedi: Windows bir yöneticinin onayını ister. Nedeni günlükte."
           }
         }
       }
@@ -631,48 +631,6 @@
         }
       }
     },
-    "getVirtualCable" : {
-      "comment" : "Button on the virtual microphone’s row that opens VB-CABLE’s download page.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Get VB-CABLE"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "获取 VB-CABLE"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "取得 VB-CABLE"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "VB-CABLE を入手"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Скачать VB-CABLE"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "VB-CABLE’ı İndir"
-          }
-        }
-      }
-    },
     "helloMessage" : {
       "comment" : "In Windows Hello’s own prompt on the PC, while the host types in the PIN a device sent.",
       "extractionState" : "manual",
@@ -967,86 +925,44 @@
         }
       }
     },
-    "microphoneOff" : {
-      "comment" : "Virtual microphone row: no virtual audio cable is installed.",
+    "microphoneDetail" : {
+      "comment" : "Virtual microphone row, whether or not its driver is installed: what it is for.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "With VB-CABLE installed, apps on this PC can use your device’s microphone."
+            "value" : "While your device is connected, apps on this PC can use its microphone."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "安装 VB-CABLE 后，这台电脑上的应用可以使用设备的麦克风。"
+            "value" : "设备连接期间，这台电脑上的应用可以使用它的麦克风。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "安裝 VB-CABLE 後，這台電腦上的應用程式可以使用裝置的麥克風。"
+            "value" : "裝置連線期間，這台電腦上的應用程式可以使用它的麥克風。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "VB-CABLE をインストールすると、この PC 上のアプリでデバイスのマイクを使用できます。"
+            "value" : "デバイスの接続中は、この PC 上のアプリでデバイスのマイクを使用できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Если установить VB-CABLE, приложения на этом ПК смогут использовать микрофон устройства."
+            "value" : "Пока устройство подключено, приложения на этом ПК могут использовать его микрофон."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "VB-CABLE yüklendiğinde bu PC’deki uygulamalar cihazınızın mikrofonunu kullanabilir."
-          }
-        }
-      }
-    },
-    "microphoneOn" : {
-      "comment" : "Virtual microphone row: a virtual audio cable is installed. The placeholder is the microphone to pick in an app, as Windows lists it.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "To use your device’s microphone in an app, choose “%1$(name)@” as its microphone."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在应用中选择“%1$(name)@”作为麦克风，即可使用设备的麦克风。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在應用程式中選擇「%1$(name)@」作為麥克風，即可使用裝置的麥克風。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アプリのマイクとして「%1$(name)@」を選択すると、デバイスのマイクを使用できます。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Чтобы использовать микрофон устройства, выберите в приложении микрофон «%1$(name)@»."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cihazınızın mikrofonunu kullanmak için uygulamada mikrofon olarak “%1$(name)@” seçin."
+            "value" : "Cihazınız bağlıyken bu PC’deki uygulamalar cihazınızın mikrofonunu kullanabilir."
           }
         }
       }

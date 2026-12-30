@@ -135,13 +135,13 @@ impl Surroundings for Pc {
 }
 
 /// What this host offers in `hello`: unlocking the screen only from the system service's process, which alone reaches
-/// the lock screen, and the microphone only while a loopback pair is there to play it into.
+/// the lock screen, and the microphone only while there is a virtual USB controller to plug it into.
 fn features() -> Vec<HostFeature> {
     let mut features = vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TextInput, HostFeature::Audio];
     if system::is_agent() {
         features.push(HostFeature::Unlock);
     }
-    if crate::microphone::available() {
+    if crate::microphone::is_installed() {
         features.push(HostFeature::Microphone);
     }
     features

@@ -1,6 +1,6 @@
 # SudoVDA
 
-The virtual display driver the host installs (`src/driver.rs`), an Indirect Display Driver by SudoMaker:
+The virtual display driver the host installs (`src/driver/sudovda.rs`), an Indirect Display Driver by SudoMaker:
 https://github.com/SudoMaker/SudoVDA
 
 `SudoVDA.inf`, `SudoVDA.dll` and `sudovda.cat` are version 1.10.9.289 (DriverVer 07/14/2025), as Apollo 0.4.6 ships

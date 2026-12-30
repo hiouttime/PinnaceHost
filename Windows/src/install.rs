@@ -1,11 +1,11 @@
 //! Installing the host. The program the person downloads installs itself from the guide, Windows asking an
 //! administrator to allow it (`--install [FOLDER]`): it copies itself to the folder the person chose,
-//! `Program Files\Pinnace` unless they chose another, which it lets only administrators change, installs the virtual
-//! display driver (`driver`), lets devices in through Windows Firewall, registers the system service to run it from
-//! there (`service`), and adds it to the Start menu and to Settings › Apps, whose entry records the folder and
-//! uninstalls it (`--uninstall`). An update installs the same way, by the service's own host, once the new program is
-//! in place, naming no folder: it stays where it is. What the host keeps in `%APPDATA%\Pinnace` stays when it is
-//! uninstalled.
+//! `Program Files\Pinnace` unless they chose another, which it lets only administrators change, installs the drivers
+//! of the virtual display and the microphone (`driver`), lets devices in through Windows Firewall, registers the system
+//! service to run it from there (`service`), and adds it to the Start menu and to Settings › Apps, whose entry records
+//! the folder and uninstalls it (`--uninstall`). An update installs the same way, by the service's own host, once the
+//! new program is in place, naming no folder: it stays where it is. What the host keeps in `%APPDATA%\Pinnace` stays
+//! when it is uninstalled.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -46,10 +46,10 @@ const PROGRAM: &str = "PinnaceHost.exe";
 /// Its rule in Windows Firewall.
 const FIREWALL_RULE: &str = "Pinnace Host";
 
-/// Puts this program in `folder`, or where the host is installed already, if it isn't there, installs the virtual
-/// display driver if it isn't, lets devices in through the firewall, and has the service run it. `bundled` marks an
-/// install carried inside a combined desktop installer, hiding the separate Start menu shortcut from the outset. Needs
-/// an administrator.
+/// Puts this program in `folder`, or where the host is installed already, if it isn't there, installs the drivers that
+/// aren't there yet, lets devices in through the firewall, and has the service run it. `bundled` marks an install
+/// carried inside a combined desktop installer, hiding the separate Start menu shortcut from the outset. Needs an
+/// administrator.
 pub fn install(folder: Option<PathBuf>, bundled: bool) -> anyhow::Result<()> {
     let here = std::env::current_exe()?;
     let folder = folder.map_or_else(self::folder, |chosen| within(&chosen));
@@ -81,10 +81,10 @@ pub fn install(folder: Option<PathBuf>, bundled: bool) -> anyhow::Result<()> {
     add_to_apps(&program, hidden)?;
     add_protocol(&program)?;
     sync_shortcut(&program, hidden)?;
-    // Before the service starts the host, which then finds it. Failing, the host still runs, on the PC's monitor, and the
-    // guide offers the driver alone again.
+    // Before the service starts the host, which then finds them. Failing, the host still runs, on the PC's monitor or
+    // without the microphone, and its windows offer the drivers alone again.
     if let Err(error) = crate::driver::install() {
-        log::error!("The virtual display driver isn't installed: {error:#}");
+        log::error!("Not every driver is installed: {error:#}");
     }
     // Before the host listens. Failing, as with the firewall's service turned off, the host still runs.
     if let Err(error) = allow_through_firewall(&program) {
@@ -95,8 +95,8 @@ pub fn install(folder: Option<PathBuf>, bundled: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Removes the service, the virtual display driver, the firewall's rule, the Start menu's shortcut, Settings' entry and
-/// the program, asking an administrator to allow it first, as Settings › Apps starts it as the user.
+/// Removes the service, the drivers, the firewall's rule, the Start menu's shortcut, Settings' entry and the
+/// program, asking an administrator to allow it first, as Settings › Apps starts it as the user.
 pub fn uninstall() -> anyhow::Result<()> {
     if !crate::system::is_elevated() {
         let code = crate::system::run_as_administrator(&std::env::current_exe()?, UNINSTALL)?;
@@ -105,7 +105,7 @@ pub fn uninstall() -> anyhow::Result<()> {
     }
     crate::service::uninstall()?;
     if let Err(error) = crate::driver::uninstall() {
-        log::error!("The virtual display driver stays: {error:#}");
+        log::error!("Not every driver is removed: {error:#}");
     }
     // SAFETY: a plain call.
     if let Err(error) = firewall_rules().and_then(|rules| unsafe { rules.Remove(&BSTR::from(FIREWALL_RULE)) }) {
@@ -123,7 +123,7 @@ pub fn uninstall() -> anyhow::Result<()> {
         let files = [PROGRAM, "PinnaceHost.new.exe", "PinnaceHost.old"]
             .map(|name| format!("\"{}\"", folder.join(name).display()))
             .join(" ");
-        let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let root = crate::system::windows_folder();
         std::process::Command::new(root.join("System32").join("cmd.exe"))
             .raw_arg(format!(
                 "/c ping -n 4 127.0.0.1 > nul & del /f /q {files} 2> nul & rd \"{}\" 2> nul",

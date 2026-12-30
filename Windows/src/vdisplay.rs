@@ -116,8 +116,8 @@ struct ScaleSet {
     scale: i32,
 }
 
-/// The adapter's hardware ID, as its INF installs it.
-const ADAPTER_ID: &str = "root\\sudomaker\\sudovda";
+/// The adapter's hardware ID, as its INF matches it.
+pub const HARDWARE_ID: &str = r"root\sudomaker\sudovda";
 /// How many displays there are or are being made: the adapter is enabled while there are any.
 static IN_USE: Mutex<usize> = Mutex::new(0);
 
@@ -244,7 +244,7 @@ fn adapter_node() -> Option<u32> {
             }
             let units: Vec<u16> = buffer.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
             let ids = String::from_utf16_lossy(&units).to_lowercase();
-            if ids.split('\0').any(|id| id == ADAPTER_ID) {
+            if ids.split('\0').any(|id| id == HARDWARE_ID) {
                 found = Some(device.DevInst);
                 break;
             }
