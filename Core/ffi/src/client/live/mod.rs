@@ -175,7 +175,7 @@ pub enum SessionChange {
     /// The session's display. A `fixed` one is the host's own monitor, which stays as it is: there is no mode, size or
     /// More Content to ask for.
     Display { size: DisplaySize, fixed: bool },
-    /// The display is changing size: the last picture is best held over the stream until `Reshaped`, and for
+    /// The display is changing size or mode: the last picture is best held over the stream until `Reshaped`, and for
     /// `limit_ms` at most.
     Reshaping { limit_ms: u32 },
     /// The display is as it was asked for. `resized` when a picture of its new size is still to come.
@@ -547,12 +547,12 @@ impl LiveSession {
         self.core.launch(StageRequest::ShowWindow { id: window.id }, |apps| apps.show(&window));
     }
 
-    /// Uncovers the stream without waiting any longer for the window being put there.
+    /// Stops waiting for the window being put there, uncovering the stream.
     pub fn stop_waiting(&self) {
         self.core.with(|live| live.apps.stop_waiting());
     }
 
-    /// Uncovers the stream, and takes the window still opening for none this device picked.
+    /// Stops waiting for the window, and takes the one still opening for none this device picked.
     pub fn drop_pick(&self) {
         self.core.with(|live| live.apps.drop_pick());
     }
@@ -733,7 +733,7 @@ impl Core {
         });
     }
 
-    /// Covers the stream for `begin`, until the host answers `request` or too long passes.
+    /// Waits for what `begin` names, until the host answers `request` or too long passes.
     fn launch(self: &Arc<Self>, request: StageRequest, begin: impl FnOnce(&mut Apps)) {
         self.with(|live| {
             begin(&mut live.apps);
@@ -1075,10 +1075,9 @@ impl Live {
         if !self.is_operating() || self.fixed || self.asked == Some(request) {
             return;
         }
-        let resized = self.asked.is_none_or(|asked| asked.size != request.size);
         self.asked = Some(request);
-        // An Android device changes with the mode too, while its own screen stays as it is whatever the area.
-        if if self.traits.has_desktop { resized } else { request.mode != DisplayMode::FullScreen } {
+        // An Android device's own screen stays as it is whatever the area.
+        if self.traits.has_desktop || request.mode != DisplayMode::FullScreen {
             self.awaited = true;
             self.reshape();
         }

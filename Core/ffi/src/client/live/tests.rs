@@ -242,13 +242,21 @@ async fn the_display_follows_the_view_while_this_device_operates_the_host() {
     assert_eq!(request.size.width.0, 1200, "the same view asks for nothing");
     fixture.change(|change| matches!(change, SessionChange::Reshaping { limit_ms: 2_000 }).then_some(())).await;
     host.say(ControlResponse::Display(request.size));
-    fixture.change(|change| matches!(change, SessionChange::Reshaped { .. }).then_some(())).await;
+    fixture.change(|change| matches!(change, SessionChange::Reshaped { resized: true }).then_some(())).await;
+
+    // Another mode is a change of the display too, at the size it has.
+    fixture.session.set_view(SessionView { mode: DisplayMode::Extended, ..view(1200.0) });
+    let extended = DisplayRequest { mode: DisplayMode::Extended, ..request };
+    assert_eq!(fixture.asked(resizes).await, ControlRequest::ResizeDisplay(extended));
+    fixture.change(|change| matches!(change, SessionChange::Reshaping { .. }).then_some(())).await;
+    host.say(ControlResponse::Display(request.size));
+    fixture.change(|change| matches!(change, SessionChange::Reshaped { resized: false }).then_some(())).await;
 
     // Another device sizes the display for itself, and this one sizes it back as it takes over.
     host.say(ControlResponse::Controller { controller: Controller::Other { name: "Tablet".into() }, shows_window: false });
     host.say(ControlResponse::Display(DisplaySize { width: Integer(700), height: Integer(900) }));
     host.say(ControlResponse::Controller { controller: Controller::You {}, shows_window: false });
-    assert_eq!(fixture.asked(resizes).await, ControlRequest::ResizeDisplay(request));
+    assert_eq!(fixture.asked(resizes).await, ControlRequest::ResizeDisplay(extended));
 }
 
 #[tokio::test]

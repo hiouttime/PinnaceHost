@@ -9,10 +9,13 @@ pub struct AppsState {
     /// The frontmost app and its top-level menus.
     #[uniffi(default)]
     pub menu_bar: Option<MenuBar>,
-    /// The app whose window is being put on the display, until it is there; the stream stays covered meanwhile, hiding
-    /// the host's animation.
+    /// The app whose window is being put on the display, until it is there.
     #[uniffi(default)]
     pub launching: Option<String>,
+    /// The stream stays covered until then, hiding how the host brings the window over: only where the display shows one
+    /// window at a time. A desktop shown whole, or an Android device's screen, shows the app open as it does there.
+    #[uniffi(default)]
+    pub covered: bool,
     /// Why `launching` couldn't be put there: the cover stays, saying so, until it is put away.
     #[uniffi(default)]
     pub launch_failure: Option<Failure>,
@@ -103,6 +106,8 @@ impl Apps {
 
     /// Works out what follows from the rest.
     pub fn settle(&mut self, stage: Stage) {
+        self.state.covered = self.state.launching.is_some()
+            && (self.state.launch_failure.is_some() || stage.traits.has_desktop && stage.windowed);
         self.state.shown_window = self.recent.first().copied().filter(|_| self.state.shows_window && !stage.porthole);
         self.state.is_empty = !self.state.shows_window
             && !stage.porthole
@@ -152,13 +157,13 @@ impl Apps {
         self.begin_launch(window.app_name.clone());
     }
 
-    /// Uncovers the stream without waiting for the window any longer.
+    /// Stops waiting for the window, uncovering the stream.
     pub fn stop_waiting(&mut self) {
         self.state.launching = None;
         self.state.launch_failure = None;
     }
 
-    /// Uncovers the stream, and takes the window still opening for none this device picked.
+    /// Stops waiting for the window, and takes the one still opening for none this device picked.
     pub fn drop_pick(&mut self) {
         self.stop_waiting();
         self.pick = None;
@@ -253,9 +258,11 @@ impl Apps {
             }
             StageWindow::LaunchFailed { failure } => {
                 self.pick = None;
-                match self.state.launching {
-                    Some(_) => self.state.launch_failure = Some(failure),
-                    None => self.state.failure = Some(failure),
+                if self.state.covered {
+                    self.state.launch_failure = Some(failure);
+                } else {
+                    self.state.launching = None;
+                    self.state.failure = Some(failure);
                 }
             }
             StageWindow::Awaiting { app_name } => self.begin_launch(app_name),
@@ -286,19 +293,20 @@ mod tests {
     struct Desk {
         apps: Apps,
         traits: HostTraits,
+        windowed: bool,
         tablet: bool,
     }
 
     impl Desk {
         fn new(kind: DeviceKind) -> Self {
-            let mut desk = Desk { apps: Apps::default(), traits: host_traits(Some(kind)), tablet: false };
+            let mut desk = Desk { apps: Apps::default(), traits: host_traits(Some(kind)), windowed: true, tablet: false };
             desk.hear(|apps, _| apps.list(contents(&[1, 2, 3])));
             desk
         }
 
         fn hear(&mut self, change: impl FnOnce(&mut Apps, &HostTraits)) {
             change(&mut self.apps, &self.traits);
-            self.apps.settle(Stage { traits: &self.traits, windowed: true, tablet: self.tablet, porthole: false });
+            self.apps.settle(Stage { traits: &self.traits, windowed: self.windowed, tablet: self.tablet, porthole: false });
         }
 
         fn show(&mut self, id: u32) {
@@ -373,6 +381,25 @@ mod tests {
         desk.hear(|apps, _| apps.stop_waiting());
         desk.hear(|apps, traits| apps.stage(failed, traits));
         assert_eq!(desk.apps.state.failure, Some(Failure::WindowGone {}));
+    }
+
+    #[test]
+    fn only_a_display_of_one_window_is_covered() {
+        for (kind, windowed, covered) in
+            [(DeviceKind::Mac, true, true), (DeviceKind::Mac, false, false), (DeviceKind::Android, true, false)]
+        {
+            let mut desk = Desk::new(kind);
+            desk.windowed = windowed;
+            desk.hear(|apps, _| apps.show(&window(1)));
+            assert_eq!((desk.apps.state.launching.as_deref(), desk.apps.state.covered), (Some("App 1"), covered));
+        }
+        let mut desk = Desk::new(DeviceKind::Mac);
+        desk.windowed = false;
+        desk.hear(|apps, _| apps.show(&window(1)));
+        desk.hear(|apps, traits| apps.stage(StageWindow::LaunchFailed { failure: Failure::WindowGone {} }, traits));
+        let state = &desk.apps.state;
+        assert_eq!((state.launching.as_ref(), state.launch_failure.as_ref()), (None, None));
+        assert_eq!(state.failure, Some(Failure::WindowGone {}), "said over the stream, with no cover to say it");
     }
 
     #[test]
