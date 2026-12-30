@@ -48,7 +48,8 @@ nonisolated final class MacSession: HostSession, @unchecked Sendable {
     streamer = ScreenStreamer(
       displayID: stage.id, area: stage.shownArea, clientScale: options.display.scale, options: options.stream,
       desktop: stage.desktop, fullChromaAllowed: options.fullChroma, hdrAllowed: options.hdr && stage.highDynamicRange,
-      queue: queue, link: link
+      queue: queue, link: link,
+      pointerSet: { [weak model] in Task { @MainActor in model?.pointerShape.check() } }
     )
     files = FileInbox { [link] in link.file(message: $0) }
     let (stream, acts) = AsyncStream.makeStream(of: Act.self)

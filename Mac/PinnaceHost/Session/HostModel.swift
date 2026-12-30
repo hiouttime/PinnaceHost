@@ -26,7 +26,7 @@ final class HostModel {
   private let desk = MacDesk()
   private let pointer = StagePointer()
   /// The pointer's shape, which the operating phone draws: the stream leaves the pointer out.
-  @ObservationIgnored private var pointerShape: PointerShape!
+  @ObservationIgnored private(set) var pointerShape: PointerShape!
   private var keys = KeyInjector()
   /// The display every session shows, made at the size of the first one's phone; the operating session's phone resizes
   /// it.
@@ -59,8 +59,6 @@ final class HostModel {
   /// connection.
   private var spareDisplay: VirtualDisplay?
   private var spareRelease: Task<Void, Never>?
-  /// Where the Mac's pointer was when the first session began, for it to go back to when the last one ends.
-  private var pointerHome: CGPoint?
   /// Whether the screen was locked when the first session began, so it is locked again when the last one ends.
   private var relocks = false
   /// The phone whose dropped session keeps the stage for it to come back to, the Mac unlocked if it was: its key, and the
@@ -239,7 +237,7 @@ final class HostModel {
       throw .Failed(failure: .virtualDisplay)
     }
     if !hasSessions {
-      pointerHome = CGEvent(source: nil)?.location
+      pointer.leaveHome()
       relocks = ScreenLock.isLocked
       startFrontWatch()
     }
@@ -331,12 +329,8 @@ final class HostModel {
     leavingStage = stage
     self.stage = nil
     // Left on the stage, kept as the spare, the pointer would keep the Mac's attention on a display nobody sees: the
-    // menu bar, the Dock and the windows of apps brought up next would go there. A posted move, unlike a warp, also
-    // moves that attention.
-    if let pointerHome, let location = CGEvent(source: nil)?.location, CGDisplayBounds(stage.id).contains(location) {
-      pointer.move(to: pointerHome)
-    }
-    pointerHome = nil
+    // menu bar, the Dock and the windows of apps brought up next would go there.
+    pointer.goHome(from: stage)
     // Under the privacy cover and before the lock, since a locked Mac lists no windows to Accessibility. The focus watch
     // stops first, so a hung app's tree write doesn't hold the windows up; it is awaited after them.
     let releasing = stopFrontWatch()
@@ -468,8 +462,10 @@ final class HostModel {
   /// How long a phone that dropped has to come back before its stage is put away, and the Mac locked if it unlocked it.
   private static let holdTime = Duration.seconds(60)
 
-  /// Covers the Mac's own displays, holds its Dock and a plain keyboard layout, while any session or hold runs.
+  /// Covers the Mac's own displays, holds its Dock and a plain keyboard layout, while any session or hold runs, or leaves
+  /// them in view, sharing the pointer with the Mac's own mouse, beside an extended display.
   private func applyPrivacyScreen() {
+    pointer.share(on: stage)
     desk.apply(
       inUse: hasSessions || leavingStage != nil, stage: stage ?? leavingStage,
       keeping: Set([stage?.id, leavingStage?.id, spareDisplay?.id].compactMap { $0 }), waiting: held != nil

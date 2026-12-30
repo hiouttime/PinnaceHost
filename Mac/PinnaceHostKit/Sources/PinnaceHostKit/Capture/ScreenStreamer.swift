@@ -146,6 +146,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private let frames = SimulatorFrames()
   /// Draws the body around a device's screen, which would hold up `queue`.
   private let drawing = DispatchQueue(label: "PinnaceHost.body", qos: .userInitiated)
+  /// Told on `queue` that an app has set the pointer, which the pictures leave out. Each one looks at the count of it.
+  private let pointerSet: () -> Void
+  private var pointerSeed = CGSCurrentCursorSeed()
 
   public init(
     displayID: CGDirectDisplayID,
@@ -156,7 +159,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     fullChromaAllowed: Bool,
     hdrAllowed: Bool,
     queue: DispatchQueue,
-    link: SessionLink
+    link: SessionLink,
+    pointerSet: @escaping () -> Void
   ) {
     self.displayID = displayID
     self.area = area
@@ -167,6 +171,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     self.hdrAllowed = hdrAllowed && Self.capturesTenBit
     self.queue = queue
     self.link = link
+    self.pointerSet = pointerSet
     rate = RateControl(max: Int64(options.maxBitrate))
     quality = StreamQuality(
       bitrate: Int(rate.bitrate()), fps: 30, fullChroma: false, scale: 1, hdr: false,
@@ -385,6 +390,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     guard !isStopped, device == nil else { return }
     switch type {
     case .screen:
+      let seed = CGSCurrentCursorSeed()
+      if seed != pointerSeed {
+        pointerSeed = seed
+        pointerSet()
+      }
       let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
         as? [[SCStreamFrameInfo: Any]]
       // Frames that only say nothing changed carry no picture.

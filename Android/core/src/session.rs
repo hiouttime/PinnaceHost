@@ -10,8 +10,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use pinnace_host_common::agents::AgentReplySink;
 use pinnace_host_common::{Link, Media, Reply, Start, Tell};
 use pinnace_protocol::codec::{
-    AudioCodec, ControlRequest, ControlResponse, DisplayMode, DisplayRequest, DisplaySize, Failure, InputEvent, Integer,
-    MenuItem, MenuRequest, MenuSource, ReceiverReport, SessionOptions, SessionRole, StageRequest,
+    AudioCodec, Blob, ControlRequest, ControlResponse, DisplayMode, DisplayRequest, DisplaySize, Failure, InputEvent,
+    Integer, MenuItem, MenuRequest, MenuSource, ReceiverReport, SessionOptions, SessionRole, StageRequest,
     StageWindow, UnlockFailure, UnlockTarget, fits_pasteboard,
 };
 use pinnace_protocol::rate::RateControl;
@@ -37,6 +37,10 @@ const KEYFRAME_WAIT: Duration = Duration::from_secs(1);
 const SETTLING: Duration = Duration::from_millis(250);
 /// How soon a vibration is looked at again: one the system had yet to write down is found, and the end of one that went on.
 const VIBRATION_LOOK: Duration = Duration::from_millis(250);
+
+/// The pointer clients draw (`Blob.cursor`), an arrow as Android's own is: the system draws none for the input the host
+/// sends it, and never says what one would look like.
+const POINTER: &[u8] = include_bytes!("pointer.png");
 
 /// What the session hears from the rest of the host.
 pub enum Event {
@@ -448,8 +452,8 @@ impl pinnace_host_common::Session for Session {
         self.link.reply.control(ControlResponse::MenuBar(self.host.platform.front()));
     }
 
-    /// A phone that starts operating gives the device its shape and hears where the text focus is, of the prompt that is
-    /// up and how the device vibrates; one that stops hears no more of them.
+    /// A phone that starts operating is sent the pointer to draw, gives the device its shape and hears where the text
+    /// focus is, of the prompt that is up and how the device vibrates; one that stops hears no more of them.
     fn operate(&mut self, operating: bool) {
         self.operating = operating;
         self.fitting = None;
@@ -458,6 +462,7 @@ impl pinnace_host_common::Session for Session {
         if !operating {
             return self.host.platform.lift();
         }
+        self.link.reply.blob(Blob::Cursor { png: POINTER.to_vec() });
         self.vibration = Some(Task::spawn(send_vibrations(self.platform(), self.link.reply.clone())));
         if let Some(fit) = self.fit {
             self.host.platform.fit(fit);
