@@ -25,7 +25,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -48,7 +47,6 @@ sealed interface Tailscale : SignsIn {
         val connected: Boolean,
         val account: String,
         val ip: String,
-        val peers: Int,
         override val failure: Failure?,
     ) : Tailscale
 
@@ -58,7 +56,7 @@ sealed interface Tailscale : SignsIn {
             return when (val phase = json.getString("phase")) {
                 "off" -> Off(failure)
                 "signing_in" -> SigningIn(json.textOrNull("page"))
-                "on" -> On(json.getBoolean("connected"), json.getString("account"), json.getString("ip"), json.getInt("peers"), failure)
+                "on" -> On(json.getBoolean("connected"), json.getString("account"), json.getString("ip"), failure)
                 else -> throw JSONException("Unknown Tailscale phase $phase")
             }
         }
@@ -66,7 +64,7 @@ sealed interface Tailscale : SignsIn {
 }
 
 @Composable
-fun TailscaleRow(tailscale: Tailscale, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {
+fun TailscaleRow(tailscale: Tailscale, online: String, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {
     val activity = LocalActivity.current as ComponentActivity
     var choosingServer by remember { mutableStateOf(false) }
     fun signIn(server: String? = null, authKey: String? = null) {
@@ -77,12 +75,11 @@ fun TailscaleRow(tailscale: Tailscale, host: Host, shape: Shape, open: Boolean, 
     ConnectionRow(
         title = stringResource(R.string.tailscale),
         status = when (tailscale) {
-            is Tailscale.Off -> stringResource(R.string.not_connected)
-            is Tailscale.SigningIn -> stringResource(R.string.signing_in)
-            is Tailscale.On -> if (tailscale.connected) tailscale.ip.ifEmpty { stringResource(R.string.connected) } else stringResource(R.string.reconnecting)
+            is Tailscale.Off -> stringResource(if (tailscale.failure == null) R.string.not_connected else R.string.error)
+            is Tailscale.SigningIn -> stringResource(R.string.connecting)
+            is Tailscale.On -> if (tailscale.connected) online else stringResource(R.string.reconnecting)
         },
         warning = tailscale.failure != null || on?.connected == false,
-        copy = on?.ip?.ifEmpty { null },
         mark = { Mark(R.drawable.mark_tailscale, lit = tailscale.signingIn || on?.connected == true, tint = MaterialTheme.colorScheme.onSurface) },
         shape = shape,
         open = open || tailscale.signingIn,
@@ -110,16 +107,16 @@ fun TailscaleRow(tailscale: Tailscale, host: Host, shape: Shape, open: Boolean, 
                 if (tailscale.ip.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Detail(stringResource(R.string.node_ip))
-                        Text(tailscale.ip, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+                        Text(
+                            tailscale.ip,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CopyButton(tailscale.ip)
                     }
                 }
-                Detail(
-                    when {
-                        !tailscale.connected -> stringResource(R.string.reconnecting)
-                        tailscale.account.isNotEmpty() -> tailscale.account
-                        else -> pluralStringResource(R.plurals.online_peers, tailscale.peers, tailscale.peers)
-                    },
-                )
+                Detail(if (tailscale.connected) tailscale.account else stringResource(R.string.reconnecting))
                 tailscale.failure?.let { Detail(tailscaleFailure(it), warning = true) }
                 Actions { OutlinedButton(onClick = host::tailscaleSignOut) { Text(stringResource(R.string.sign_out)) } }
             }

@@ -27,5 +27,5 @@ pub use remote::{CloudflareAccess, Surroundings, TailnetAccess, TailnetPhase};
 pub use reply::{Reply, missing_icons};
 pub use server::{listen, serve};
 pub use session::{Bridge, Common, Host, Link, Media, Session, Start, Tell, Told};
-pub use trust::{Approved, Trust, Vault};
+pub use trust::{Approved, Service, Trust, Vault};
 pub use viewers::{Viewer, Viewers};

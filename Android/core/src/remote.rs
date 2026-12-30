@@ -12,7 +12,7 @@ use pinnace_core::tailnet::Problem;
 use pinnace_core::transport::Answerer;
 use pinnace_protocol::cloudflare::{CloudflareError, CloudflareUsage, RemoteFailure, RemotePhase};
 use pinnace_protocol::nat::{NatKind, probe_nat};
-use pinnace_host_common::{CloudflareAccess, Connections, Surroundings, TailnetAccess, TailnetPhase, Vault};
+use pinnace_host_common::{CloudflareAccess, Common, Surroundings, TailnetAccess, TailnetPhase, Vault};
 use serde::{Deserialize, Serialize};
 
 const HIDDEN_FILE: &str = "hidden-addresses.txt";
@@ -40,7 +40,7 @@ enum Tailscale {
     Off { failure: Option<Failure> },
     /// `page` is where the person signs in: none before the server gave it, and none again once they did.
     SigningIn { page: Option<String> },
-    On { connected: bool, account: String, ip: String, peers: u32, failure: Option<Failure> },
+    On { connected: bool, account: String, ip: String, failure: Option<Failure> },
 }
 
 #[derive(Serialize)]
@@ -102,17 +102,15 @@ impl Reach {
     /// Resumes Tailscale and Cloudflare where they were signed in before, and probes the network.
     pub fn start(
         name: String,
-        key: String,
+        common: &Common,
         page: RedirectPage,
         answerer: Answerer,
-        connections: Arc<Connections>,
         vault: Arc<dyn Vault>,
     ) -> Arc<Self> {
         let device = Arc::new(Device { name, vault: Arc::clone(&vault) });
         let tailnet = TailnetAccess::start(Some(answerer.clone()), device.clone(), Arc::clone(&vault));
         let client_id = option_env!("PINNACE_CLOUDFLARE_CLIENT_ID").map(str::to_owned);
-        let cloudflare =
-            CloudflareAccess::start(client_id, key, page, Some(answerer), connections, device.clone(), vault);
+        let cloudflare = CloudflareAccess::start(client_id, common, page, Some(answerer), device.clone(), vault);
         let reach = Arc::new(Reach { device, tailnet, cloudflare, nat: Mutex::new(Some(NatKind::Unknown)) });
         reach.probe();
         reach
@@ -302,7 +300,6 @@ fn tailscale(phase: TailnetPhase) -> Tailscale {
             connected: status.connected,
             account: status.account,
             ip: status.ipv4,
-            peers: status.peer_count,
             failure: status.problem.filter(|_| !status.connected).map(tailscale_failure),
         },
     }
@@ -390,7 +387,6 @@ mod tests {
             connected: true,
             account: "a@example.com".into(),
             ipv4: "100.64.0.1".into(),
-            peer_count: 2,
             ..Default::default()
         };
         assert_eq!(
@@ -400,7 +396,6 @@ mod tests {
                 "connected": true,
                 "account": "a@example.com",
                 "ip": "100.64.0.1",
-                "peers": 2,
                 "failure": null,
             }),
         );

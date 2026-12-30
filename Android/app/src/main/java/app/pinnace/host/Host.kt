@@ -35,7 +35,6 @@ class Host(context: Context) {
     /** The app's native library, which the system extracts where both the app and the shell may run it. */
     val executable = context.applicationInfo.nativeLibraryDir + "/libpinnace.so"
 
-    private val appContext = context.applicationContext
     private val resolver = context.contentResolver
     private val resources = context.resources
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -219,6 +218,7 @@ data class HostState(
                         kind = it.getString("kind"),
                         addedAt = it.getLong("added_at") * 1000,
                         connected = it.getString("key") in connected,
+                        services = it.optJSONArray("services")?.let { names -> List(names.length(), names::getString) }.orEmpty(),
                     )
                 },
                 reach = Reach.parse(json),
@@ -243,4 +243,12 @@ data class Pairing(
 )
 
 /** A device the host trusts. [kind] names Core's DeviceKind; [addedAt] is in milliseconds since 1970. */
-data class Device(val key: String, val name: String, val kind: String, val addedAt: Long, val connected: Boolean)
+data class Device(
+    val key: String,
+    val name: String,
+    val kind: String,
+    val addedAt: Long,
+    val connected: Boolean,
+    /** The services it comes by, besides the local network: `tailscale` and `cloudflare`. */
+    val services: List<String>,
+)

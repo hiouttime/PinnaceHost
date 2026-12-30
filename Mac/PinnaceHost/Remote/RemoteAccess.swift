@@ -24,15 +24,16 @@ final class RemoteAccess {
   private let remote: CloudflareRemote
 
   /// Nil when this build has no Cloudflare OAuth client, as an open-source build without one of its own.
-  init?(deviceKey: String, hasSessions: @escaping @MainActor () -> Bool, responder: AfarResponder) {
+  init?(trust: DeviceTrust, hasSessions: @escaping @MainActor () -> Bool, responder: AfarResponder) {
     guard let clientID = Bundle.main.object(forInfoDictionaryKey: "PinnaceCloudflareClientID") as? String,
           !clientID.isEmpty
     else { return nil }
     let keychain = KeychainItem<Data>(service: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".cloudflare")
     let (changes, changed) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
     remote = CloudflareRemote(
-      clientId: clientID, deviceKey: deviceKey, kind: "Mac", page: CloudflareOAuth.redirectPage,
-      responder: responder.core, host: Mac(changes: changed, hasSessions: hasSessions, keychain: keychain),
+      clientId: clientID, deviceKey: trust.identity.key(), kind: "Mac", page: CloudflareOAuth.redirectPage,
+      responder: responder.core,
+      host: Mac(changes: changed, trust: trust.core, hasSessions: hasSessions, keychain: keychain),
       saved: keychain.load()
     )
     phase = remote.phase()
@@ -100,11 +101,16 @@ final class RemoteAccess {
 /// The Mac's side of `CloudflareRemote`, which calls it from the core's threads.
 nonisolated private final class Mac: RemoteAccessHost {
   let changes: AsyncStream<Void>.Continuation
+  let trust: HostTrust
   let hasSessions: @MainActor () -> Bool
   let keychain: KeychainItem<Data>
 
-  init(changes: AsyncStream<Void>.Continuation, hasSessions: @escaping @MainActor () -> Bool, keychain: KeychainItem<Data>) {
+  init(
+    changes: AsyncStream<Void>.Continuation, trust: HostTrust, hasSessions: @escaping @MainActor () -> Bool,
+    keychain: KeychainItem<Data>
+  ) {
     self.changes = changes
+    self.trust = trust
     self.hasSessions = hasSessions
     self.keychain = keychain
   }
@@ -124,6 +130,10 @@ nonisolated private final class Mac: RemoteAccessHost {
 
   func inSession() async -> Bool {
     await hasSessions()
+  }
+
+  func asked(key: String) {
+    trust.seenOn(key: key, service: .cloudflare)
   }
 
   func save(saved: Data?) {

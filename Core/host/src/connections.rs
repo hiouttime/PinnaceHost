@@ -1,7 +1,7 @@
 //! The connections on a host's port and which are still being let in, making room when too many are (section 6,
 //! Limits); and what a host tells every device it let in.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -87,6 +87,11 @@ impl Connections {
             .collect();
         list.sort_by_key(|connected| connected.id);
         list
+    }
+
+    /// The keys of the devices let in now.
+    pub fn keys(&self) -> BTreeSet<String> {
+        self.entries().values().filter_map(|entry| Some(entry.admitted.as_ref()?.key.clone())).collect()
     }
 
     /// Whether a phone is let in, so remote access checks its mailbox less often.

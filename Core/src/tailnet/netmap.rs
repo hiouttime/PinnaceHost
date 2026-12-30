@@ -83,7 +83,7 @@ impl TailnetNode {
                     let need_update = self.apply_netmap_snapshot(&netmap);
                     if first || need_update {
                         if first {
-                            log::info!("Tailnet: netmap in, {} peers", self.status_tx.borrow().peer_count);
+                            log::info!("Tailnet: netmap in, {} peers", netmap.peers.len());
                         }
                         first = false;
                         self.netcheck_notify.notify_one();
@@ -176,7 +176,6 @@ impl TailnetNode {
             connected: true,
             account: st.persisted.account_display(),
             ipv4: st.persisted.ipv4.map_or_else(String::new, |ip| ip.to_string()),
-            peer_count: st.peers.len() as u32,
             problem: None,
         };
         let home_derp = st.preferred_derp;

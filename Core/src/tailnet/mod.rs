@@ -133,7 +133,6 @@ pub struct TailnetStatus {
     pub connected: bool,
     pub account: String,
     pub ipv4: String,
-    pub peer_count: u32,
     /// Why the node isn't connected, after it was.
     pub problem: Option<Problem>,
 }
@@ -246,7 +245,6 @@ impl TailnetNode {
             connected: false,
             account: persisted.account_display(),
             ipv4: persisted.ipv4.map_or_else(String::new, |ip| ip.to_string()),
-            peer_count: 0,
             problem: None,
         };
         let (derp_ev_tx, derp_ev_rx) = mpsc::channel(256);

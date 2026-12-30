@@ -8,6 +8,7 @@ import SwiftUI
 struct SetupView: View {
   let model: HostModel
   let permissions: HostPermissions
+  let updater: HostUpdater
   @AppStorage(Self.finishedKey) private var finished = false
   @AppStorage("setupStep") private var step = Step.welcome
   @Environment(\.dismissWindow) private var dismissWindow
@@ -30,20 +31,12 @@ struct SetupView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      ScrollView {
-        switch step {
-        case .welcome: welcome
-        case .permissions: permissionList
-        case .network: SetupNetworkStep(model: model)
-        case .clients: SetupClientsStep(trust: model.trust, remote: model.remote, permissions: permissions)
-        }
+      switch step {
+      case .welcome: welcome
+      case .permissions: SetupPermissionsStep(model: model, permissions: permissions)
+      case .network: SetupNetworkStep(model: model)
+      case .clients: SetupClientsStep(model: model, permissions: permissions, updater: updater)
       }
-      .contentMargins(.horizontal, 40, for: .scrollContent)
-      .contentMargins(.top, 36, for: .scrollContent)
-      .scrollBounceBehavior(.basedOnSize)
-      // A new scroll view per step, so each opens at its top.
-      .id(step)
-      .background { if step == .welcome { SailingBoats() } }
       footer
     }
     .frame(width: 600, height: 620)
@@ -66,26 +59,34 @@ struct SetupView: View {
   }
 
   private var welcome: some View {
-    VStack(spacing: 14) {
-      Image(nsImage: NSApp.applicationIconImage)
-        .resizable()
-        .frame(width: 128, height: 128)
-      Group {
-        Text(.Setup.welcomeTitle)
-          .font(.largeTitle.bold())
-        Text(.Setup.welcomeSubtitle)
-          .font(.title3)
-          .foregroundStyle(.secondary)
-        VStack(alignment: .leading, spacing: 16) {
-          feature("hand.tap", .Setup.featureMobileTitle, .Setup.featureMobileDetail)
-          feature("point.3.connected.trianglepath.dotted", .Setup.featureConnectionTitle, .Setup.featureConnectionDetail)
-          feature("lock.shield", .Setup.featurePrivacyTitle, .Setup.featurePrivacyDetail)
+    ScrollView {
+      VStack(spacing: 14) {
+        Image(nsImage: NSApp.applicationIconImage)
+          .resizable()
+          .frame(width: 128, height: 128)
+        Group {
+          Text(.Setup.welcomeTitle)
+            .font(.largeTitle.bold())
+          Text(.Setup.welcomeSubtitle)
+            .font(.title3)
+            .foregroundStyle(.secondary)
+          VStack(alignment: .leading, spacing: 16) {
+            feature("hand.tap", .Setup.featureMobileTitle, .Setup.featureMobileDetail)
+            feature(
+              "point.3.connected.trianglepath.dotted", .Setup.featureConnectionTitle, .Setup.featureConnectionDetail
+            )
+            feature("lock.shield", .Setup.featurePrivacyTitle, .Setup.featurePrivacyDetail)
+          }
+          .padding(.top, 18)
         }
-        .padding(.top, 18)
+        .opacity(welcomeShown ? 1 : 0)
+        .offset(y: welcomeShown ? 0 : 12)
       }
-      .opacity(welcomeShown ? 1 : 0)
-      .offset(y: welcomeShown ? 0 : 12)
     }
+    .contentMargins(.horizontal, 40, for: .scrollContent)
+    .contentMargins(.top, 36, for: .scrollContent)
+    .scrollBounceBehavior(.basedOnSize)
+    .background { SailingBoats() }
     .onAppear { withAnimation(.smooth(duration: 0.7).delay(0.15)) { welcomeShown = true } }
   }
 
@@ -101,40 +102,6 @@ struct SetupView: View {
         Text(title).font(.headline)
         Text(detail)
           .foregroundStyle(.secondary)
-      }
-    }
-  }
-
-  private var permissionList: some View {
-    VStack(alignment: .leading, spacing: 18) {
-      SetupHeader(title: .Setup.permissionsTitle, detail: .Setup.permissionsDetail)
-      VStack(spacing: 0) {
-        PermissionRow(
-          symbol: "accessibility", title: .Panel.accessibility,
-          detail: .Setup.accessibilityDetail,
-          status: permissions.accessibility, request: permissions.requestAccessibility, relaunch: permissions.relaunch
-        )
-        Divider().padding(.leading, 64)
-        PermissionRow(
-          symbol: "rectangle.dashed.badge.record", title: .Panel.screenRecording,
-          detail: .Setup.screenRecordingDetail,
-          status: permissions.screenRecording, request: permissions.requestScreenRecording, relaunch: permissions.relaunch
-        )
-        Divider().padding(.leading, 64)
-        PermissionRow(
-          symbol: "waveform", title: .Setup.recordAudio,
-          detail: .Setup.recordAudioDetail,
-          status: permissions.audioCapture, request: permissions.requestAudioCapture, relaunch: permissions.relaunch
-        )
-      }
-      .background(.background.secondary, in: .rect(cornerRadius: 12))
-      Text(.Setup.permissionsManualHint)
-        .font(.callout)
-        .foregroundStyle(.secondary)
-      SetupSection(title: .Setup.optional, footer: .Setup.optionalFooter) {
-        CameraExtensionRow(camera: model.camera)
-        Divider().padding(.leading, 64)
-        MicrophoneDriverRow(microphone: model.microphone)
       }
     }
   }
@@ -161,17 +128,14 @@ struct SetupView: View {
         } label: {
           HStack(spacing: 6) {
             if checkingNetwork { ProgressView().controlSize(.small) }
-            Text(
-              checkingNetwork ? .Setup.checkingNetwork
-                : step == .permissions && !permissions.allGranted ? .Setup.later : .Common.continueAction
-            )
+            Text(checkingNetwork ? .Setup.checkingNetwork : .Common.continueAction)
           }
         }
         .controlSize(.large)
         .buttonStyle(.borderedProminent)
-        .tint(step == .permissions && !permissions.allGranted ? .secondary : .accentColor)
         .keyboardShortcut(.defaultAction)
-        .disabled(checkingNetwork)
+        // The host can't do without its permissions, so their step waits for all of them.
+        .disabled(checkingNetwork || step == .permissions && !permissions.allGranted)
         .alert(String(localized: .Setup.networkWarningTitle), isPresented: $warnsNetwork) {
           Button(String(localized: .Common.continueAction)) { withAnimation { step = next } }
           Button(String(localized: .Common.ok), role: .cancel) {}
@@ -213,50 +177,5 @@ struct SetupView: View {
 
   private var next: Step? {
     Step.allCases.firstIndex(of: step).flatMap { $0 + 1 < Step.allCases.count ? Step.allCases[$0 + 1] : nil }
-  }
-}
-
-struct SetupHeader: View {
-  let title: LocalizedStringResource
-  let detail: LocalizedStringResource
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(title).font(.largeTitle.bold())
-      Text(detail)
-        .foregroundStyle(.secondary)
-    }
-  }
-}
-
-/// A titled group of rows on a rounded card, with an optional note under it.
-struct SetupSection<Content: View>: View {
-  let title: LocalizedStringResource
-  var footer: LocalizedStringResource?
-  @ViewBuilder let content: Content
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(title).font(.headline)
-      VStack(alignment: .leading, spacing: 0) { content }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: .rect(cornerRadius: 12))
-      if let footer {
-        Text(footer)
-          .font(.callout)
-          .foregroundStyle(.secondary)
-      }
-    }
-  }
-}
-
-/// One line of a `SetupSection`.
-struct SetupRow<Content: View>: View {
-  @ViewBuilder let content: Content
-
-  var body: some View {
-    HStack { content }
-      .padding(.horizontal, 14)
-      .frame(minHeight: 36)
   }
 }

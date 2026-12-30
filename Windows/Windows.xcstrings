@@ -1,6 +1,48 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "addNewDeviceButton" : {
+      "comment" : "Small text button in the panel's Devices tab that opens the pairing window.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+ Add New Device"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+ 添加新设备"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+ 加入新裝置"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+ 新しいデバイスを追加"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+ Добавить новое устройство"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+ Yeni Cihaz Ekle"
+          }
+        }
+      }
+    },
     "changeFolder" : {
       "comment" : "Install step: button that picks another install folder.",
       "extractionState" : "manual",
@@ -169,6 +211,48 @@
         }
       }
     },
+    "devicesOnline" : {
+      "comment" : "Status under Tailscale or Cloudflare: how many devices that come by it are connected to this PC now. Worded to hold for any number, since the panel has no plurals.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices online: %1$(count)lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$(count)lld 台设备在线"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$(count)lld 台裝置在線"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$(count)lld 台のデバイスがオンライン"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Устройств в сети: %1$(count)lld"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$(count)lld cihaz çevrimiçi"
+          }
+        }
+      }
+    },
     "displayDriverDetail" : {
       "comment" : "Install step: what the virtual display driver is for.",
       "extractionState" : "manual",
@@ -291,6 +375,48 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Yönetici olarak çalıştırılması gerekiyor"
+          }
+        }
+      }
+    },
+    "enable" : {
+      "comment" : "Small button that installs the camera extension.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enable"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟用"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有効にする"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Включить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Etkinleştir"
           }
         }
       }
@@ -505,6 +631,48 @@
         }
       }
     },
+    "general" : {
+      "comment" : "Section header in the panel's Settings tab.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "General"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一般"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一般"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Основные"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Genel"
+          }
+        }
+      }
+    },
     "helloMessage" : {
       "comment" : "In Windows Hello’s own prompt on the PC, while the host types in the PIN a device sent.",
       "extractionState" : "manual",
@@ -680,37 +848,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Devices on the same network connect to this PC by its local network name or these IP addresses."
+            "value" : "On the same local network, devices can connect to this PC by its local network name or these IP addresses."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "客户端在同一网络中时，会通过本地网络名称或这些 IP 地址连接这台电脑。"
+            "value" : "在同一局域网中，可通过本地网络名称或这些 IP 地址来连接到这台设备。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同一網路中的裝置會透過本地網路名稱或這些 IP 位址連線這台電腦。"
+            "value" : "在同一區域網路中，可透過本地網路名稱或這些 IP 位址連線到這台裝置。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同じネットワーク上のデバイスは、ローカルネットワーク名またはこれらの IP アドレスでこの PC に接続します。"
+            "value" : "同じローカルネットワーク上では、ローカルネットワーク名またはこれらの IP アドレスでこの PC に接続できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Устройства в той же сети подключаются к этому ПК по его локальному сетевому имени или по этим IP-адресам."
+            "value" : "В той же локальной сети к этому ПК можно подключиться по его локальному сетевому имени или по этим IP-адресам."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aynı ağdaki cihazlar bu PC’ye yerel ağ adı veya bu IP adresleriyle bağlanır."
+            "value" : "Aynı yerel ağda bu PC’ye yerel ağ adı veya bu IP adresleriyle bağlanılabilir."
           }
         }
       }
@@ -758,43 +926,43 @@
       }
     },
     "manualGuide" : {
-      "comment" : "How to add a device by hand, under the devices in the welcome guide. “Add Device” and “Enter Details Manually” are buttons in the client app; “Add New Device” is the button above. The placeholder is the address to type.",
+      "comment" : "How to add a device by hand, under the devices in the welcome guide. “Add Device” is a button in the client app. The placeholder is the address to type.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Other devices: in Pinnace on the device, tap “Add Device”, then click “Add New Device” above and enter the digits and this PC’s Windows password when asked. If the device doesn’t find this PC, choose “Enter Details Manually”, enter %1$(address)@ as the address, and leave the port empty."
+            "value" : "Tap “Add Device” on the device. If it doesn’t find this PC by itself, enter the details manually, with %1$(address)@ as the address."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "其他客户端：在客户端上轻点「添加设备」，再点击上方的「添加新设备」，按提示输入数字和这台电脑的 Windows 登录密码。若客户端没有找到这台电脑，请选择「手动输入详细信息」，地址填写 %1$(address)@，端口留空。"
+            "value" : "在客户端上点击「添加设备」，若未自动发现设备，请手动输入详细信息，地址填写 %1$(address)@。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "其他裝置：在裝置的 Pinnace 中點一下「加入裝置」，再按一下上方的「加入新裝置」，依照提示輸入數字和這台電腦的 Windows 登入密碼。若裝置沒有找到這台電腦，請選擇「手動輸入詳細資訊」，位址填寫 %1$(address)@，通訊埠留空。"
+            "value" : "在用戶端上點一下「加入裝置」，若未自動找到裝置，請手動輸入詳細資訊，位址填寫 %1$(address)@。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "その他のデバイス：デバイスの Pinnace で「デバイスを追加」をタップし、上の「新しいデバイスを追加」をクリックして、表示に従って数字とこの PC の Windows パスワードを入力します。デバイスがこの PC を見つけられない場合は、「詳細を手動で入力」を選び、アドレスに %1$(address)@ を入力し、ポートは空欄のままにします。"
+            "value" : "デバイスで「デバイスを追加」をタップします。この PC が自動的に見つからない場合は、詳細を手動で入力し、アドレスに %1$(address)@ を入力してください。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Другие устройства: в Pinnace на устройстве коснитесь «Добавить устройство», затем нажмите «Добавить новое устройство» выше и введите цифры и пароль Windows этого ПК, когда появится запрос. Если устройство не находит этот ПК, выберите «Ввести данные вручную», укажите адрес %1$(address)@, а порт оставьте пустым."
+            "value" : "На устройстве коснитесь «Добавить устройство». Если этот ПК не найден автоматически, введите данные вручную и укажите адрес %1$(address)@."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diğer cihazlar: Cihazdaki Pinnace’te “Cihaz Ekle”ye dokunun, ardından yukarıdaki “Yeni Cihaz Ekle”yi tıklayın ve istendiğinde rakamları ve bu PC’nin Windows parolasını girin. Cihaz bu PC’yi bulamazsa “Bilgileri Elle Gir”i seçin, adres olarak %1$(address)@ girin ve portu boş bırakın."
+            "value" : "Cihazda “Cihaz Ekle”ye dokunun. Bu PC otomatik olarak bulunamazsa bilgileri elle girin ve adres olarak %1$(address)@ yazın."
           }
         }
       }
@@ -963,6 +1131,90 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pinnace Host’u Aç"
+          }
+        }
+      }
+    },
+    "pairedManually" : {
+      "comment" : "Section caption in the panel: devices paired with a code.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paired Manually"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手动配对的设备"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手動配對的裝置"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手動でペアリングしたデバイス"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сопряжённые вручную"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elle Eşlenen Cihazlar"
+          }
+        }
+      }
+    },
+    "permissionsAndExtensions" : {
+      "comment" : "Section header in the panel's Settings tab.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permissions & Extensions"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "权限与扩展"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "權限與延伸功能"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "権限と機能拡張"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешения и расширения"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İzinler ve Uzantılar"
           }
         }
       }

@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use pinnace_core::wire::UpdateStage;
 use pinnace_host_common as common;
+use pinnace_host_common::Service;
 use pinnace_host_common::agents::AgentReplySink;
 use pinnace_protocol::codec::{
     AudioCodec, Blob, CameraWant, ClientInfo, ControlRequest, ControlResponse, Controller, DeviceKind, DisplaySize,
@@ -37,6 +38,12 @@ impl common::Vault for ForeignVault {
     }
 }
 
+#[uniffi::remote(Enum)]
+pub enum Service {
+    Tailscale,
+    Cloudflare,
+}
+
 /// A device that gave the host's password once.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ApprovedDevice {
@@ -45,6 +52,8 @@ pub struct ApprovedDevice {
     pub name: String,
     pub own_name: String,
     pub kind: DeviceKind,
+    /// What it was seen signed in to.
+    pub services: Vec<Service>,
 }
 
 /// Which devices may connect, and the pairing window.
@@ -82,6 +91,7 @@ impl HostTrust {
             kind: device.kind,
             own_name: device.name,
             key: device.key,
+            services: device.services,
         };
         self.trust.approved().into_iter().map(device).collect()
     }
@@ -92,6 +102,11 @@ impl HostTrust {
 
     pub fn remove(&self, key: String) {
         self.trust.remove(&key);
+    }
+
+    /// The device with `key` came by `service`.
+    pub fn seen_on(&self, key: String, service: Service) {
+        self.trust.seen_on(&key, service);
     }
 
     /// The device whose password is being checked now.
@@ -352,6 +367,11 @@ impl RelayHost {
     /// Whether a device other than the one with `except` watches a coding agent's thread.
     pub fn is_watched(&self, except: Option<String>) -> bool {
         self.0.common.is_watched(except.as_deref())
+    }
+
+    /// The keys of the devices connected now.
+    pub fn connected(&self) -> Vec<String> {
+        self.0.common.connections.keys().into_iter().collect()
     }
 }
 

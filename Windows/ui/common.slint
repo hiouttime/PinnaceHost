@@ -70,10 +70,11 @@ export struct Channel {
     held: bool,
 }
 
-// Off (or failed, `error` saying why), signing in, once there is one on a page in the browser, or on.
+// Off (or failed, `error` saying why), signing in, once there is one on a page in the browser, or on, at `ip`.
 export struct TailscaleState {
     phase: int,
     page: bool,
+    ip: string,
     summary: string,
     error: string,
 }
@@ -575,6 +576,20 @@ export component TailscaleControls inherits VerticalLayout {
             clicked => {
                 Host.tailscale-sign-out();
             }
+        }
+    }
+    if Host.tailscale.ip != "": HorizontalLayout {
+        spacing: 8px;
+        Hint {
+            text: Words.t("nodeIP");
+            vertical-alignment: center;
+        }
+        Mono {
+            text: Host.tailscale.ip;
+            color: Theme.text;
+        }
+        CopyButton {
+            text: Host.tailscale.ip;
         }
     }
     if Host.tailscale.phase == 2: Account {

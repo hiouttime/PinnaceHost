@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,7 +91,7 @@ private enum class Way { LOCAL_NETWORK, TAILSCALE, CLOUDFLARE, NETWORK_STATUS }
  * Cloudflare for other networks, and what this network lets through. Each row unfolds, one at a time.
  */
 @Composable
-fun ConnectionSection(host: Host, reach: Reach) {
+fun ConnectionSection(host: Host, reach: Reach, devices: List<Device>) {
     var open by rememberSaveable { mutableStateOf<Way?>(null) }
     // The network may be another one each time the screen comes back.
     LifecycleStartEffect(Unit) {
@@ -110,12 +111,19 @@ fun ConnectionSection(host: Host, reach: Reach) {
             val toggle = { open = way.takeIf { open != way } }
             when (way) {
                 Way.LOCAL_NETWORK -> LocalNetworkRow(reach.addresses, host, shape, open == way, toggle)
-                Way.TAILSCALE -> TailscaleRow(reach.tailscale, host, shape, open == way, toggle)
-                Way.CLOUDFLARE -> reach.cloudflare?.let { CloudflareRow(it, host, shape, open == way, toggle) }
+                Way.TAILSCALE -> TailscaleRow(reach.tailscale, online(devices, "tailscale"), host, shape, open == way, toggle)
+                Way.CLOUDFLARE -> reach.cloudflare?.let { CloudflareRow(it, online(devices, "cloudflare"), host, shape, open == way, toggle) }
                 Way.NETWORK_STATUS -> NetworkStatusRow(reach, host, shape, open == way, toggle)
             }
         }
     }
+}
+
+/** How many [devices] that come by [service] are connected now; with none, that this one is on it. */
+@Composable
+private fun online(devices: List<Device>, service: String): String {
+    val count = devices.count { it.connected && service in it.services }
+    return if (count == 0) stringResource(R.string.connected) else pluralStringResource(R.plurals.devices_online, count, count)
 }
 
 @Composable

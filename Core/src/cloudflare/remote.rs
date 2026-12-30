@@ -25,6 +25,8 @@ pub enum RemoteEvent {
     Listed,
     /// A round read the mailbox.
     Polled,
+    /// The device with this key left an offer in the mailbox.
+    Asked(String),
     /// A round failed; the next one tries again.
     Failed(Error),
 }
@@ -74,6 +76,7 @@ impl Remote {
                 }
                 for envelope in mailbox.take_signals(&host.key, &session.api().await?).await? {
                     let SignalBody::Offer(offer) = envelope.body else { continue };
+                    report(RemoteEvent::Asked(envelope.sender.clone()));
                     let (mailbox, session, own, phone) =
                         (mailbox.clone(), Arc::clone(&session), host.key.clone(), envelope.sender.clone());
                     responder.answer(offer, envelope.sender, "cloudflare".into(), move |answer| async move {

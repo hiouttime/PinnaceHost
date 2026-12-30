@@ -57,6 +57,7 @@ fn texts() {
             PathBuf::from("../Mac/PinnaceHostKit/Sources/PinnaceHostKit/Resources/HostKit.xcstrings"),
             PathBuf::from("../Apple/PinnaceProtocol/Sources/PinnaceCloudflare/Resources/Cloudflare.xcstrings"),
             PathBuf::from("../Apple/PinnaceProtocol/Sources/PinnaceProtocol/Resources/Failures.xcstrings"),
+            PathBuf::from("../Apple/PinnaceProtocol/Sources/PinnaceProtocol/Resources/ServiceStatus.xcstrings"),
         ]);
     println!("cargo:rerun-if-changed=../Mac/PinnaceHost/Localization");
     let mut seen = HashSet::new();

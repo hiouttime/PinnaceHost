@@ -281,7 +281,7 @@ private fun HomeScreen(onBack: (() -> Unit)?) {
             if (running != null) {
                 running.state.pairing?.let { PairingCard(it, onCancel = host::closePairing) }
                 DeviceList(running.state.devices, onRename = { device, name -> host.rename(device.key, name) }, onRemove = { host.remove(it.key) })
-                ConnectionSection(host, running.state.reach)
+                ConnectionSection(host, running.state.reach, running.state.devices)
             }
             KeepAliveSection(paired, onPair = { pair() })
             UpdateFooter()

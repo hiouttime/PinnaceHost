@@ -19,7 +19,6 @@ pub fn start(
     answerer: Option<Answerer>,
 ) -> (Arc<TailnetAccess>, Option<Arc<CloudflareAccess>>) {
     let surroundings: Arc<dyn Surroundings> = Arc::clone(pc) as _;
-    let (device_key, connections) = (pc.common.key.clone(), Arc::clone(&pc.common.connections));
     let vault = Arc::new(system::Sealed);
     let tailnet = TailnetAccess::start(answerer.clone(), Arc::clone(&surroundings), vault.clone());
     let client_id = option_env!("PINNACE_CLOUDFLARE_CLIENT_ID")
@@ -32,7 +31,7 @@ pub fn start(
         not_signed_in_title: t(T::RedirectNotSignedInTitle).into(),
         not_signed_in_detail: t(T::RedirectNotSignedInDetail).into(),
     };
-    let cloudflare = CloudflareAccess::start(client_id, device_key, page, answerer, connections, surroundings, vault);
+    let cloudflare = CloudflareAccess::start(client_id, &pc.common, page, answerer, surroundings, vault);
     (tailnet, cloudflare)
 }
 

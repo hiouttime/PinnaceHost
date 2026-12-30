@@ -6,13 +6,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use async_trait::async_trait;
 use pinnace_protocol::codec::{CgRect, Failure, LauncherContents, MenuBar, TextInputState, VideoCodec, WireRect};
 use pinnace_protocol::trust::LoginPassword;
+use pinnace_protocol::video;
 use pinnace_host_common::{Cover, Packets};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use crate::{networks, video};
+use crate::networks;
 
 // Commands, which the child does in order.
 const START: u8 = 0x01;

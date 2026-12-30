@@ -76,8 +76,7 @@ final class CloudKitSignalChannel {
 
   /// How long to wait for a push before reading the zone anyway while idle. Until a push has shown they reach this Mac
   /// (a Developer ID build or a throttled `apsd` may get none), every 3 s, as a phone waits on it; after, a poll only
-  /// catches a lost push, so every 15 s. Each read is a small request (`CloudKitMailbox.takeSignals` reads only
-  /// changes), but it used to be the whole zone every 3 s.
+  /// catches a lost push, so every 15 s. Each read is a small request: `CloudKitMailbox.takeSignals` reads only changes.
   private func fallbackDelay(pushesArrive: Bool) -> Duration {
     pushesArrive ? .seconds(15) : .seconds(3)
   }

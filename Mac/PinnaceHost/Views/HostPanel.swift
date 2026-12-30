@@ -3,9 +3,9 @@ import PinnaceCore
 import PinnaceProtocol
 import SwiftUI
 
-/// Compact 3-tab status bar popover: Connections (vertical extensible channels), Devices (iCloud & manual devices with
-/// inline renaming and animated 6-digit pairing), and Settings (permissions, virtual camera extension, microphone
-/// driver, launch-at-login, and updates).
+/// Compact 3-tab status bar popover: Connections (vertical extensible channels), Devices (one list of every device,
+/// each with the ways it gets here, over adding another), and Settings (permissions and the virtual camera and
+/// microphone, each folded into a row, launch-at-login, and updates).
 struct HostPanel: View {
   enum Tab: Hashable, CaseIterable {
     case connections, devices, settings
@@ -19,8 +19,9 @@ struct HostPanel: View {
     }
   }
 
-  private enum Channel {
-    case lan, icloud, tailscale, cloudflare, nat
+  /// A row that opens.
+  private enum Row {
+    case lan, icloud, tailscale, cloudflare, nat, permissions, capture
   }
 
   let model: HostModel
@@ -29,17 +30,18 @@ struct HostPanel: View {
   let state: HostPanelState
 
   @State private var tab = Tab.connections
-  @State private var didOpenOnce = false
-  @State private var expanded: Channel?
+  @State private var expanded: Row?
+  @State private var showsAllDevices = false
   @State private var lastPairingWindow: PairingWindow?
   @State private var nat: NatReport?
   @State private var natProbing = false
+  /// The keys of the devices connected now.
+  @State private var connected: Set<String> = []
 
   var body: some View {
     TopAnchoredLayout {
       VStack(alignment: .leading, spacing: 0) {
         header
-        alertBanner
         Picker("", selection: $tab) {
           ForEach(Tab.allCases, id: \.self) { item in
             Text(item.title).tag(item)
@@ -69,15 +71,21 @@ struct HostPanel: View {
     .onChange(of: state.isShown, initial: true) { _, isShown in
       guard isShown else { return }
       probeNat()
-      if !didOpenOnce {
-        didOpenOnce = true
-        if !permissions.allGranted { tab = .settings }
+      if !permissions.allGranted {
+        tab = .settings
+        expanded = .permissions
       }
       if tab == .devices, let trust = model.trust {
         Task { await trust.syncAccount() }
       }
       if expanded == .cloudflare {
         model.remote?.refreshUsage()
+      }
+    }
+    .task(id: state.isShown) {
+      while state.isShown, !Task.isCancelled {
+        connected = model.connected
+        try? await Task.sleep(for: .seconds(1))
       }
     }
     .onChange(of: tab) { _, newTab in
@@ -92,95 +100,47 @@ struct HostPanel: View {
     }
   }
 
-  // MARK: - Header & Alert
+  // MARK: - Header
 
   private var header: some View {
-    HStack(spacing: 9) {
-      Image(nsImage: NSApp.applicationIconImage)
-        .resizable()
-        .frame(width: 28, height: 28)
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 9) {
+        Image(nsImage: NSApp.applicationIconImage)
+          .resizable()
+          .frame(width: 28, height: 28)
 
-      Text(LocalMac.name)
-        .font(.system(size: 13, weight: .semibold))
-        .lineLimit(1)
+        Text(LocalMac.name)
+          .font(.headline)
+          .lineLimit(1)
 
-      Spacer(minLength: 8)
+        Spacer(minLength: 8)
 
-      HStack(spacing: 5) {
-        Circle()
-          .fill(serviceIndicator.color)
-          .frame(width: 7, height: 7)
-        serviceIndicator.label
-          .font(serviceIndicator.monospaced ? .system(size: 11, design: .monospaced) : .system(size: 11))
-          .foregroundStyle(.secondary)
+        HStack(spacing: 5) {
+          Circle()
+            .fill(status.color)
+            .frame(width: 7, height: 7)
+          Text(status.title)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+        .help(Text(status.detail))
       }
-      .help(Text(serviceIndicator.tooltip))
+      if let fatalIssue {
+        Label { Text(fatalIssue) } icon: { Image(systemName: "exclamationmark.octagon.fill") }
+          .font(.subheadline)
+          .foregroundStyle(.red)
+          .fixedSize(horizontal: false, vertical: true)
+      }
     }
     .padding(.horizontal, 14)
     .padding(.top, 12)
     .padding(.bottom, 10)
   }
 
-  private var serviceIndicator: (color: Color, label: Text, monospaced: Bool, tooltip: LocalizedStringResource) {
-    if model.trust == nil {
-      return (.red, Text(.Panel.statusError), false, .Panel.keyUnreadable)
-    }
-    if let failure = model.relayFailure {
-      return (.red, Text(.Panel.statusError), false, failure.message)
-    }
-    guard let port = model.relayPort else {
-      return (.orange, Text(.Panel.statusStarting), false, .Panel.relayStarting)
-    }
-    if !permissions.allGranted {
-      let missing = String(localized: .Panel.permissionsMissing(count: permissions.missingCount))
-      return (.orange, Text(verbatim: ":\(port)"), true, .Panel.listeningWithMissing(port: String(port), missing: missing))
-    }
-    return (.green, Text(verbatim: ":\(port)"), true, .Panel.runningOnPort(port: String(port)))
-  }
-
-  @ViewBuilder private var alertBanner: some View {
-    if let issue = fatalIssue {
-      HStack(spacing: 8) {
-        Image(systemName: "exclamationmark.octagon.fill")
-          .foregroundStyle(.red)
-        Text(issue)
-          .font(.caption)
-          .fixedSize(horizontal: false, vertical: true)
-        Spacer(minLength: 0)
-      }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 7)
-      .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 8))
-      .overlay {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .strokeBorder(.red.opacity(0.45), lineWidth: 0.5)
-      }
-      .padding(.horizontal, 14)
-      .padding(.bottom, 10)
-    } else if !permissions.allGranted {
-      HStack(spacing: 8) {
-        Circle()
-          .fill(.orange)
-          .frame(width: 6, height: 6)
-        Text(.Panel.permissionsMissing(count: permissions.missingCount))
-          .font(.system(size: 12, weight: .medium))
-          .foregroundStyle(.orange)
-        Spacer()
-        if tab != .settings {
-          Button(String(localized: .Panel.goToSettings)) { tab = .settings }
-            .controlSize(.small)
-        }
-      }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6.5)
-      .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 8))
-      .overlay {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .strokeBorder(.orange.opacity(0.45), lineWidth: 0.5)
-      }
-      .padding(.horizontal, 14)
-      .padding(.bottom, 10)
-    }
+  private var status: (color: Color, title: LocalizedStringResource, detail: LocalizedStringResource) {
+    if let fatalIssue { return (.red, .Panel.statusError, fatalIssue) }
+    guard let port = model.relayPort else { return (.orange, .Panel.statusStarting, .Panel.relayStarting) }
+    return (.green, .Panel.statusRunning, .Panel.runningOnPort(port: String(port)))
   }
 
   private var fatalIssue: LocalizedStringResource? {
@@ -191,7 +151,7 @@ struct HostPanel: View {
   // MARK: - Tab 1: Connections
 
   private var connectionsTab: some View {
-    SectionBox {
+    PanelBox {
       lanRow
       if let cloudKit = model.cloudKitChannel {
         Divider()
@@ -215,31 +175,22 @@ struct HostPanel: View {
   private var natRow: some View {
     let limit = natProbing ? nil : reachLimit
     let warns = !natProbing && limit == nil && nat?.kind.warns != false
-    return DisclosureChannelRow(isExpanded: expanded == .nat, onToggle: { toggle(.nat) }) {
-      Image(systemName: "point.3.filled.connected.trianglepath.dotted")
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(.secondary)
-        .frame(width: 18, height: 18)
-      ChannelTitle(
-        title: Text(.Panel.natTitle),
-        subtitle: Text(natProbing ? .Panel.natProbing : limit?.rating ?? nat?.kind.rating ?? .Panel.natProbeFailed),
-        monospacedSubtitle: false,
-        warns: warns
-      )
-      Spacer(minLength: 4)
+    return DisclosureRow(
+      title: Text(.Panel.natTitle),
+      note: Text(natProbing ? .Panel.natProbing : limit?.rating ?? nat?.kind.rating ?? .Panel.natProbeFailed),
+      warns: warns, isExpanded: expanded == .nat, onToggle: { toggle(.nat) }
+    ) {
+      RowSymbol(name: "point.3.filled.connected.trianglepath.dotted")
     } detail: {
       VStack(alignment: .leading, spacing: 5) {
         if !natProbing {
           Text(limit?.explanation ?? nat?.kind.explanation ?? .Panel.natProbeFailedDetail)
-            .font(.caption)
             .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
         }
         HStack {
           if warns, nat != nil {
             // A placeholder until the page is written.
             Link(String(localized: .Panel.natImprove), destination: URL(string: "https://pinnace.app/help/network")!)
-              .font(.caption)
           }
           Spacer()
           Button(String(localized: .Panel.natProbeAgain)) { probeNat() }
@@ -276,56 +227,44 @@ struct HostPanel: View {
     let activeIPs = state.lanIPs.filter { !state.hiddenIPs.contains($0) }
     let primary = activeIPs.first ?? state.localName
     let summary: Text = switch activeIPs.count {
-    case 0: state.localName.map { Text(verbatim: $0) } ?? Text(.Panel.notConnected)
+    case 0: state.localName.map { Text(verbatim: $0) } ?? Text(ServiceStatus.off.text)
     case 1: Text(verbatim: activeIPs[0])
     default: Text(verbatim: "\(activeIPs[0]) +\(activeIPs.count - 1)")
     }
-    let isExpanded = expanded == .lan
 
-    return DisclosureChannelRow(
-      isExpanded: isExpanded,
-      onToggle: { toggle(.lan) }
+    return DisclosureRow(
+      title: Text(.Panel.localNetwork), note: summary, copies: primary,
+      isExpanded: expanded == .lan, onToggle: { toggle(.lan) }
     ) {
       LinkIcon(kind: .lan, active: primary != nil && model.relayFailure == nil)
-      ChannelTitle(title: Text(.Panel.localNetwork), subtitle: summary, monospacedSubtitle: primary != nil)
-      Spacer(minLength: 4)
-      if let primary {
-        CopyIconButton(text: primary)
-      }
     } detail: {
       VStack(alignment: .leading, spacing: 5) {
         if state.lanIPs.isEmpty {
           Text(.Panel.noLocalNetwork)
-            .font(.caption)
             .foregroundStyle(.secondary)
-        } else {
-          ForEach(state.lanIPs, id: \.self) { ip in
-            HStack {
-              Toggle(
-                isOn: Binding(
-                  get: { !state.hiddenIPs.contains(ip) },
-                  set: { setIPVisible(ip, $0) }
-                )
-              ) {
-                Text(ip)
-                  .font(.system(size: 11, design: .monospaced))
-              }
-              .toggleStyle(.checkbox)
-              .controlSize(.small)
-              Spacer()
-              CopyIconButton(text: ip)
+        }
+        ForEach(state.lanIPs, id: \.self) { ip in
+          HStack {
+            Toggle(
+              isOn: Binding(
+                get: { !state.hiddenIPs.contains(ip) },
+                set: { setIPVisible(ip, $0) }
+              )
+            ) {
+              Text(ip).monospacedDigit()
             }
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+            Spacer()
+            CopyButton(text: ip)
           }
         }
         if let localName = state.localName {
-          if !state.lanIPs.isEmpty { Divider() }
           HStack {
             Text(localName)
-              .font(.system(size: 11, design: .monospaced))
               .foregroundStyle(.secondary)
-              .lineLimit(1)
             Spacer()
-            CopyIconButton(text: localName)
+            CopyButton(text: localName)
           }
         }
       }
@@ -337,209 +276,136 @@ struct HostPanel: View {
     model.hideAddresses(state.hiddenIPs)
   }
 
+  /// On `way`, with the devices connected now that come by it.
+  private func connected(by way: LinkIcon.Kind) -> ServiceStatus {
+    .connected(devices: model.listedDevices.count { $0.ways.contains(way) && connected.contains($0.id) })
+  }
+
   private func icloudRow(_ cloudKit: CloudKitSignalChannel) -> some View {
     let issue = iCloudIssue(cloudKit)
-    let isExpanded = expanded == .icloud
-    return DisclosureChannelRow(
-      isExpanded: isExpanded,
-      onToggle: { toggle(.icloud) }
+    let status = issue == nil
+      ? connected(by: .icloud) : model.trust?.isAccountSignedOut == true ? ServiceStatus.off : .failed
+    return DisclosureRow(
+      title: Text(verbatim: "iCloud"), note: Text(status.text), warns: status.warns,
+      isExpanded: expanded == .icloud, onToggle: { toggle(.icloud) }
     ) {
-      LinkIcon(kind: .icloud, active: issue == nil)
-      ChannelTitle(
-        title: Text(verbatim: "iCloud"),
-        subtitle: Text(issue == nil ? LocalizedStringResource.Panel.connected : .Panel.statusError),
-        monospacedSubtitle: false,
-        warns: issue != nil
-      )
-      Spacer(minLength: 4)
+      LinkIcon(kind: .icloud, active: status.isLit)
     } detail: {
       VStack(alignment: .leading, spacing: 5) {
         Text(.Panel.icloudHint)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
         if let published = model.trust?.accountPublished {
           Text(.Panel.icloudPublished(time: published.formatted(date: .abbreviated, time: .shortened)))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
         }
-        if let issue {
-          Text(issue)
-            .font(.caption)
-            .foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-        }
+        if let issue { WarningText(text: issue) }
       }
+      .foregroundStyle(.secondary)
     }
   }
 
   private func tailscaleRow(_ tailscale: TailscaleAccess) -> some View {
-    let isBusy = tailscale.phase == .signingIn
-    let isExpanded = expanded == .tailscale || isBusy || tailscale.phase == .configuring
-    let ip: String? = if case .on(let s) = tailscale.phase, !s.ipv4.isEmpty { s.ipv4 } else { nil }
-    let isActive: Bool = if case .on(let s) = tailscale.phase { s.connected } else { false }
-    let warns: Bool = switch tailscale.phase {
-    case .on(let s): !s.connected
-    case .signingIn, .configuring: false
-    case .off: tailscale.failure != nil
-    }
-    let summary: Text = switch tailscale.phase {
-    case .on(let s) where !s.ipv4.isEmpty: Text(verbatim: s.ipv4)
-    case .on(let s): Text(s.connected ? LocalizedStringResource.Panel.connected : .Remote.reconnecting)
-    case .signingIn: Text(.Remote.signingIn)
-    case .configuring, .off: Text(.Panel.notConnected)
+    let status: ServiceStatus = switch tailscale.phase {
+    case .on(let s): s.connected ? connected(by: .tailscale) : .reconnecting
+    case .signingIn: .connecting
+    case .configuring: .off
+    case .off: tailscale.failure == nil ? .off : .failed
     }
 
-    return DisclosureChannelRow(
-      isExpanded: isExpanded,
-      onToggle: { toggle(.tailscale) }
+    return DisclosureRow(
+      title: Text(verbatim: "Tailscale"), note: Text(status.text), warns: status.warns,
+      isExpanded: expanded == .tailscale, onToggle: { toggle(.tailscale) }
     ) {
-      LinkIcon(kind: .tailscale, active: isActive || isBusy)
-      ChannelTitle(title: Text(verbatim: "Tailscale"), subtitle: summary, monospacedSubtitle: ip != nil, warns: warns)
-      Spacer(minLength: 4)
-      if let ip {
-        CopyIconButton(text: ip)
-      }
+      LinkIcon(kind: .tailscale, active: status.isLit)
     } detail: {
       VStack(alignment: .leading, spacing: 8) {
         Text(.Panel.tailscaleHint)
-          .font(.caption)
           .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        TailscaleSection(tailscale: tailscale, showsIPAddress: false)
+        TailscaleSection(tailscale: tailscale)
       }
     }
   }
 
   private func cloudflareRow(_ remote: RemoteAccess) -> some View {
-    let isBusy: Bool = switch remote.phase {
-    case .signingIn, .settingUp, .turningOff: true
-    case .off, .confirming, .on: false
-    }
-    let isConfirming: Bool = if case .confirming = remote.phase { true } else { false }
-    let isExpanded = expanded == .cloudflare || isBusy || isConfirming
-    let isActive: Bool = if case .on = remote.phase { true } else { isBusy }
-    let warns: Bool = switch remote.phase {
-    case .off, .confirming: remote.failure != nil
-    case .signingIn, .settingUp, .turningOff, .on: false
-    }
-    let summary: LocalizedStringResource = switch remote.phase {
-    case .on: .Panel.remoteOn
-    case .signingIn, .settingUp: .Panel.remoteSettingUp
-    case .turningOff: .Remote.turningOff
-    case .confirming, .off: .Panel.remoteOff
+    let status: ServiceStatus = switch remote.phase {
+    case .on: connected(by: .cloudflare)
+    case .signingIn, .settingUp: .connecting
+    case .turningOff: .off
+    case .confirming, .off: remote.failure == nil ? .off : .failed
     }
 
-    return DisclosureChannelRow(
-      isExpanded: isExpanded,
-      onToggle: { toggle(.cloudflare) }
+    return DisclosureRow(
+      title: Text(verbatim: "Cloudflare"), note: Text(status.text), warns: status.warns,
+      isExpanded: expanded == .cloudflare, onToggle: { toggle(.cloudflare) }
     ) {
-      LinkIcon(kind: .cloudflare, active: isActive)
-      ChannelTitle(title: Text(verbatim: "Cloudflare"), subtitle: Text(summary), monospacedSubtitle: false, warns: warns)
-      Spacer(minLength: 4)
+      LinkIcon(kind: .cloudflare, active: status.isLit)
     } detail: {
       VStack(alignment: .leading, spacing: 8) {
         Text(.Panel.cloudflareHint)
-          .font(.caption)
           .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
         RemoteSection(remote: remote)
       }
     }
   }
 
-  private func toggle(_ channel: Channel) {
-    expanded = expanded == channel ? nil : channel
+  private func toggle(_ row: Row) {
+    expanded = expanded == row ? nil : row
   }
 
   // MARK: - Tab 2: Devices
 
+  /// How many devices show before the rest fold away.
+  private static let foldedDevices = 5
+
   @ViewBuilder private var devicesTab: some View {
     if let trust = model.trust {
-      let accountClients = trust.accountDevices.filter { $0.role == .client }
-      let accountKeys = Set(accountClients.map(\.key))
-      let manualClients = trust.approved.filter { !accountKeys.contains($0.key) }
-
+      let devices = model.listedDevices
       VStack(alignment: .leading, spacing: 10) {
-        if trust.containerIdentifier != nil {
-          VStack(alignment: .leading, spacing: 4) {
-            SectionCaption(title: .Devices.onICloudAccount)
-            SectionBox {
-              if accountClients.isEmpty {
-                EmptyGroupRow(text: trust.accountFailure ?? .Devices.noDevices)
-              } else {
-                ForEach(Array(accountClients.enumerated()), id: \.element.key) { index, entry in
-                  let device = trust.approved.first { $0.key == entry.key }
-                  if index > 0 { Divider() }
-                  DeviceItemRow(
-                    kind: entry.kind,
-                    name: device?.name ?? entry.name,
-                    placeholder: entry.name,
-                    onRename: device.map { device in { trust.rename(device.key, to: $0) } }
-                  )
+        PanelBox {
+          if devices.isEmpty {
+            Text(.Devices.noDevices)
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 11)
+              .padding(.vertical, 8)
+          }
+          ForEach(devices.prefix(Self.foldedDevices)) { device in
+            if device.id != devices.first?.id { Divider() }
+            DeviceItemRow(device: device, trust: trust)
+          }
+          if devices.count > Self.foldedDevices {
+            CollapsibleSection(isExpanded: showsAllDevices) {
+              VStack(alignment: .leading, spacing: 0) {
+                ForEach(devices.dropFirst(Self.foldedDevices)) { device in
+                  Divider()
+                  DeviceItemRow(device: device, trust: trust)
                 }
               }
             }
+            Divider()
+            Button(String(localized: showsAllDevices ? .Devices.showLess : .Devices.showAll(count: devices.count))) {
+              showsAllDevices.toggle()
+            }
+            .buttonStyle(.borderless)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
           }
         }
 
-        VStack(alignment: .leading, spacing: 4) {
-          HStack {
-            SectionCaption(title: .Devices.pairedManually)
-            Spacer()
-            Button(
-              trust.isPairingOpen ? String(localized: .Common.cancel) : String(localized: .Devices.addNewDeviceButton)
-            ) {
-              if trust.isPairingOpen {
-                trust.closePairingWindow()
-              } else {
-                trust.openPairingWindow()
-                lastPairingWindow = trust.pairingWindow
-              }
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(Color.accentColor)
-          }
+        if trust.containerIdentifier != nil, let failure = trust.accountFailure {
+          WarningText(text: failure)
+        }
 
-          SectionBox {
-            CollapsibleSection(isExpanded: trust.isPairingOpen) {
-              if let window = trust.pairingWindow ?? lastPairingWindow {
-                VStack(alignment: .leading, spacing: 0) {
-                  PairingView(trust: trust, window: window, showsHeader: false)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 10)
-                  if !manualClients.isEmpty {
-                    Divider()
-                  }
-                }
-                .background(.quaternary.opacity(0.32), in: .rect)
-              }
-            }
-
-            if manualClients.isEmpty {
-              CollapsibleSection(isExpanded: !trust.isPairingOpen) {
-                EmptyGroupRow(text: .Devices.noDevices)
-              }
-            } else {
-              ForEach(Array(manualClients.enumerated()), id: \.element.key) { index, device in
-                if index > 0 { Divider() }
-                DeviceItemRow(
-                  kind: device.kind,
-                  name: device.name,
-                  placeholder: device.ownName,
-                  onRename: { trust.rename(device.key, to: $0) },
-                  onRemove: { trust.remove(device.key) }
-                )
-              }
+        PanelBox {
+          DisclosureRow(
+            title: Text(.Devices.addNewDevice), indentsDetail: false, isExpanded: trust.isPairingOpen,
+            onToggle: trust.isPairingOpen ? trust.closePairingWindow : trust.openPairingWindow
+          ) {
+            RowSymbol(name: "plus", color: .accentColor)
+          } detail: {
+            if let window = trust.pairingWindow ?? lastPairingWindow {
+              PairingView(trust: trust, window: window, showsHeader: false)
             }
           }
         }
       }
-    } else {
-      EmptyGroupRow(text: .Panel.keyUnreadable)
     }
   }
 
@@ -547,167 +413,119 @@ struct HostPanel: View {
 
   private var settingsTab: some View {
     VStack(alignment: .leading, spacing: 10) {
-      VStack(alignment: .leading, spacing: 4) {
-        SectionCaption(title: .Panel.permissionsAndExtensions)
-        SectionBox {
-          settingPermissionRow(
-            title: .Panel.accessibility,
-            status: permissions.accessibility,
-            request: permissions.requestAccessibility
+      PanelBox {
+        permissionsRow
+        Divider()
+        captureRow
+        Divider()
+        toggleRow(
+          "power",
+          .Panel.openAtLogin,
+          isOn: Binding(
+            get: { permissions.launchesAtLogin },
+            set: { permissions.setLaunchesAtLogin($0) }
           )
-          Divider()
-          settingPermissionRow(
-            title: .Panel.screenRecording,
-            status: permissions.screenRecording,
-            request: permissions.requestScreenRecording
-          )
-          Divider()
-          settingPermissionRow(
-            title: .Panel.systemAudio,
-            status: permissions.audioCapture,
-            request: permissions.requestAudioCapture
-          )
-          Divider()
-          cameraSettingRow
-          Divider()
-          microphoneSettingRow
-          if model.microphone.status == .installed {
-            Divider()
-            settingToggle(.Panel.microphoneSwitchesInput, isOn: Bindable(model.microphone).switchesInput)
-          }
-        }
-      }
-
-      VStack(alignment: .leading, spacing: 4) {
-        SectionCaption(title: .Panel.general)
-        SectionBox {
-          settingToggle(
-            .Panel.openAtLogin,
-            isOn: Binding(
-              get: { permissions.launchesAtLogin },
-              set: { permissions.setLaunchesAtLogin($0) }
-            )
-          )
-          Divider()
-          settingToggle(.Updates.automaticUpdates, isOn: Bindable(updater).automaticallyUpdates)
-        }
+        )
+        Divider()
+        toggleRow("arrow.triangle.2.circlepath", .Updates.automaticUpdates, isOn: Bindable(updater).automaticallyUpdates)
       }
 
       if model.disconnectedDisplays > 0 {
-        Text(.Panel.leftoverDisplays(count: model.disconnectedDisplays))
-          .font(.caption)
-          .foregroundStyle(.orange)
-          .fixedSize(horizontal: false, vertical: true)
-          .textSelection(.enabled)
-          .padding(.horizontal, 3)
+        WarningText(text: .Panel.leftoverDisplays(count: model.disconnectedDisplays))
       }
     }
   }
 
-  private func settingPermissionRow(
-    title: LocalizedStringResource,
-    status: HostPermissions.Status,
-    request: @escaping () -> Void
+  private var permissionsRow: some View {
+    DisclosureRow(
+      title: Text(.Panel.permissions),
+      note: Text(permissions.allGranted ? .Setup.allowed : .Panel.permissionsMissing(count: permissions.missingCount)),
+      warns: !permissions.allGranted, isExpanded: expanded == .permissions, onToggle: { toggle(.permissions) }
+    ) {
+      RowSymbol(name: "lock.shield")
+    } detail: {
+      VStack(alignment: .leading, spacing: 7) {
+        permission(.Panel.accessibility, permissions.accessibility, request: permissions.requestAccessibility)
+        permission(.Panel.screenRecording, permissions.screenRecording, request: permissions.requestScreenRecording)
+        permission(.Panel.systemAudio, permissions.audioCapture, request: permissions.requestAudioCapture)
+      }
+    }
+  }
+
+  private func permission(
+    _ title: LocalizedStringResource, _ status: HostPermissions.Status, request: @escaping () -> Void
   ) -> some View {
-    settingRow(title, problem: status == .needsRelaunch ? .Panel.needsReopen : nil) {
-      switch status {
-      case .granted:
-        settingDone
-      case .needsRelaunch:
-        Button(String(localized: .Panel.reopen), action: permissions.relaunch)
-      case .missing:
-        Button(String(localized: .Setup.allow), action: request)
-          .buttonStyle(.borderedProminent)
+    let needsReopen = status == .needsRelaunch
+    return settingRow(title, note: needsReopen ? .Panel.needsReopen : nil, warns: needsReopen) {
+      PermissionControl(status: status, request: request, relaunch: permissions.relaunch)
+    }
+  }
+
+  /// The optional virtual camera and microphone. Open, the one with a problem says it itself.
+  private var captureRow: some View {
+    let problem = expanded == .capture ? nil : cameraProblem ?? microphoneProblem
+    return DisclosureRow(
+      title: Text(.Panel.continuity), note: Text(problem ?? .Panel.cameraAndMicrophone), warns: problem != nil,
+      isExpanded: expanded == .capture, onToggle: { toggle(.capture) }
+    ) {
+      RowSymbol(name: "arrow.left.arrow.right")
+    } detail: {
+      VStack(alignment: .leading, spacing: 7) {
+        settingRow(.Panel.virtualCamera, note: cameraProblem, warns: true) {
+          CameraControl(camera: model.camera)
+        }
+        // Said before the button is pressed: it asks for a password and cuts the Mac's sound for a moment.
+        settingRow(
+          .Panel.virtualMicrophone,
+          note: microphoneProblem ?? (model.microphone.status == .installed ? nil : .Setup.microphoneNotInstalled),
+          warns: microphoneProblem != nil
+        ) {
+          MicrophoneControl(microphone: model.microphone)
+        }
       }
     }
   }
 
-  private var cameraSettingRow: some View {
-    let status = model.camera.status
-    let problem: LocalizedStringResource? = switch status {
+  private var cameraProblem: LocalizedStringResource? {
+    switch model.camera.status {
     case .awaitingApproval: .Panel.cameraNotEnabled
     case .failed: .Panel.cameraIncomplete
-    default: nil
+    case .unknown, .notInstalled, .installing, .installed: nil
     }
-    return settingRow(.Panel.virtualCamera, problem: problem) {
-      switch status {
-      case .installed:
-        settingDone
-      case .unknown, .installing:
-        ProgressView()
-      case .awaitingApproval:
-        Button(String(localized: .Panel.openSettings), action: model.camera.openSettings)
-      case .notInstalled, .failed:
-        Button(
-          status == .failed ? String(localized: .Common.retry) : String(localized: .Panel.enable),
-          action: model.camera.install
-        )
+  }
+
+  private var microphoneProblem: LocalizedStringResource? {
+    model.microphone.status == .failed ? .Setup.cameraFailed : nil
+  }
+
+  private func toggleRow(_ symbol: String, _ title: LocalizedStringResource, isOn: Binding<Bool>) -> some View {
+    Toggle(isOn: isOn) {
+      HStack(spacing: 10) {
+        RowSymbol(name: symbol)
+        RowTitle(title: Text(title))
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
+    .toggleStyle(.switch)
+    .controlSize(.mini)
+    .padding(.horizontal, 11)
+    .padding(.vertical, 8)
   }
 
-  private var microphoneSettingRow: some View {
-    let status = model.microphone.status
-    return settingRow(
-      .Panel.virtualMicrophone,
-      problem: status == .failed ? .Setup.cameraFailed : nil,
-      // Said before the button is pressed: it asks for a password and cuts the Mac's sound for a moment.
-      detail: status == .installed ? nil : .Setup.microphoneNotInstalled
-    ) {
-      switch status {
-      case .installed:
-        settingDone
-      case .installing:
-        ProgressView()
-      case .notInstalled, .failed:
-        Button(
-          status == .failed ? String(localized: .Common.retry) : String(localized: .Setup.install),
-          action: model.microphone.install
-        )
-      }
-    }
-  }
-
-  private func settingToggle(_ title: LocalizedStringResource, isOn: Binding<Bool>) -> some View {
-    settingRow(title) {
-      Toggle("", isOn: isOn)
-        .labelsHidden()
-        .toggleStyle(.switch)
-        .controlSize(.mini)
-    }
-  }
-
-  /// One setting: its title, over what is wrong with it or else what it does, and its control.
+  /// One setting of an open row: its title, over what is wrong with it or else what it does, and its control.
   private func settingRow(
-    _ title: LocalizedStringResource,
-    problem: LocalizedStringResource? = nil,
-    detail: LocalizedStringResource? = nil,
+    _ title: LocalizedStringResource, note: LocalizedStringResource?, warns: Bool,
     @ViewBuilder control: () -> some View
   ) -> some View {
     HStack(spacing: 8) {
-      VStack(alignment: .leading, spacing: 1.5) {
-        Text(title)
-          .font(.system(size: 12.5))
-        if let note = problem ?? detail {
-          Text(note)
-            .font(.system(size: 10.5))
-            .foregroundStyle(problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
+      RowTitle(title: Text(title), note: note.map { Text($0) }, warns: warns)
       Spacer()
       control()
+        .labelStyle(.iconOnly)
         .controlSize(.small)
+        .fixedSize()
     }
-    .padding(.horizontal, 11)
-    .padding(.vertical, 7)
-    .frame(minHeight: 36)
-  }
-
-  private var settingDone: some View {
-    Image(systemName: "checkmark")
-      .font(.system(size: 11.5, weight: .bold))
-      .foregroundStyle(.green)
+    .frame(minHeight: 22)
   }
 
   // MARK: - Footer
@@ -715,21 +533,17 @@ struct HostPanel: View {
   private var footer: some View {
     HStack(spacing: 8) {
       Text(verbatim: "v\(HostUpdater.currentVersion)")
-        .font(.system(size: 11, design: .monospaced))
-        .foregroundStyle(.secondary)
       updateStatus
-        .font(.system(size: 11))
-        .foregroundStyle(.secondary)
         .controlSize(.mini)
       Spacer()
       Button(String(localized: .Panel.quit), action: HostAppDelegate.quit)
-        .buttonStyle(.plain)
-        .font(.system(size: 11.5))
-        .foregroundStyle(.secondary)
+        .buttonStyle(.borderless)
         .keyboardShortcut("q")
     }
+    .font(.subheadline)
+    .foregroundStyle(.secondary)
     .padding(.horizontal, 14)
-    .padding(.vertical, 7.5)
+    .padding(.vertical, 8)
   }
 
   @ViewBuilder private var updateStatus: some View {
@@ -840,63 +654,71 @@ private struct CollapsibleSection<Content: View>: View {
   }
 }
 
-/// Elevated grouped section card using semantic system material hierarchy and explicit `.rect` clipping.
-private struct SectionBox<Content: View>: View {
+/// A card of rows, each keeping its own distance from the sides so that the dividers reach them.
+private struct PanelBox<Content: View>: View {
   @ViewBuilder let content: Content
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      content
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(.quaternary.opacity(0.22), in: .rect(cornerRadius: 9))
-    .clipShape(.rect(cornerRadius: 9))
-    .overlay {
-      RoundedRectangle(cornerRadius: 9, style: .continuous)
-        .strokeBorder(.separator, lineWidth: 0.5)
-    }
+    VStack(alignment: .leading, spacing: 0) { content }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(.quaternary.opacity(0.22), in: .rect(cornerRadius: 9))
+      .clipShape(.rect(cornerRadius: 9))
+      .overlay {
+        RoundedRectangle(cornerRadius: 9)
+          .strokeBorder(.separator, lineWidth: 0.5)
+      }
   }
 }
 
-/// Expandable channel row inside `SectionBox` with smooth height unfolding and a recessed secondary surface layer.
-private struct DisclosureChannelRow<Header: View, Detail: View>: View {
+/// A row that opens to its details. The system's `DisclosureGroup` changes the popover's height in one step, so the
+/// details unfold in a `CollapsibleSection`.
+private struct DisclosureRow<Icon: View, Detail: View>: View {
+  let title: Text
+  var note: Text?
+  var warns = false
+  /// What the button beside the chevron copies.
+  var copies: String?
+  /// Under the title; otherwise across the whole card, for what is centered in it.
+  var indentsDetail = true
   let isExpanded: Bool
   let onToggle: () -> Void
-  @ViewBuilder let header: () -> Header
+  @ViewBuilder let icon: Icon
   @ViewBuilder let detail: () -> Detail
-  @State private var hovered = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 10) {
-        header()
-        Image(systemName: "chevron.right")
-          .font(.system(size: 10.5, weight: .semibold))
-          .foregroundStyle(.secondary)
-          .frame(width: 14, height: 14)
-          .rotationEffect(.degrees(isExpanded ? 90 : 0))
-          .animation(.snappy(duration: 0.2, extraBounce: 0), value: isExpanded)
+      Button(action: onToggle) {
+        HStack(spacing: 10) {
+          icon
+          RowTitle(title: title, note: note, warns: warns)
+          Spacer(minLength: copies == nil ? 4 : 28)
+          Image(systemName: "chevron.right")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+            .animation(.snappy(duration: 0.2, extraBounce: 0), value: isExpanded)
+        }
+        .padding(.vertical, 8)
+        .contentShape(.rect)
       }
-      .padding(.horizontal, 11)
-      .padding(.vertical, 8.5)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(hovered ? AnyShapeStyle(.quaternary.opacity(0.28)) : AnyShapeStyle(.clear), in: .rect)
-      .contentShape(.rect)
-      .onTapGesture(perform: onToggle)
-      .onHover { hovered = $0 }
+      .buttonStyle(.plain)
+      // Beside the row's button, since a button can't hold another.
+      .overlay(alignment: .trailing) {
+        if let copies {
+          CopyButton(text: copies)
+            .padding(.trailing, 20)
+        }
+      }
 
       CollapsibleSection(isExpanded: isExpanded) {
-        VStack(alignment: .leading, spacing: 0) {
-          Divider()
-          detail()
-            .padding(.leading, 39)
-            .padding(.trailing, 11)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(.quaternary.opacity(0.32), in: .rect)
+        detail()
+          .font(.subheadline)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.leading, indentsDetail ? 28 : 0)
+          .padding(.bottom, 10)
       }
     }
+    .padding(.horizontal, 11)
   }
 }
 
@@ -925,162 +747,95 @@ extension NatKind {
   }
 }
 
-private struct ChannelTitle: View {
+/// A row's title, over what there is to say about it.
+private struct RowTitle: View {
   let title: Text
-  let subtitle: Text
-  let monospacedSubtitle: Bool
+  var note: Text?
   var warns = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 1.5) {
+    VStack(alignment: .leading, spacing: 2) {
       title
-        .font(.system(size: 12.5, weight: .medium))
-        .lineLimit(1)
-      subtitle
-        .font(monospacedSubtitle ? .system(size: 10.5, design: .monospaced) : .system(size: 11))
+        .font(.body)
+      note?
+        .font(.subheadline)
         .foregroundStyle(warns ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-        .lineLimit(1)
-        .truncationMode(.middle)
     }
+    .fixedSize(horizontal: false, vertical: true)
   }
 }
 
-private struct CopyIconButton: View {
-  let text: String
-  @State private var copied = false
-  @State private var hovered = false
-
-  var body: some View {
-    Button {
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(text, forType: .string)
-      copied = true
-      Task {
-        try? await Task.sleep(for: .seconds(1.2))
-        copied = false
-      }
-    } label: {
-      Image(systemName: copied ? "checkmark" : "doc.on.doc")
-        .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(
-          copied ? AnyShapeStyle(.green) : (hovered ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-        )
-        .contentTransition(.symbolEffect(.replace))
-        .frame(width: 24, height: 24)
-        .background(hovered ? AnyShapeStyle(.quaternary.opacity(0.45)) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 5))
-        .contentShape(.rect)
-    }
-    .buttonStyle(.plain)
-    .onHover { hovered = $0 }
-    .help(Text(.Panel.copyValue(value: text)))
-    .accessibilityLabel(Text(.Panel.copyValue(value: text)))
-  }
-}
-
-private struct RowActionButton: View {
-  let symbol: String
-  let tooltip: LocalizedStringResource
-  var destructive = false
-  let action: () -> Void
-  @State private var hovered = false
-
-  var body: some View {
-    Button(action: action) {
-      Image(systemName: symbol)
-        .font(.system(size: 11.5, weight: destructive ? .semibold : .medium))
-        .foregroundStyle(
-          hovered
-            ? (destructive ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
-            : AnyShapeStyle(.secondary)
-        )
-        .frame(width: 24, height: 24)
-        .background(hovered ? AnyShapeStyle(.quaternary.opacity(0.5)) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 5))
-        .contentShape(.rect)
-    }
-    .buttonStyle(.plain)
-    .onHover { hovered = $0 }
-    .help(Text(tooltip))
-    .accessibilityLabel(Text(tooltip))
-  }
-}
-
-private struct SectionCaption: View {
-  let title: LocalizedStringResource
-
-  var body: some View {
-    Text(title)
-      .font(.system(size: 11, weight: .medium))
-      .foregroundStyle(.secondary)
-      .padding(.leading, 2)
-  }
-}
-
-private struct EmptyGroupRow: View {
-  let text: LocalizedStringResource
-
-  var body: some View {
-    Text(text)
-      .font(.system(size: 11.5))
-      .foregroundStyle(.secondary)
-      .padding(.horizontal, 11)
-      .frame(minHeight: 36)
-  }
-}
-
-private struct DeviceItemRow: View {
-  let kind: DeviceKind
+/// The symbol a row starts with, as wide as a `LinkIcon`.
+private struct RowSymbol: View {
   let name: String
-  let placeholder: String
-  /// Nil for a device the Mac keeps nothing of yet, which goes by its own name.
-  let onRename: ((String) -> Void)?
-  var onRemove: (() -> Void)? = nil
+  var color = Color.secondary
+
+  var body: some View {
+    Image(systemName: name)
+      .foregroundStyle(color)
+      .frame(width: 18, height: 18)
+      // Beside its row's title, which says it; a switch would take its name from the symbol.
+      .accessibilityHidden(true)
+  }
+}
+
+/// A device of the Devices tab.
+private struct DeviceItemRow: View {
+  let device: ListedDevice
+  let trust: DeviceTrust
 
   @State private var isEditing = false
   @State private var draft = ""
   @FocusState private var fieldFocused: Bool
 
   var body: some View {
-    HStack(spacing: 9) {
-      DeviceIcon(kind: kind)
+    HStack(spacing: 10) {
+      DeviceIcon(kind: device.kind)
         .foregroundStyle(.secondary)
         .frame(width: 18, height: 18)
 
       if isEditing {
-        TextField(placeholder, text: $draft)
+        TextField(device.ownName, text: $draft)
           .textFieldStyle(.roundedBorder)
-          .controlSize(.small)
-          .font(.system(size: 12))
           .focused($fieldFocused)
           .onSubmit { commit() }
-          .onExitCommand { cancel() }
+          .onExitCommand { isEditing = false }
           .onChange(of: fieldFocused) { _, focused in
             if !focused, isEditing { commit() }
           }
-
-        RowActionButton(symbol: "checkmark", tooltip: .Devices.saveName, action: commit)
       } else {
-        Text(name)
-          .font(.system(size: 12.5))
-          .lineLimit(1)
-          .onTapGesture(count: 2) { if onRename != nil { beginEditing() } }
-
-        Spacer(minLength: 6)
-
-        if onRename != nil {
-          RowActionButton(symbol: "pencil", tooltip: .Devices.rename, action: beginEditing)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(device.name)
+            .lineLimit(1)
+          WayIcons(ways: device.ways)
         }
 
-        if let onRemove {
-          RowActionButton(symbol: "xmark", tooltip: .Common.remove, destructive: true, action: onRemove)
+        Spacer(minLength: 4)
+
+        if device.isApproved {
+          Menu {
+            Button(String(localized: .Devices.rename), systemImage: "pencil", action: beginEditing)
+            Button(String(localized: .Common.remove), systemImage: "trash", role: .destructive) {
+              trust.remove(device.id)
+            }
+          } label: {
+            Image(systemName: "ellipsis")
+              .frame(width: 24, height: 24)
+              .contentShape(.rect)
+          }
+          .menuStyle(.button)
+          .buttonStyle(.borderless)
+          .menuIndicator(.hidden)
+          .fixedSize()
         }
       }
     }
     .padding(.horizontal, 11)
-    .frame(minHeight: 36)
+    .frame(minHeight: 48)
   }
 
   private func beginEditing() {
-    draft = name
+    draft = device.name
     isEditing = true
     fieldFocused = true
   }
@@ -1088,10 +843,6 @@ private struct DeviceItemRow: View {
   private func commit() {
     guard isEditing else { return }
     isEditing = false
-    onRename?(draft)
-  }
-
-  private func cancel() {
-    isEditing = false
+    trust.rename(device.id, to: draft)
   }
 }

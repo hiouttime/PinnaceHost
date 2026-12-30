@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::agents::{AgentHub, AgentPlatform, AgentReplySink};
-use crate::{ADMISSION_TIMEOUT, Admission, CLOSING_TIMEOUT, Connections, Reply, Step, Trust, request_name};
+use crate::{ADMISSION_TIMEOUT, Admission, CLOSING_TIMEOUT, Connections, Reply, Service, Step, Trust, request_name};
 
 /// 100 ms of sound, which is no use later.
 const AUDIO_QUEUE: usize = 10;
@@ -315,6 +315,8 @@ struct Driver<H: Host> {
     checking: Option<Checking>,
     stage: Stage<H>,
     path: transport::Sender,
+    /// Whether it came over the owner's own Tailnet.
+    on_tailnet: bool,
     reply: Reply,
     /// Answers the offers that come by the connection itself.
     responder: Arc<Responder>,
@@ -356,7 +358,8 @@ pub async fn run<H: Host>(
     let key = connection.peer_key().to_owned();
     let address = connection.address().ip().to_string();
     log::info!("Client {id} connected from {address} over {:?}, key {:.12}", connection.carrier(), key);
-    let on_account = connection.is_same_tailnet_user() || !trust.is_approved(&key) && host.is_on_account(&key).await;
+    let on_tailnet = connection.is_same_tailnet_user();
+    let on_account = on_tailnet || !trust.is_approved(&key) && host.is_on_account(&key).await;
     let (admission, step) = Admission::begin(
         Arc::clone(trust),
         id,
@@ -374,6 +377,7 @@ pub async fn run<H: Host>(
         stage: Stage::None,
         media: Media { path: path.clone(), audio, video, sequence: Arc::default() },
         path,
+        on_tailnet,
         reply,
         responder,
         tunnel,
@@ -612,7 +616,11 @@ impl<H: Host> Driver<H> {
             Step::Refuse(reason) => self.refuse(ControlResponse::Admission(AdmissionResponse::Failed { reason })),
             Step::LetIn => {
                 self.path.admit();
-                self.host.common().connections.admitted(self.id, &self.key, self.tell.clone());
+                let common = self.host.common();
+                common.connections.admitted(self.id, &self.key, self.tell.clone());
+                if self.on_tailnet {
+                    common.trust.seen_on(&self.key, Service::Tailscale);
+                }
                 self.reply.control(ControlResponse::Hello { host: self.host.describe(&self.key).await });
             }
             Step::Violation => self.stopped = true,

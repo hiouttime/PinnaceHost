@@ -286,6 +286,7 @@ fn main() -> anyhow::Result<()> {
     }
     let result = ui::run(ui::Panel {
         trust: Arc::clone(&started.trust),
+        connections: Arc::clone(&started.host.common.connections),
         listening: started.listening.clone(),
         computer_name: started.computer_name.clone(),
         tailnet: Arc::clone(&started.tailnet),

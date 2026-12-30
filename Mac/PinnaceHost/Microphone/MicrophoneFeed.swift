@@ -33,15 +33,12 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
 
   /// Whether the driver is loaded, for a session's features.
   static var isInstalled: Bool { device(microphoneUID) != nil }
-  /// Whether the Mac's default input moves to the driver while a recording phone is connected. On unless turned off.
-  static var switchesInput: Bool { UserDefaults.standard.object(forKey: switchesInputKey) as? Bool ?? true }
-  static let switchesInputKey = "microphoneSwitchesInput"
   /// The UID of the input the Mac had before the switch, kept until the switch is given back, so a Host that quits or
   /// crashes while the switch holds gives it back at its next launch.
   private static let savedInputKey = "microphoneInputBeforeSwitch"
 
   /// Gives the microphone to session `id`, if the driver is loaded; `want` asks the session's phone to record, or to
-  /// stop. A phone that can record takes the Mac's default input while it stays connected, if the setting allows.
+  /// stop. A phone that can record takes the Mac's default input while it stays connected.
   func claim(_ id: UInt64, phoneRecords: Bool, want: @escaping @Sendable (Bool) -> Void) {
     queue.async { [self] in
       guard microphone != nil || listen() else {
@@ -50,7 +47,7 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
       }
       if phoneRecords {
         recordingPhones.insert(id)
-        if Self.switchesInput { switchInput() }
+        switchInput()
       }
       if player != nil { owner?.want(false) }
       owner = Owner(id: id, want: want)
@@ -79,14 +76,6 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
       log.info("Session \(id, privacy: .public) no longer has the microphone")
       owner = nil
       player = nil
-    }
-  }
-
-  /// The setting changed: a phone connected now takes the input, or the input goes back.
-  func settingChanged() {
-    queue.sync { [self] in
-      if Self.switchesInput, !recordingPhones.isEmpty { return switchInput() }
-      restore()
     }
   }
 

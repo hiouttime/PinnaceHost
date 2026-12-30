@@ -9,7 +9,6 @@ mod session;
 mod stage;
 mod vault;
 mod vibration;
-mod video;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -55,16 +54,14 @@ async fn serve(options: Options) -> anyhow::Result<()> {
     if options.pair {
         trust.open_pairing_window();
     }
-    let key = identity.key().to_owned();
     let listener = pinnace_host_common::listen(&identity, options.port).await?;
     log::info!("Listening on port {}", listener.local_addr().port());
-    let common = Common::new(key.clone(), trust, Arc::new(DefaultAgentPlatform));
+    let common = Common::new(identity.key().to_owned(), trust, Arc::new(DefaultAgentPlatform));
     let reach = Reach::start(
         options.name.clone(),
-        key,
+        &common,
         options.redirect_page,
         listener.answerer(),
-        Arc::clone(&common.connections),
         vault,
     );
     let host = Host::new(common, options.name, options.via, platform, reach);

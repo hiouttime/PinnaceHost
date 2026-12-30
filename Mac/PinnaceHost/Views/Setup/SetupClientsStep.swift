@@ -4,27 +4,42 @@ import PinnaceProtocol
 import SwiftUI
 
 /// Getting the first phone in: where to download the client, the phones on this Mac's accounts and those already let
-/// in, and adding one by hand. Offers to open at login.
+/// in, and adding one by hand. Offers to open at login and to update by itself.
 struct SetupClientsStep: View {
-  let trust: DeviceTrust?
-  let remote: RemoteAccess?
+  let model: HostModel
   let permissions: HostPermissions
+  let updater: HostUpdater
   @State private var opensAtLogin = true
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 20) {
-      SetupHeader(title: .Setup.clientsTitle, detail: .Setup.clientsDetail)
-      download
-      if let trust {
-        clients(trust)
+    SetupStep(title: .Setup.clientsTitle, detail: .Setup.clientsDetail) {
+      Section { download }
+      if let trust = model.trust {
+        Section {
+          clients(trust)
+        } header: {
+          Text(.Setup.clientsSection)
+        } footer: {
+          Text(manualGuide)
+        }
       } else {
         Label { Text(.Setup.keyUnavailable) } icon: { Image(systemName: "xmark.octagon.fill") }
           .foregroundStyle(.red)
       }
-      Spacer(minLength: 0)
-      Toggle(String(localized: .Setup.openAtLogin), isOn: $opensAtLogin)
+      Section {
+        Toggle(String(localized: .Setup.openAtLogin), isOn: $opensAtLogin)
+        Toggle(String(localized: .Setup.keepUpdated), isOn: Bindable(updater).automaticallyUpdates)
+      }
     }
-    // A form choice, checked by default, applied on leaving the step: Done closing setup leaves it too.
+    // A phone that joined the account since shows up here within seconds: setup is shown seldom and briefly, so the
+    // frequent looks cost little.
+    .task {
+      while !Task.isCancelled {
+        await model.trust?.syncAccount()
+        try? await Task.sleep(for: .seconds(3))
+      }
+    }
+    // A form choice, on by default, applied on leaving the step: Done closing setup leaves it too.
     .onDisappear { permissions.setLaunchesAtLogin(opensAtLogin) }
   }
 
@@ -44,69 +59,39 @@ struct SetupClientsStep: View {
         Text(AttributedString(localized: .Setup.downloadDetail))
           .foregroundStyle(.secondary)
       }
-      Spacer(minLength: 0)
     }
-    .padding(14)
-    .background(.background.secondary, in: .rect(cornerRadius: 12))
   }
 
-  private func clients(_ trust: DeviceTrust) -> some View {
-    let onAccount = trust.accountDevices.filter { entry in
-      entry.role == .client && !trust.approved.contains { $0.key == entry.key }
-    }
-    return SetupSection(title: .Setup.clientsSection, footer: manualGuide) {
-      ForEach(trust.approved, id: \.key) { device in
-        client(device.name, kind: device.kind, state: .Setup.allowed)
-        Divider()
-      }
-      ForEach(onAccount, id: \.key) { entry in
-        client(entry.name, kind: entry.kind, state: .Setup.sameICloud)
-        Divider()
-      }
-      if trust.approved.isEmpty, onAccount.isEmpty {
-        SetupRow {
-          ProgressView().controlSize(.small)
-          Text(accountNote(trust))
+  @ViewBuilder private func clients(_ trust: DeviceTrust) -> some View {
+    ForEach(model.listedDevices) { device in
+      LabeledContent {
+        WayIcons(ways: device.ways)
+      } label: {
+        Label { Text(device.name) } icon: {
+          DeviceIcon(kind: device.kind)
             .foregroundStyle(.secondary)
+            .frame(width: 18, height: 18)
         }
-        .padding(.vertical, 6)
-        Divider()
-      }
-      if trust.isPairingOpen, let window = trust.pairingWindow {
-        PairingView(trust: trust, window: window)
-          .padding(14)
-      } else {
-        Button(String(localized: .Devices.addNewDevice), systemImage: "plus") { trust.openPairingWindow() }
-          .buttonStyle(.borderless)
-          .frame(maxWidth: .infinity, minHeight: 40)
       }
     }
-    // A phone that joined the account since shows up here within seconds: setup is shown seldom and briefly, so the
-    // frequent looks cost little.
-    .task {
-      while !Task.isCancelled {
-        await trust.syncAccount()
-        try? await Task.sleep(for: .seconds(3))
+    let services = model.services
+    if !services.isEmpty {
+      Label {
+        Text(.Setup.lookingForDevices(services: services.map(\.name).formatted(.list(type: .and))))
+          .foregroundStyle(.secondary)
+      } icon: {
+        ProgressView().controlSize(.small)
+          .frame(width: 18, height: 18)
       }
     }
-  }
-
-  private func client(_ name: String, kind: DeviceKind, state: LocalizedStringResource) -> some View {
-    SetupRow {
-      DeviceIcon(kind: kind)
-        .foregroundStyle(.secondary)
-        .frame(width: 18, height: 18)
-      Text(name)
-      Spacer()
-      Label { Text(state) } icon: { Image(systemName: "checkmark.circle.fill") }
-        .foregroundStyle(.green)
+    if trust.containerIdentifier != nil, let failure = trust.accountFailure {
+      WarningText(text: failure)
     }
-  }
-
-  private func accountNote(_ trust: DeviceTrust) -> LocalizedStringResource {
-    if let failure = trust.accountFailure { return failure }
-    if case .on = remote?.phase { return .Setup.accountNoteBoth }
-    return .Setup.accountNoteICloud
+    if trust.isPairingOpen, let window = trust.pairingWindow {
+      PairingView(trust: trust, window: window)
+    } else {
+      Button(String(localized: .Devices.addNewDevice), systemImage: "plus") { trust.openPairingWindow() }
+    }
   }
 
   /// What to type on a phone that finds this Mac neither on its account nor on the network.

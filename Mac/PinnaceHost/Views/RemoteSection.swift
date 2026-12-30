@@ -34,7 +34,6 @@ struct RemoteSection: View {
           Toggle(String(localized: .Remote.paysForWorkers), isOn: $remote.paysForWorkers)
             .toggleStyle(.checkbox)
             .controlSize(.small)
-            .font(.caption)
           Spacer()
           Menu(String(localized: .Remote.turnOffMenu)) {
             Button(String(localized: .Remote.turnOff)) { remote.turnOff(deletingDatabase: false) }
@@ -49,56 +48,36 @@ struct RemoteSection: View {
       case .turningOff:
         progress(.Remote.turningOff, cancellable: false)
       }
-      if let failure = remote.failure {
-        Text(failure)
-          .font(.caption)
-          .foregroundStyle(.orange)
-          .fixedSize(horizontal: false, vertical: true)
-          .textSelection(.enabled)
-      }
+      if let failure = remote.failure { WarningText(text: failure) }
     }
+    .font(.subheadline)
   }
 
   private var disclosure: some View {
     VStack(alignment: .leading, spacing: 8) {
       Text(.Remote.permissionsIntro)
-        .font(.system(size: 11, weight: .medium))
         .foregroundStyle(.secondary)
 
-      VStack(alignment: .leading, spacing: 6) {
-        ForEach(CloudflareOAuth.permissions, id: \.symbol) { item in
-          HStack(alignment: .top, spacing: 7) {
-            Image(systemName: item.symbol)
-              .font(.system(size: 11.5, weight: .medium))
+      ForEach(CloudflareOAuth.permissions, id: \.symbol) { item in
+        Label {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(item.title)
+            Text(item.detail)
               .foregroundStyle(.secondary)
-              .frame(width: 14, alignment: .center)
-              .padding(.top, 1.5)
-            VStack(alignment: .leading, spacing: 1.5) {
-              Text(item.title)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.primary)
-              Text(item.detail)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
           }
+        } icon: {
+          Image(systemName: item.symbol)
+            .foregroundStyle(.secondary)
         }
       }
 
       Divider()
 
-      HStack(alignment: .top, spacing: 7) {
+      Label { Text(CloudflareOAuth.freeTierSummary) } icon: {
         Image(systemName: "checkmark.shield")
-          .font(.system(size: 11.5, weight: .medium))
           .foregroundStyle(.green)
-          .frame(width: 14, alignment: .center)
-          .padding(.top, 1)
-        Text(CloudflareOAuth.freeTierSummary)
-          .font(.system(size: 10.5))
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
       }
+      .foregroundStyle(.secondary)
 
       HStack {
         Button(String(localized: .Common.cancel)) {
@@ -113,20 +92,17 @@ struct RemoteSection: View {
           .controlSize(.small)
           .keyboardShortcut(.defaultAction)
       }
-      .padding(.top, 1)
     }
-    .font(.caption)
+    .fixedSize(horizontal: false, vertical: true)
   }
 
   @ViewBuilder private var usage: some View {
     switch remote.usage {
     case nil:
       Text(.Remote.readingUsage)
-        .font(.caption)
         .foregroundStyle(.secondary)
     case .failure(let error):
       Text(.Remote.usageFailed(detail: String(localized: error.message)))
-        .font(.caption)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
     case .success(let usage):
@@ -147,7 +123,6 @@ struct RemoteSection: View {
           .help(item.detailTooltip)
         }
       }
-      .font(.caption)
     }
   }
 
@@ -155,7 +130,6 @@ struct RemoteSection: View {
     HStack(spacing: 8) {
       ProgressView().controlSize(.small)
       Text(text)
-        .font(.caption)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
       Spacer()

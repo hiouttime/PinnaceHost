@@ -44,7 +44,7 @@ struct PinnaceHostApp: App {
     // Status bar popover is managed by StatusBarController (NSPopover); this setup window comes up only until setup
     // finishes once, or when the app quit with it open.
     Window(Text(.Setup.windowTitle), id: SetupView.windowID) {
-      SetupView(model: delegate.model, permissions: delegate.permissions)
+      SetupView(model: delegate.model, permissions: delegate.permissions, updater: delegate.updater)
     }
     .windowResizability(.contentSize)
     .windowStyle(.hiddenTitleBar)

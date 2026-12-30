@@ -43,90 +43,6 @@
         }
       }
     },
-    "accountNoteBoth" : {
-      "comment" : "Shown while no device is listed yet, with remote access through Cloudflare on.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Devices signed in to the same iCloud or Cloudflare account as this Mac will show up here shortly."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "与这台设备登录了相同 iCloud 或 Cloudflare 账户的客户端很快就会出现在这里。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "與這台 Mac 登入相同 iCloud 或 Cloudflare 帳號的裝置很快就會出現在這裡。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この Mac と同じ iCloud または Cloudflare アカウントにサインインしているデバイスが、まもなくここに表示されます。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Устройства, на которых выполнен вход в ту же учётную запись iCloud или Cloudflare, что и на этом Mac, скоро появятся здесь."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu Mac ile aynı iCloud veya Cloudflare hesabına giriş yapmış cihazlar kısa süre içinde burada görünecek."
-          }
-        }
-      }
-    },
-    "accountNoteICloud" : {
-      "comment" : "Shown while no device is listed yet, in builds with iCloud only.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Devices signed in to the same iCloud account as this Mac will show up here shortly."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "与这台设备登录了相同 iCloud 账户的客户端很快就会出现在这里。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "與這台 Mac 登入相同 iCloud 帳號的裝置很快就會出現在這裡。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この Mac と同じ iCloud アカウントにサインインしているデバイスが、まもなくここに表示されます。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Устройства, на которых выполнен вход в ту же учётную запись iCloud, что и на этом Mac, скоро появятся здесь."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu Mac ile aynı iCloud hesabına giriş yapmış cihazlar kısa süre içinde burada görünecek."
-          }
-        }
-      }
-    },
     "allow" : {
       "comment" : "Button that asks macOS for a permission.",
       "extractionState" : "manual",
@@ -386,37 +302,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apps on the Mac can use your iPhone’s or iPad’s camera."
+            "value" : "Apps on the Mac can use your device’s camera."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上的应用可以使用 iPhone 或 iPad 的摄像头。"
+            "value" : "Mac 上的应用可以使用设备的摄像头。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上的 App 可以使用 iPhone 或 iPad 的相機。"
+            "value" : "Mac 上的 App 可以使用裝置的相機。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上の App で iPhone や iPad のカメラを使用できます。"
+            "value" : "Mac 上の App でデバイスのカメラを使用できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Приложения на Mac могут использовать камеру iPhone или iPad."
+            "value" : "Приложения на Mac могут использовать камеру устройства."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac’teki uygulamalar iPhone’unuzun veya iPad’inizin kamerasını kullanabilir."
+            "value" : "Mac’teki uygulamalar cihazınızın kamerasını kullanabilir."
           }
         }
       }
@@ -1177,44 +1093,44 @@
         }
       }
     },
-    "ipAddress" : {
-      "comment" : "Label next to each of the Mac's IP addresses.",
+    "keepUpdated" : {
+      "comment" : "Switch on the setup page, under “Open Pinnace Host at Login”: install new versions automatically.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "IP Address"
+            "value" : "Update Pinnace Host Automatically"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "IP 地址"
+            "value" : "自动更新 Pinnace Host"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "IP 位址"
+            "value" : "自動更新 Pinnace Host"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "IP アドレス"
+            "value" : "Pinnace Host を自動的にアップデート"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "IP-адрес"
+            "value" : "Обновлять Pinnace Host автоматически"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "IP Adresi"
+            "value" : "Pinnace Host’u Otomatik Güncelle"
           }
         }
       }
@@ -1257,48 +1173,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Bu Mac’in anahtarı Anahtar Zinciri’nde okunamadığı veya oluşturulamadığı için cihazlar şimdilik bağlanamıyor."
-          }
-        }
-      }
-    },
-    "later" : {
-      "comment" : "Button in the setup window that skips the permissions not given yet.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Not Now"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "稍后再说"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "稍後再說"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "後で"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не сейчас"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Şimdi Değil"
           }
         }
       }
@@ -1394,79 +1268,121 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Devices on the same network connect to this Mac by its local network name or the checked IP addresses."
+            "value" : "On the same local network, devices can connect to this Mac by its local network name or the checked IP addresses."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "客户端在同一网络中时，会通过本地网络名称或勾选的 IP 地址连接这台设备。"
+            "value" : "在同一局域网中，可通过本地网络名称或勾选的 IP 地址来连接到这台设备。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同一網路中的裝置會透過本地網路名稱或勾選的 IP 位址連線這台 Mac。"
+            "value" : "在同一區域網路中，可透過本地網路名稱或勾選的 IP 位址連線到這台裝置。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同じネットワーク上のデバイスは、ローカルネットワーク名またはチェックした IP アドレスでこの Mac に接続します。"
+            "value" : "同じローカルネットワーク上では、ローカルネットワーク名またはチェックした IP アドレスでこの Mac に接続できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Устройства в той же сети подключаются к этому Mac по его локальному сетевому имени или по отмеченным IP-адресам."
+            "value" : "В той же локальной сети к этому Mac можно подключиться по его локальному сетевому имени или по отмеченным IP-адресам."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aynı ağdaki cihazlar bu Mac’e yerel ağ adı veya işaretlenen IP adresleriyle bağlanır."
+            "value" : "Aynı yerel ağda bu Mac’e yerel ağ adı veya işaretlenen IP adresleriyle bağlanılabilir."
           }
         }
       }
     },
-    "manualGuide" : {
-      "comment" : "How to add a device by hand, under the devices on the setup page. “Add Device” and “Enter Details Manually” are buttons in the client app; “Add New Device” is the button above on this page. The placeholder is the address to type.",
+    "lookingForDevices" : {
+      "comment" : "Beside a spinner, last in the list of devices on the setup page. The placeholder lists the services signed in to, such as “iCloud, Tailscale”.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Other devices: in Pinnace on the device, tap “Add Device”, then click “Add New Device” above and enter the digits and this Mac’s login password when asked. If the device doesn’t find this Mac, choose “Enter Details Manually”, enter %1$(address)@ as the address, and leave the port empty."
+            "value" : "Looking for devices from %1$(services)@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "其他客户端：在客户端上轻点「添加设备」，再点击上方的「添加新设备」，按提示输入数字和这台设备的登录密码。若客户端没有找到这台设备，请选择「手动输入详细信息」，地址填写 %1$(address)@，端口留空。"
+            "value" : "正在搜索来自 %1$(services)@ 的设备"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "其他裝置：在裝置的 Pinnace 中點一下「加入裝置」，再按一下上方的「加入新裝置」，依照提示輸入數字和這台 Mac 的登入密碼。若裝置沒有找到這台 Mac，請選擇「手動輸入詳細資訊」，位址填寫 %1$(address)@，通訊埠留空。"
+            "value" : "正在搜尋來自 %1$(services)@ 的裝置"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "その他のデバイス：デバイスの Pinnace で「デバイスを追加」をタップし、上の「新しいデバイスを追加」をクリックして、表示に従って数字とこの Mac のログインパスワードを入力します。デバイスがこの Mac を見つけられない場合は、「詳細を手動で入力」を選び、アドレスに %1$(address)@ を入力し、ポートは空欄のままにします。"
+            "value" : "%1$(services)@ のデバイスを検索中"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Другие устройства: в Pinnace на устройстве коснитесь «Добавить устройство», затем нажмите «Добавить новое устройство» выше и введите цифры и пароль входа этого Mac, когда появится запрос. Если устройство не находит этот Mac, выберите «Ввести данные вручную», укажите адрес %1$(address)@, а порт оставьте пустым."
+            "value" : "Поиск устройств из %1$(services)@"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diğer cihazlar: Cihazdaki Pinnace’te “Cihaz Ekle”ye dokunun, ardından yukarıdaki “Yeni Cihaz Ekle”yi tıklayın ve istendiğinde rakamları ve bu Mac’in giriş parolasını girin. Cihaz bu Mac’i bulamazsa “Bilgileri Elle Gir”i seçin, adres olarak %1$(address)@ girin ve portu boş bırakın."
+            "value" : "%1$(services)@ üzerindeki cihazlar aranıyor"
+          }
+        }
+      }
+    },
+    "manualGuide" : {
+      "comment" : "How to add a device by hand, under the devices on the setup page. “Add Device” is a button in the client app. The placeholder is the address to type.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap “Add Device” on the device. If it doesn’t find this Mac by itself, enter the details manually, with %1$(address)@ as the address."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在客户端上点击「添加设备」，若未自动发现设备，请手动输入详细信息，地址填写 %1$(address)@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在用戶端上點一下「加入裝置」，若未自動找到裝置，請手動輸入詳細資訊，位址填寫 %1$(address)@。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスで「デバイスを追加」をタップします。この Mac が自動的に見つからない場合は、詳細を手動で入力し、アドレスに %1$(address)@ を入力してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На устройстве коснитесь «Добавить устройство». Если этот Mac не найден автоматически, введите данные вручную и укажите адрес %1$(address)@."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cihazda “Cihaz Ekle”ye dokunun. Bu Mac otomatik olarak bulunamazsa bilgileri elle girin ve adres olarak %1$(address)@ yazın."
           }
         }
       }
@@ -1520,37 +1436,37 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apps on the Mac can use your iPhone’s or iPad’s microphone."
+            "value" : "Apps on the Mac can use your device’s microphone."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上的应用可以使用 iPhone 或 iPad 的麦克风。"
+            "value" : "Mac 上的应用可以使用设备的麦克风。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上的 App 可以使用 iPhone 或 iPad 的麥克風。"
+            "value" : "Mac 上的 App 可以使用裝置的麥克風。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上の App で iPhone や iPad のマイクを使用できます。"
+            "value" : "Mac 上の App でデバイスのマイクを使用できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Приложения на Mac могут использовать микрофон iPhone или iPad."
+            "value" : "Приложения на Mac могут использовать микрофон устройства."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac’teki uygulamalar iPhone’unuzun veya iPad’inizin mikrofonunu kullanabilir."
+            "value" : "Mac’teki uygulamalar cihazınızın mikrofonunu kullanabilir."
           }
         }
       }
@@ -1975,48 +1891,6 @@
         }
       }
     },
-    "optionalFooter" : {
-      "comment" : "Note under the optional camera extension and microphone driver on the setup page. The quoted names are the camera's and microphone's names as Mac apps list them.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Once they’re installed, apps on the Mac can use your iPhone or iPad as “Pinnace Camera” and “Pinnace Microphone”; the device turns each on only while they use it."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安装后，Mac 上的应用可以把 iPhone 或 iPad 当作「Pinnace Camera」和「Pinnace Microphone」使用；只有它们在使用时，设备才会开启摄像头或麦克风。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安裝後，Mac 上的 App 可以把 iPhone 或 iPad 當作「Pinnace Camera」和「Pinnace Microphone」使用；只有它們在使用時，裝置才會開啟相機或麥克風。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "インストールすると、Mac 上の App が iPhone や iPad を「Pinnace Camera」と「Pinnace Microphone」として使用できます。カメラとマイクは、App が使用しているときだけオンになります。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "После установки приложения на Mac смогут использовать iPhone или iPad как «Pinnace Camera» и «Pinnace Microphone»; устройство включает камеру или микрофон, только пока они их используют."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yüklendikten sonra Mac’teki uygulamalar iPhone’unuzu veya iPad’inizi “Pinnace Camera” ve “Pinnace Microphone” olarak kullanabilir; cihaz her birini yalnızca onlar kullanırken açar."
-          }
-        }
-      }
-    },
     "permissionsDetail" : {
       "comment" : "Description under the permissions page's title.",
       "extractionState" : "manual",
@@ -2307,48 +2181,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Yeniden Aç"
-          }
-        }
-      }
-    },
-    "sameICloud" : {
-      "comment" : "State of a device that may connect because it is on the same iCloud account.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Same iCloud Account"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "同一 iCloud 账户"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "同一 iCloud 帳號"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "同じ iCloud アカウント"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Та же учётная запись iCloud"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aynı iCloud Hesabı"
           }
         }
       }

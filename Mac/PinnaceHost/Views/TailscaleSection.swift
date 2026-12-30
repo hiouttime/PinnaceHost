@@ -1,11 +1,11 @@
 import Foundation
 import PinnaceCore
+import PinnaceProtocol
 import SwiftUI
 
 /// Embedded Tailscale / Headscale configuration and status view shared by `HostPanel` and `SetupNetworkStep`.
 struct TailscaleSection: View {
   @Bindable var tailscale: TailscaleAccess
-  var showsIPAddress = true
 
   var body: some View {
     VStack(alignment: .leading, spacing: 7) {
@@ -30,8 +30,7 @@ struct TailscaleSection: View {
       case .signingIn:
         HStack(spacing: 8) {
           ProgressView().controlSize(.small)
-          Text(tailscale.hasAuthURL ? LocalizedStringResource.Remote.waitingForBrowser : .Remote.connecting)
-            .font(.caption)
+          Text(tailscale.hasAuthURL ? .Remote.waitingForBrowser : ServiceStatus.connecting.text)
             .foregroundStyle(.secondary)
           Spacer()
           if tailscale.hasAuthURL {
@@ -42,15 +41,15 @@ struct TailscaleSection: View {
             .controlSize(.small)
         }
       case .on(let status):
-        if showsIPAddress, !status.ipv4.isEmpty {
+        if !status.ipv4.isEmpty {
           HStack(spacing: 6) {
-            Text(.Remote.nodeIP).font(.caption).foregroundStyle(.secondary)
-            CopyableText(text: status.ipv4)
+            Text(.Remote.nodeIP).foregroundStyle(.secondary)
+            Text(status.ipv4).monospacedDigit()
+            CopyButton(text: status.ipv4)
           }
         }
         HStack(spacing: 8) {
-          statusSummary(status)
-            .font(.caption)
+          (status.connected ? Text(verbatim: status.account) : Text(ServiceStatus.reconnecting.text))
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .truncationMode(.middle)
@@ -59,20 +58,9 @@ struct TailscaleSection: View {
             .controlSize(.small)
         }
       }
-      if let failure = tailscale.failure {
-        Text(failure.message)
-          .font(.caption)
-          .foregroundStyle(.orange)
-          .fixedSize(horizontal: false, vertical: true)
-          .textSelection(.enabled)
-      }
+      if let failure = tailscale.failure { WarningText(text: failure.message) }
     }
-  }
-
-  private func statusSummary(_ status: TailnetStatus) -> Text {
-    if !status.connected { return Text(.Remote.reconnecting) }
-    if !status.account.isEmpty { return Text(verbatim: status.account) }
-    return Text(.Remote.onlinePeers(count: Int(status.peerCount)))
+    .font(.subheadline)
   }
 
   private var configuration: some View {
@@ -100,6 +88,5 @@ struct TailscaleSection: View {
           .keyboardShortcut(.defaultAction)
       }
     }
-    .font(.caption)
   }
 }

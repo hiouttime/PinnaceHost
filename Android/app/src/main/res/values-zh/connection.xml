@@ -5,6 +5,7 @@
     <string name="hide_details">收起详情</string>
     <string name="copy_value">拷贝 %1$s</string>
     <string name="not_connected">未连接</string>
+    <string name="error">异常</string>
     <string name="no_browser">这台设备上没有可以打开网页的浏览器</string>
 
     <string name="local_network">局域网</string>
@@ -13,7 +14,6 @@
     <string name="sign_in">登录</string>
     <string name="sign_out">退出登录</string>
     <string name="connecting">正在连接…</string>
-    <string name="signing_in">正在登录…</string>
     <string name="waiting_for_browser">等待浏览器授权…</string>
     <string name="reopen_page">重开网页</string>
     <string name="reconnecting">正在重连…</string>
@@ -27,8 +27,8 @@
     <string name="auth_key">Auth Key（可选）</string>
     <string name="sign_in_with_key">密钥登录</string>
     <string name="node_ip">节点 IP</string>
-    <plurals name="online_peers">
-        <item quantity="other">在线 · %1$d 台对端设备</item>
+    <plurals name="devices_online">
+        <item quantity="other">%1$d 台设备在线</item>
     </plurals>
     <string name="tailscale_node_removed">Tailscale 节点已从控制台移除，请重新登录</string>
     <string name="tailscale_key_expired">Tailscale 节点密钥已过期，请重新登录</string>
@@ -41,9 +41,6 @@
 
     <string name="cloudflare">Cloudflare</string>
     <string name="cloudflare_hint">相同 Cloudflare 账号下的设备可被自动发现。</string>
-    <string name="cloudflare_on">已开启</string>
-    <string name="cloudflare_off">未开启</string>
-    <string name="setting_up">正在配置…</string>
     <string name="setting_up_resources">正在初始化资源…</string>
     <string name="turning_off">正在关闭…</string>
     <string name="turn_off_menu">关闭…</string>

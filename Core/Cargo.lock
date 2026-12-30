@@ -1238,7 +1238,6 @@ name = "pinnace-protocol"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "hex",
  "log",
  "pinnace-core",
  "rand_core 0.6.4",

@@ -1,6 +1,9 @@
 import CloudKit
 import Foundation
 import PinnaceCore
+#if os(macOS)
+  import IOKit
+#endif
 
 // `DeviceKind` is the Rust core's. A kind is kept in saved devices and trust lists as its number.
 extension DeviceKind: @retroactive Codable {
@@ -38,6 +41,9 @@ public extension Error {
     if let ck = self as? CKError, ck.code == .operationCancelled { return true }
     return false
   }
+
+  /// True when no one is signed in to iCloud on this device, rather than iCloud failing.
+  var isCloudKitSignedOut: Bool { (self as? CKError)?.code == .notAuthenticated }
 }
 
 extension CKDatabase {
@@ -63,7 +69,7 @@ extension CKDatabase {
 ///
 /// Each device writes its record again every `heartbeat`, and any device deletes the records of those that no longer do,
 /// as when Pinnace was removed. When a record was last written is CloudKit's own word (`modificationDate`), compared only
-/// with that of other records, so a device whose clock is wrong deletes nothing. A host whose key changed deletes the
+/// with that of other records, so a device whose clock is wrong deletes nothing. A Mac whose key changed deletes the
 /// records of its old keys at once: only it knows they were its own.
 public actor DeviceDirectory {
   public enum Role: String, Codable, Sendable {
@@ -79,7 +85,7 @@ public actor DeviceDirectory {
     /// such as `studio.local`, then its IP addresses there. Empty for a client.
     public var addresses: [String]
     public var kind: DeviceKind
-    /// The machine a host runs on, the same whatever its key; nil for a client.
+    /// As `DeviceDirectory.machine`: a Mac's host and client have the same one.
     public var machine: String?
 
     public init(
@@ -97,6 +103,19 @@ public actor DeviceDirectory {
       guard role == .host else { return nil }
       return AccountHost(key: key, name: name, addresses: addresses, kind: kind, machine: machine, online: true)
     }
+  }
+
+  /// This Mac's hardware UUID, the same whatever its name or key, so a new key isn't taken for another Mac, nor the
+  /// client on it for another device. Nil on a phone or tablet, which has only the one app.
+  public static var machine: String? {
+    #if os(macOS)
+      let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+      defer { IOObjectRelease(service) }
+      return IORegistryEntryCreateCFProperty(service, "IOPlatformUUID" as CFString, kCFAllocatorDefault, 0)?
+        .takeRetainedValue() as? String
+    #else
+      nil
+    #endif
   }
 
   /// How often, in seconds, a device writes its record again with nothing new in it. Each write wakes the account's other
@@ -174,7 +193,7 @@ public actor DeviceDirectory {
     listed[own.key, default: (own, .distantPast)].entry = own
     let newest = listed.values.map(\.seen).max() ?? .distantPast
     let gone = listed.filter { key, device in
-      let isOwnOldKey = own.machine != nil && device.entry.machine == own.machine
+      let isOwnOldKey = own.machine != nil && device.entry.machine == own.machine && device.entry.role == own.role
       return key != own.key && (isOwnOldKey || device.seen < newest - Self.staleAfter)
     }.map(\.key)
     if !gone.isEmpty {

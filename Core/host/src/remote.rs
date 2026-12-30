@@ -20,7 +20,7 @@ use pinnace_protocol::cloudflare::{
 };
 use tokio::task::AbortHandle;
 
-use crate::{Connections, Vault};
+use crate::{Common, Connections, Service, Trust, Vault};
 
 const TAILNET_STATE_FILE: &str = "tailnet.bin";
 const MACHINE_FILE: &str = "tailnet-machine.bin";
@@ -258,10 +258,9 @@ impl CloudflareAccess {
     /// open-source build has none, or without a listener to answer into.
     pub fn start(
         client_id: Option<String>,
-        device_key: String,
+        common: &Common,
         page: RedirectPage,
         answerer: Option<Answerer>,
-        connections: Arc<Connections>,
         surroundings: Arc<dyn Surroundings>,
         vault: Arc<dyn Vault>,
     ) -> Option<Arc<Self>> {
@@ -270,8 +269,14 @@ impl CloudflareAccess {
         let saved = vault.read(CLOUDFLARE_FILE).filter(|bytes| !bytes.is_empty());
         let kind = surroundings.kind().to_owned();
         let shown = Arc::<Mutex<Shown>>::default();
-        let host = Arc::new(HostSide { connections, surroundings, vault, shown: Arc::clone(&shown) });
-        let remote = CloudflareRemote::new(client_id, device_key, kind, page, responder, host, saved);
+        let host = Arc::new(HostSide {
+            trust: Arc::clone(&common.trust),
+            connections: Arc::clone(&common.connections),
+            surroundings,
+            vault,
+            shown: Arc::clone(&shown),
+        });
+        let remote = CloudflareRemote::new(client_id, common.key.clone(), kind, page, responder, host, saved);
         Some(Arc::new(CloudflareAccess { remote, shown }))
     }
 
@@ -313,6 +318,7 @@ impl CloudflareAccess {
 /// The host's side of its Cloudflare remote access: where the sign-in is kept and its page shown, what the host lists
 /// itself as, and whether a phone is let in.
 struct HostSide {
+    trust: Arc<Trust>,
     connections: Arc<Connections>,
     surroundings: Arc<dyn Surroundings>,
     vault: Arc<dyn Vault>,
@@ -340,6 +346,10 @@ impl RemoteAccessHost for HostSide {
 
     async fn in_session(&self) -> bool {
         self.connections.in_session()
+    }
+
+    fn asked(&self, key: &str) {
+        self.trust.seen_on(key, Service::Cloudflare);
     }
 
     fn save(&self, saved: Option<Vec<u8>>) {

@@ -22,6 +22,14 @@ pub trait Vault: Send + Sync {
     fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()>;
 }
 
+/// What the owner signs both the host and a device in to, which then reaches the host from anywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Service {
+    Tailscale,
+    Cloudflare,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Approved {
     pub key: String,
@@ -32,6 +40,9 @@ pub struct Approved {
     /// The name the person at the host gave it, shown in place of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_name: Option<String>,
+    /// What it was seen signed in to, as it came over it or asked to connect through it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<Service>,
 }
 
 impl Approved {
@@ -104,6 +115,17 @@ impl Trust {
         let Some(device) = approved.iter_mut().find(|approved| approved.key == key) else { return };
         let name = name.trim();
         device.custom_name = (!name.is_empty() && name != device.name).then(|| name.to_owned());
+        self.persist(&approved);
+    }
+
+    /// The device `key` came by `service`. Only an approved device's are kept.
+    pub fn seen_on(&self, key: &str, service: Service) {
+        let mut approved = self.approved_list();
+        let Some(device) = approved.iter_mut().find(|approved| approved.key == key) else { return };
+        if device.services.contains(&service) {
+            return;
+        }
+        device.services.push(service);
         self.persist(&approved);
     }
 
@@ -225,6 +247,7 @@ impl Trust {
             kind: client.kind,
             added_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs()),
             custom_name: None,
+            services: Vec::new(),
         });
         self.persist(&approved);
         None
@@ -238,5 +261,48 @@ impl Trust {
             log::error!("Couldn't save the approved devices: {error}");
         }
         self.changes.send_replace(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Memory(Mutex<Option<Vec<u8>>>);
+
+    impl Vault for Memory {
+        fn read(&self, _: &str) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().clone()
+        }
+
+        fn write(&self, _: &str, bytes: &[u8]) -> std::io::Result<()> {
+            *self.0.lock().unwrap() = Some(bytes.to_vec());
+            Ok(())
+        }
+    }
+
+    struct AnyPassword;
+
+    #[async_trait::async_trait]
+    impl LoginPassword for AnyPassword {
+        async fn is_right(&self, _: String) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn an_approved_device_keeps_what_it_was_seen_on() {
+        let vault = Arc::new(Memory::default());
+        let trust = Trust::load(vault.clone(), Arc::new(AnyPassword));
+        trust.seen_on("phone", Service::Cloudflare);
+        let phone = ClientInfo { name: "Phone".into(), kind: DeviceKind::Iphone };
+        assert_eq!(trust.admit("phone", &phone, "password".into(), false).await, None);
+        assert!(trust.approved()[0].services.is_empty(), "nothing is kept of a device not approved yet");
+        for service in [Service::Cloudflare, Service::Tailscale, Service::Cloudflare] {
+            trust.seen_on("phone", service);
+        }
+        let again = Trust::load(vault, Arc::new(AnyPassword));
+        assert_eq!(again.approved()[0].services, [Service::Cloudflare, Service::Tailscale]);
     }
 }

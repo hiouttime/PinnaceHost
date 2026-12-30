@@ -1,17 +1,27 @@
 import SwiftUI
 
-/// Clean 18×18 vector brand mark for each connection channel in `HostPanel`.
+/// Clean vector brand mark for each connection channel.
 struct LinkIcon: View {
   enum Kind {
     case lan, icloud, tailscale, cloudflare
+
+    var name: String {
+      switch self {
+      case .lan: String(localized: .Panel.localNetwork)
+      case .icloud: "iCloud"
+      case .tailscale: "Tailscale"
+      case .cloudflare: "Cloudflare"
+      }
+    }
   }
 
   let kind: Kind
   var active = true
+  var size: CGFloat = 18
 
   var body: some View {
     mark
-      .frame(width: 18, height: 18)
+      .frame(width: size, height: size)
       .saturation(active ? 1 : 0.25)
       .opacity(active ? 1 : 0.45)
   }
@@ -40,6 +50,24 @@ struct LinkIcon: View {
       Image("Cloudflare")
         .resizable()
         .scaledToFit()
+    }
+  }
+}
+
+/// What a device gets here by; with nothing else, the local network.
+struct WayIcons: View {
+  let ways: [LinkIcon.Kind]
+
+  var body: some View {
+    HStack(spacing: 7) {
+      ForEach(ways.isEmpty ? [.lan] : ways, id: \.self) { way in
+        // Tailscale's mark fills its square, the others are wide and low.
+        LinkIcon(kind: way, size: way == .tailscale ? 10 : 15)
+          .frame(height: 12)
+          .help(way.name)
+          .accessibilityElement()
+          .accessibilityLabel(way.name)
+      }
     }
   }
 }

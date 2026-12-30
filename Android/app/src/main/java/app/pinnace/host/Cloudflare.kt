@@ -96,22 +96,23 @@ data class Meter(val title: Int, val used: Long, val limit: Long, val resets: Lo
 }
 
 @Composable
-fun CloudflareRow(cloudflare: Cloudflare, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {
+fun CloudflareRow(cloudflare: Cloudflare, online: String, host: Host, shape: Shape, open: Boolean, onToggle: () -> Unit) {
     val activity = LocalActivity.current as ComponentActivity
     val phase = cloudflare.phase
-    val busy = phase == CloudflarePhase.SIGNING_IN || phase == CloudflarePhase.SETTING_UP || phase == CloudflarePhase.TURNING_OFF
+    val connecting = phase == CloudflarePhase.SIGNING_IN || phase == CloudflarePhase.SETTING_UP
+    val failed = cloudflare.failure != null && (phase == CloudflarePhase.OFF || phase == CloudflarePhase.CONFIRMING)
     ConnectionRow(
         title = stringResource(R.string.cloudflare),
-        status = when (phase) {
-            CloudflarePhase.OFF, CloudflarePhase.CONFIRMING -> stringResource(R.string.cloudflare_off)
-            CloudflarePhase.SIGNING_IN, CloudflarePhase.SETTING_UP -> stringResource(R.string.setting_up)
-            CloudflarePhase.ON -> stringResource(R.string.cloudflare_on)
-            CloudflarePhase.TURNING_OFF -> stringResource(R.string.turning_off)
+        status = when {
+            phase == CloudflarePhase.ON -> online
+            connecting -> stringResource(R.string.connecting)
+            failed -> stringResource(R.string.error)
+            else -> stringResource(R.string.not_connected)
         },
-        warning = cloudflare.failure != null && (phase == CloudflarePhase.OFF || phase == CloudflarePhase.CONFIRMING),
-        mark = { Mark(R.drawable.mark_cloudflare, lit = busy || phase == CloudflarePhase.ON) },
+        warning = failed,
+        mark = { Mark(R.drawable.mark_cloudflare, lit = connecting || phase == CloudflarePhase.ON) },
         shape = shape,
-        open = open || busy,
+        open = open || connecting || phase == CloudflarePhase.TURNING_OFF,
         onToggle = onToggle,
     ) {
         Detail(stringResource(R.string.cloudflare_hint))

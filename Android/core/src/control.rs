@@ -2,6 +2,7 @@
 //! as the shell's. Any app on the device may connect, so the first line has to be the token the app started the host
 //! with; then the host sends its state, a line of JSON, whenever it changes, and takes commands, a line each.
 
+use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -26,7 +27,7 @@ struct State<'a> {
     pairing: Option<Pairing>,
     approved: Vec<Approved>,
     /// The keys of the devices connected and let in.
-    connected: Vec<String>,
+    connected: BTreeSet<String>,
     #[serde(flatten)]
     reach: remote::State,
 }
@@ -132,16 +133,13 @@ fn state(host: &Host) -> String {
         typing: window.typing_client.map(|client| client.name),
         code_passed: window.code_passed,
     });
-    let mut connected: Vec<_> = host.common.connections.connected().into_iter().filter_map(|connected| connected.key).collect();
-    connected.sort();
-    connected.dedup();
     let state = State {
         name: &host.computer_name,
         via: &host.via,
         key: &host.common.key,
         pairing,
         approved: host.common.trust.approved(),
-        connected,
+        connected: host.common.connections.keys(),
         reach: host.reach.state(),
     };
     serde_json::to_string(&state).expect("plain data") + "\n"

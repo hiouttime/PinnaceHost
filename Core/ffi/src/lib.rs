@@ -725,7 +725,6 @@ pub struct TailnetStatus {
     pub connected: bool,
     pub account: String,
     pub ipv4: String,
-    pub peer_count: u32,
     pub problem: Option<TailnetProblem>,
 }
 

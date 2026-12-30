@@ -142,6 +142,7 @@ pub trait RemoteAccessHost: Send + Sync {
     fn open_sign_in(&self, url: String);
     fn listing(&self) -> RemoteListing;
     async fn in_session(&self) -> bool;
+    fn asked(&self, key: String);
     fn save(&self, saved: Option<Vec<u8>>);
 }
 
@@ -163,6 +164,10 @@ impl pinnace_protocol::cloudflare::RemoteAccessHost for ForeignRemoteAccessHost 
 
     async fn in_session(&self) -> bool {
         self.0.in_session().await
+    }
+
+    fn asked(&self, key: &str) {
+        self.0.asked(key.to_owned());
     }
 
     fn save(&self, saved: Option<Vec<u8>>) {

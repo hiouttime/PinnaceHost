@@ -28,6 +28,7 @@ impl Vault for Approving {
             kind: DeviceKind::Iphone,
             added_at: 0,
             custom_name: None,
+            services: vec![],
         };
         serde_json::to_vec(&[device]).ok()
     }

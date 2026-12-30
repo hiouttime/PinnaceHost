@@ -145,6 +145,8 @@ pub trait RemoteAccessHost: Send + Sync {
     fn listing(&self) -> RemoteListing;
     /// Whether a phone is connected, when the mailbox is read less often.
     async fn in_session(&self) -> bool;
+    /// The device with `key`, signed in to the same account, asks to connect.
+    fn asked(&self, key: &str);
     /// Keeps what `CloudflareRemote` was made with, sealed to the person, or forgets it with nil.
     fn save(&self, saved: Option<Vec<u8>>);
 }
@@ -398,6 +400,7 @@ impl CloudflareRemote {
                             reporting.update(|state| state.failure = None);
                         }
                     }
+                    RemoteEvent::Asked(key) => reporting.host.asked(&key),
                     RemoteEvent::Failed(error) => {
                         log::warn!("Checking the mailbox failed: {error}");
                         reporting.update(|state| state.failure = Some(RemoteFailure::Check { error: error.into() }));

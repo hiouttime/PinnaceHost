@@ -23,10 +23,12 @@ final class DeviceTrust {
   private(set) var checking: ClientInfo?
   /// The window the panel shows, nil while it is closed, as it is unless the person at the Mac opens it.
   private(set) var pairingWindow: PairingWindow?
-  /// The devices on this Mac's iCloud account, this Mac among them.
+  /// The other devices on this Mac's iCloud account: neither this host nor a client on this Mac.
   private(set) var accountDevices: [DeviceDirectory.Entry] = []
   /// Why the iCloud account's devices can't be read; nil once they have been.
   private(set) var accountFailure: LocalizedStringResource?
+  /// `accountFailure` is only that no one is signed in to iCloud.
+  private(set) var isAccountSignedOut = false
   /// When this Mac was last listed on the iCloud account, which the panel shows; nil until it has been.
   private(set) var accountPublished: Date?
   /// This Mac's own key.
@@ -164,19 +166,22 @@ final class DeviceTrust {
         needsResync = false
         let own = DeviceDirectory.Entry(
           key: identity.key(), role: .host, name: LocalMac.name, addresses: LocalMac.addresses, kind: .mac,
-          machine: LocalMac.machine
+          machine: DeviceDirectory.machine
         )
         do {
           let listed = try await directory.sync(publishing: own)
-          accountDevices = listed.entries
+          accountDevices = listed.entries.filter { $0.machine != own.machine }
           accountPublished = listed.publishedAt
           accountFailure = nil
+          isAccountSignedOut = false
           failedLooks = 0
-          log.info("iCloud lists \(self.accountDevices.count) devices")
+          log.info("iCloud lists \(self.accountDevices.count) other devices")
         } catch where error.isCloudKitCancellation {
           break
         } catch {
-          accountFailure = .Devices.iCloudFailed(detail: error.localizedDescription)
+          isAccountSignedOut = error.isCloudKitSignedOut
+          accountFailure = isAccountSignedOut
+            ? .Devices.iCloudSignedOut : .Devices.iCloudFailed(detail: error.localizedDescription)
           log.error("iCloud sync failed: \(String(describing: error), privacy: .public)")
           retryAccountLater()
         }

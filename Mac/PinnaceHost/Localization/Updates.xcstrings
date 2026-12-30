@@ -32,13 +32,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "自动保持最新"
+            "value" : "自动更新版本"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "自動保持最新"
+            "value" : "自動更新版本"
           }
         }
       }

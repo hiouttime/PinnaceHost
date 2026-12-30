@@ -17,7 +17,7 @@ use pinnace_protocol::codec::DeviceKind;
 use pinnace_protocol::cloudflare::RemotePhase;
 use pinnace_protocol::nat::NatKind;
 use pinnace_protocol::trust::{PairingWindow, pairing_code_interval};
-use pinnace_host_common::{CloudflareAccess, TailnetAccess, TailnetPhase, Trust};
+use pinnace_host_common::{CloudflareAccess, Connections, Service, TailnetAccess, TailnetPhase, Trust};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{
@@ -89,6 +89,7 @@ const DOWNLOAD: &str = "https://pinnace.app";
 /// What the panel shows and acts on.
 pub struct Panel {
     pub trust: Arc<Trust>,
+    pub connections: Arc<Connections>,
     /// The port listened on, or why nothing is.
     pub listening: Result<u16, String>,
     pub computer_name: String,
@@ -493,8 +494,8 @@ fn refresh(app: &App) {
         app.looked_at.set(Some(Instant::now()));
     }
     let (lan, addresses) = lan_row(app);
-    let (tailnet, tailscale) = tailscale_row(&app.panel.tailnet);
-    let (remote, cloudflare) = app.panel.remote.as_deref().map(cloudflare_row).unwrap_or_default();
+    let (tailnet, tailscale) = tailscale_row(&app.panel);
+    let (remote, cloudflare) = app.panel.remote.as_deref().map(|remote| cloudflare_row(remote, &app.panel)).unwrap_or_default();
     let probed = app.nat.get();
     let relays = matches!(app.panel.tailnet.phase(), TailnetPhase::On(_))
         || app.panel.remote.as_deref().is_some_and(|remote| matches!(remote.remote.phase(), RemotePhase::On { .. }));
@@ -580,25 +581,32 @@ fn lan_row(app: &App) -> (Channel, Vec<Address>) {
     (channel, rows)
 }
 
+/// How many devices that come by `service` are connected now; with none, that this PC is on it.
+fn online(panel: &Panel, service: Service) -> String {
+    let connected = panel.connections.keys();
+    match panel.trust.approved().iter().filter(|device| device.services.contains(&service) && connected.contains(&device.key)).count() {
+        0 => t(T::Connected).to_owned(),
+        count => tf(T::DevicesOnline, count),
+    }
+}
+
 /// Tailscale's row, held open while signing in, and its controls, as the Mac's `TailscaleSection`.
-fn tailscale_row(tailnet: &TailnetAccess) -> (Channel, TailscaleState) {
-    let phase = tailnet.phase();
+fn tailscale_row(panel: &Panel) -> (Channel, TailscaleState) {
+    let phase = panel.tailnet.phase();
     let busy = matches!(phase, TailnetPhase::SigningIn { .. });
     let failed = matches!(&phase, TailnetPhase::Off { problem: Some(_) });
     let channel = Channel {
         subtitle: match &phase {
-            TailnetPhase::On(status) if !status.ipv4.is_empty() => status.ipv4.clone(),
-            TailnetPhase::On(status) => t(if status.connected { T::Connected } else { T::Reconnecting }).to_owned(),
-            TailnetPhase::SigningIn { .. } => t(T::SigningIn).to_owned(),
-            TailnetPhase::Off { .. } => t(T::NotConnected).to_owned(),
+            TailnetPhase::On(status) if status.connected => online(panel, Service::Tailscale),
+            TailnetPhase::On(_) => t(T::Reconnecting).to_owned(),
+            TailnetPhase::SigningIn { .. } => t(T::Connecting).to_owned(),
+            TailnetPhase::Off { problem: None } => t(T::NotConnected).to_owned(),
+            TailnetPhase::Off { problem: Some(_) } => t(T::Error).to_owned(),
         }
         .into(),
         lit: matches!(&phase, TailnetPhase::On(status) if status.connected) || busy,
         warns: matches!(&phase, TailnetPhase::On(status) if !status.connected) || failed,
-        copy: match &phase {
-            TailnetPhase::On(status) => status.ipv4.as_str().into(),
-            _ => SharedString::new(),
-        },
+        copy: SharedString::new(),
         held: busy,
     };
     let state = match phase {
@@ -609,11 +617,8 @@ fn tailscale_row(tailnet: &TailnetAccess) -> (Channel, TailscaleState) {
         TailnetPhase::SigningIn { page } => TailscaleState { phase: 1, page: page.is_some(), ..Default::default() },
         TailnetPhase::On(status) => TailscaleState {
             phase: 2,
-            summary: match status.account.as_str() {
-                _ if !status.connected => t(T::Reconnecting).into(),
-                "" => t(T::Connected).into(),
-                account => account.into(),
-            },
+            summary: if status.connected { status.account.into() } else { t(T::Reconnecting).into() },
+            ip: status.ipv4.into(),
             ..Default::default()
         },
     };
@@ -622,21 +627,22 @@ fn tailscale_row(tailnet: &TailnetAccess) -> (Channel, TailscaleState) {
 
 /// Cloudflare's row, held open while something is under way or asked, and its controls, as the Mac's
 /// `RemoteSection`.
-fn cloudflare_row(remote: &CloudflareAccess) -> (Channel, CloudflareState) {
+fn cloudflare_row(remote: &CloudflareAccess, panel: &Panel) -> (Channel, CloudflareState) {
     let (phase, failure) = (remote.remote.phase(), crate::remote::failure(&remote.remote));
-    let busy = matches!(phase, RemotePhase::SigningIn | RemotePhase::SettingUp | RemotePhase::TurningOff);
+    let connecting = matches!(phase, RemotePhase::SigningIn | RemotePhase::SettingUp);
+    let failed = matches!(phase, RemotePhase::Off | RemotePhase::Confirming) && failure.is_some();
     let channel = Channel {
-        subtitle: t(match phase {
-            RemotePhase::On { .. } => T::RemoteOn,
-            RemotePhase::SigningIn | RemotePhase::SettingUp => T::RemoteSettingUp,
-            RemotePhase::TurningOff => T::TurningOff,
-            RemotePhase::Confirming | RemotePhase::Off => T::RemoteOff,
-        })
+        subtitle: match phase {
+            RemotePhase::On { .. } => online(panel, Service::Cloudflare),
+            _ if connecting => t(T::Connecting).to_owned(),
+            _ if failed => t(T::Error).to_owned(),
+            _ => t(T::NotConnected).to_owned(),
+        }
         .into(),
-        lit: matches!(phase, RemotePhase::On { .. }) || busy,
-        warns: matches!(phase, RemotePhase::Off | RemotePhase::Confirming) && failure.is_some(),
+        lit: matches!(phase, RemotePhase::On { .. }) || connecting,
+        warns: failed,
         copy: SharedString::new(),
-        held: busy || matches!(phase, RemotePhase::Confirming),
+        held: connecting || matches!(phase, RemotePhase::TurningOff | RemotePhase::Confirming),
     };
     let (number, account) = match phase {
         RemotePhase::Off => (0, String::new()),

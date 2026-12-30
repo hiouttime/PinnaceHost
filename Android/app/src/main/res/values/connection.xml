@@ -4,7 +4,8 @@
     <string name="show_details">Show details</string>
     <string name="hide_details">Hide details</string>
     <string name="copy_value">Copy %1$s</string>
-    <string name="not_connected">Not connected</string>
+    <string name="not_connected">Not Connected</string>
+    <string name="error">Error</string>
     <string name="no_browser">No browser on this device can open the page</string>
 
     <string name="local_network">Local Network</string>
@@ -13,7 +14,6 @@
     <string name="sign_in">Sign In</string>
     <string name="sign_out">Sign Out</string>
     <string name="connecting">Connecting…</string>
-    <string name="signing_in">Signing in…</string>
     <string name="waiting_for_browser">Waiting for approval in the browser…</string>
     <string name="reopen_page">Reopen Page</string>
     <string name="reconnecting">Reconnecting…</string>
@@ -27,9 +27,9 @@
     <string name="auth_key">Auth key (optional)</string>
     <string name="sign_in_with_key">Sign In with Key</string>
     <string name="node_ip">Node IP</string>
-    <plurals name="online_peers">
-        <item quantity="one">Online · %1$d peer</item>
-        <item quantity="other">Online · %1$d peers</item>
+    <plurals name="devices_online">
+        <item quantity="one">%1$d device online</item>
+        <item quantity="other">%1$d devices online</item>
     </plurals>
     <string name="tailscale_node_removed">This device was removed from the Tailscale admin console. Sign in again.</string>
     <string name="tailscale_key_expired">This device’s Tailscale key has expired. Sign in again to renew it.</string>
@@ -42,9 +42,6 @@
 
     <string name="cloudflare">Cloudflare</string>
     <string name="cloudflare_hint">Devices on the same Cloudflare account are found automatically.</string>
-    <string name="cloudflare_on">On</string>
-    <string name="cloudflare_off">Off</string>
-    <string name="setting_up">Setting up…</string>
     <string name="setting_up_resources">Setting up resources…</string>
     <string name="turning_off">Turning off…</string>
     <string name="turn_off_menu">Turn Off…</string>

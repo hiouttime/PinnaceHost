@@ -21,7 +21,6 @@ final class HostModel {
   let trust: DeviceTrust?
   private(set) var relayPort: UInt16?
   private(set) var relayFailure: RelayFailure?
-  private(set) var activeSessionCount = 0
   /// Displays ColorSync keeps that aren't connected, once there are enough to make apps hang coming forward; else 0.
   private(set) var disconnectedDisplays = 0
   private let apps = AppLauncher()
@@ -110,6 +109,9 @@ final class HostModel {
     return host?.isWatched(except: key) ?? false
   }
 
+  /// The keys of the devices connected now, to be read again to follow them.
+  var connected: Set<String> { Set(host?.connected() ?? []) }
+
   /// Keeps `ips` from phones, which get the change now rather than at the next listing.
   func hideAddresses(_ ips: Set<String>) {
     LocalMac.hiddenIPs = ips
@@ -165,7 +167,7 @@ final class HostModel {
         )
       }
       remote = RemoteAccess(
-        deviceKey: trust.identity.key(),
+        trust: trust,
         hasSessions: { [weak self] in self?.hasSessions ?? false },
         responder: responder
       )
@@ -266,7 +268,6 @@ final class HostModel {
     releaseHold()
     let session = MacSession(link: link, model: self, options: options, stage: stage)
     sessions[id] = session
-    activeSessionCount = sessions.count
     link.setShowsWindow(shows: windows.showsWindow)
     applyPrivacyScreen()
     return BegunSession(
@@ -335,7 +336,6 @@ final class HostModel {
   /// unlocked it. A phone that dropped rather than left (not `left`) holds that Mac for `holdTime` instead.
   func endSession(_ id: UInt64, left: Bool) {
     guard let session = sessions.removeValue(forKey: id) else { return }
-    activeSessionCount = sessions.count
     // A phone gone mid-drag or with a modifier down would leave it held, and the Mac's own clicks and typing with it.
     operate(session, false)
     viewers.leave(id: id)

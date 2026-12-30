@@ -20,13 +20,6 @@ final class MicrophoneDriver {
   }
 
   private(set) var status = MicrophoneFeed.isInstalled ? Status.installed : .notInstalled
-  /// Whether a connected phone that records takes the Mac's default input while it stays connected.
-  var switchesInput = MicrophoneFeed.switchesInput {
-    didSet {
-      UserDefaults.standard.set(switchesInput, forKey: MicrophoneFeed.switchesInputKey)
-      MicrophoneFeed.shared.settingChanged()
-    }
-  }
   private static let installed = "/Library/Audio/Plug-Ins/HAL/PinnaceMic.driver"
 
   init() {
