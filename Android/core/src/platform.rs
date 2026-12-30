@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use pinnace_protocol::codec::{CgRect, Failure, LauncherContents, MenuBar, TextInputState, VideoCodec, WireRect};
+use pinnace_protocol::codec::{CgRect, Failure, LauncherContents, MenuBar, MenuSource, TextInputState, VideoCodec, WireRect};
 use pinnace_protocol::trust::LoginPassword;
 use pinnace_protocol::video;
 use pinnace_host_common::{Cover, Packets};
@@ -473,9 +473,14 @@ impl Platform {
         opened(self.ask(OPEN, path.as_bytes()).await)
     }
 
-    /// The shortcuts of app `pid`, a `MenuBar`'s: `None` when it isn't in front any more, or they can't be read.
-    pub async fn shortcuts(&self, pid: i32) -> Option<Vec<Shortcut>> {
-        let json = self.ask(SHORTCUTS, &pid.to_be_bytes()).await?;
+    /// The shortcuts of the app `menu` is of: `None` when it isn't in front any more, or they can't be read.
+    pub async fn shortcuts(&self, menu: &MenuSource) -> Option<Vec<Shortcut>> {
+        let path = match menu {
+            MenuSource::Bar { pid, .. } if self.front().pid != *pid => return None,
+            MenuSource::Bar { .. } => "",
+            MenuSource::Dock { path } => path,
+        };
+        let json = self.ask(SHORTCUTS, path.as_bytes()).await?;
         serde_json::from_slice(&json).inspect_err(|error| log::warn!("Unreadable shortcuts: {error}")).ok()
     }
 

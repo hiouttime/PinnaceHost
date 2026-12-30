@@ -173,11 +173,13 @@ final class Launcher {
     }
 
     /**
-     * The shortcuts of the app in front, as the host's JSON of them, in the order the device's launcher shows them when
-     * the app's icon is held: the app's fixed ones first. Empty when that isn't the app with {@code number} any more.
+     * The shortcuts of the app at {@code path}, or without one of the app in front, as the host's JSON of them, in the
+     * order the device's launcher shows them when the app's icon is held: the app's fixed ones first. Empty when there is
+     * no such app.
      */
-    byte[] shortcuts(int number) throws Exception {
-        Optional<String> app = front().filter(name -> number(name) == number);
+    byte[] shortcuts(String path) throws Exception {
+        Optional<String> app = path.isEmpty() ? front()
+                : Optional.ofNullable(ComponentName.unflattenFromString(path)).map(ComponentName::getPackageName);
         if (app.isEmpty()) {
             return new byte[0];
         }

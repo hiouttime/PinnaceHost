@@ -505,7 +505,7 @@ public final class Platform {
                 case OWNER:
                     return lock.owner();
                 case SHORTCUTS:
-                    return launcher.shortcuts(body.getInt());
+                    return launcher.shortcuts(utf8(body));
                 case OPEN_SHORTCUT:
                     return launcher.openShortcut(utf8(body));
                 case SETTLED:

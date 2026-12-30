@@ -337,7 +337,8 @@ pub enum MenuSource {
     /// and the menu is the app's shortcuts, which the device's own launcher shows when its icon is held.
     Bar { pid: i32, index: Integer },
     /// The menu of the Dock tile of the app at `path`, a `DockApp`'s, as a right-click opens it. The Mac shows it for
-    /// about half a second as it is read.
+    /// about half a second as it is read. An Android device has no Dock: there it is the shortcuts of any app the
+    /// launcher lists.
     Dock { path: String },
 }
 

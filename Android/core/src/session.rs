@@ -100,8 +100,8 @@ pub struct Session {
     fit: Option<Fit>,
     /// Gives the device a new `fit` once it has stayed for a moment.
     fitting: Option<Task>,
-    /// The ids of the shortcuts this session's phone was last sent for each app, by its `pid`; it opens them by index.
-    shortcuts: Arc<Mutex<HashMap<i32, Vec<String>>>>,
+    /// The ids of the shortcuts this session's phone was last sent for each menu; it opens them by index.
+    shortcuts: Arc<Mutex<HashMap<MenuSource, Vec<String>>>>,
     told_text_input: TextInput,
 }
 
@@ -342,15 +342,14 @@ impl Session {
         hears
     }
 
-    /// Sends the shortcuts of app `pid` as the items of its menu `index`.
-    fn fetch_shortcuts(&self, pid: i32, index: Integer) {
+    /// Sends the shortcuts of the app `source` is a menu of as its items.
+    fn fetch_shortcuts(&self, source: MenuSource) {
         let (platform, sent) = (self.platform(), Arc::clone(&self.shortcuts));
         self.reply_later(async move {
-            let source = MenuSource::Bar { pid, index };
-            let Some(shortcuts) = platform.shortcuts(pid).await else {
+            let Some(shortcuts) = platform.shortcuts(&source).await else {
                 return Some(ControlResponse::Menu { source, items: vec![], failure: Some(Failure::Changed {}) });
             };
-            lock(&sent).insert(pid, shortcuts.iter().map(|shortcut| shortcut.id.clone()).collect());
+            lock(&sent).insert(source.clone(), shortcuts.iter().map(|shortcut| shortcut.id.clone()).collect());
             let items = shortcuts
                 .into_iter()
                 .map(|shortcut| MenuItem {
@@ -366,12 +365,12 @@ impl Session {
         });
     }
 
-    /// Opens the shortcut of app `pid` the phone was sent at `item`, whichever app is in front by now.
-    fn open_shortcut(&self, pid: i32, item: &[Integer]) {
+    /// Opens the shortcut the phone was sent at `item` of the menu `source`, whichever app is in front by now.
+    fn open_shortcut(&self, source: &MenuSource, item: &[Integer]) {
         let id = match item {
             [Integer(index)] => usize::try_from(*index)
                 .ok()
-                .and_then(|index| lock(&self.shortcuts).get(&pid)?.get(index).cloned()),
+                .and_then(|index| lock(&self.shortcuts).get(source)?.get(index).cloned()),
             _ => None,
         };
         let Some(id) = id else { return self.link.reply.failed(Failure::Changed {}) };
@@ -503,12 +502,8 @@ impl pinnace_host_common::Session for Session {
             ControlRequest::Stage(StageRequest::AppInfo {}) => {
                 self.reply_later(async move { failed(platform.app_info().await) });
             }
-            ControlRequest::Menu(MenuRequest::Fetch { source: MenuSource::Bar { pid, index } }) => {
-                self.fetch_shortcuts(pid, index);
-            }
-            ControlRequest::Menu(MenuRequest::Press { source: MenuSource::Bar { pid, .. }, item }) => {
-                self.open_shortcut(pid, &item);
-            }
+            ControlRequest::Menu(MenuRequest::Fetch { source }) => self.fetch_shortcuts(source),
+            ControlRequest::Menu(MenuRequest::Press { source, item }) => self.open_shortcut(&source, &item),
             request => self.link.reply.unserved(request),
         }
     }
