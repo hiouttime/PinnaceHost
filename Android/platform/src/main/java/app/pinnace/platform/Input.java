@@ -1,5 +1,7 @@
 package app.pinnace.platform;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.InputEvent;
@@ -21,20 +23,37 @@ final class Input {
     private static final int SHORTCUT_META = KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_META_ON;
     /** How far a finger moves before a view takes it as a scroll, as ViewConfiguration has it. */
     private static final int TOUCH_SLOP_DP = 8;
+    /** How far a scroll goes before its direction shows. */
+    private static final int DIRECTION_DP = 2;
 
     /** Between the points of a stroke, so that the view it is drawn on hears of each. */
     private static final int STROKE_STEP_MS = 20;
+    /**
+     * How long ago a scroll's moves say they were. A view forgets the speed of a finger that has not moved for 40 ms, so
+     * it finds none in how the network brought them, and only the phone's momentum in a fling.
+     */
+    private static final int AGE_MS = 60;
+    /** How long a scroll's finger rests once the phone's have lifted, for its momentum or a wheel's next notch. */
+    private static final int REST_MS = 150;
+    /** How long a fling's last moves take, and the time between them. */
+    private static final int FLING_MS = 8;
+    private static final int FLING_STEP_MS = 2;
 
     private static final int NONE = 0;
     private static final int MOUSE = 1;
     private static final int DRAG = 2;
     private static final int PINCH = 3;
     private static final int FINGERS = 4;
+    /** A drag whose finger rests before it lifts. */
+    private static final int RESTING = 5;
 
     private static final int BEGAN = 0;
     private static final int CHANGED = 1;
     private static final int ENDED = 2;
     private static final int CANCELLED = 3;
+    /** A scroll's own phases, after the first three. */
+    private static final int MOMENTUM_BEGAN = 3;
+    private static final int MOMENTUM_ENDED = 5;
 
     private final Screen screen;
     private final Keyboard keyboard;
@@ -42,6 +61,8 @@ final class Input {
     private final Method inject;
     private final Method setDisplay;
     private final Method setActionButton;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable rested = this::rested;
     /** What is down: a mouse's buttons, a scroll's drag, a pinch, or the phone's own fingers, whichever began first. */
     private int gesture = NONE;
     private long downAt;
@@ -53,6 +74,8 @@ final class Input {
     private int held;
     /** Where the mouse is, where a drag began, or the middle of a pinch, in pixels. */
     private float[] origin;
+    /** Where a drag's finger is, once it has gone past the touch slop; null before. */
+    private float[] at;
     /** Half a pinch's span at its start, from the middle to the second finger. */
     private float[] reach;
     private float spread;
@@ -71,7 +94,10 @@ final class Input {
      * The phone's mouse, {@code x} and {@code y} as fractions of the display, and the {@code buttons} down now, whose bits
      * are the ones MotionEvent has for them. It hovers while none is, as a mouse does.
      */
-    void pointer(float x, float y, int buttons) throws Exception {
+    synchronized void pointer(float x, float y, int buttons) throws Exception {
+        if (buttons != 0 && gesture == RESTING) {
+            lift();
+        }
         if (gesture != NONE && gesture != MOUSE) {
             return;
         }
@@ -104,7 +130,10 @@ final class Input {
      * One of the phone's own fingers on the display, as it goes down, moves and lifts, so that taps, holds, flings and
      * the system's edge gestures are the device's to tell apart. A cancelled finger cancels the whole touch.
      */
-    void finger(float x, float y, int finger, int phase) throws Exception {
+    synchronized void finger(float x, float y, int finger, int phase) throws Exception {
+        if (phase == BEGAN && gesture == RESTING) {
+            lift();
+        }
         if (finger >= placed.length || gesture != NONE && gesture != FINGERS || (placed[finger] != null) == (phase == BEGAN)) {
             return;
         }
@@ -140,7 +169,7 @@ final class Input {
     }
 
     /** Cancels what is down, for a phone that goes or stops operating in the middle of a touch. */
-    void lift() throws Exception {
+    synchronized void lift() throws Exception {
         if (gesture == NONE) {
             return;
         }
@@ -155,7 +184,7 @@ final class Input {
     }
 
     /** One touch drawn on the display through {@code points}, in pixels, in place of whatever is down. */
-    void stroke(int display, float[]... points) throws Exception {
+    synchronized void stroke(int display, float[]... points) throws Exception {
         lift();
         begin(display);
         touch(MotionEvent.ACTION_DOWN, points[0]);
@@ -167,34 +196,97 @@ final class Input {
     }
 
     /**
-     * The phone's two-finger scroll as one finger dragging the content along, {@code dx} and {@code dy} the distance
-     * since it began, as fractions of the display. Lifting the finger flings as a swipe does, so the phone's momentum
-     * is left out; a drag too short to scroll is cancelled rather than tapping.
+     * The phone's scroll, or a wheel's notch, as one finger dragging the content along, {@code dx} and {@code dy} the
+     * distance since it began, as fractions of the display. The finger then rests before it lifts, so that it flings
+     * only for the phone's momentum, whose {@code dx} and {@code dy} are its velocity per second.
      */
-    void scroll(float x, float y, float dx, float dy, int phase) throws Exception {
+    synchronized void scroll(float x, float y, float dx, float dy, int phase) throws Exception {
+        if (phase == BEGAN && gesture == RESTING) {
+            origin = at;
+            gesture = DRAG;
+            return;
+        }
         if (phase == BEGAN && gesture == NONE) {
             begin(screen.shown());
+            downAt -= AGE_MS;
             origin = point(x, y);
+            at = null;
             gesture = DRAG;
-            touch(MotionEvent.ACTION_DOWN, origin);
+            touch(downAt, MotionEvent.ACTION_DOWN, origin);
+            return;
+        }
+        if (phase == MOMENTUM_BEGAN && gesture == RESTING) {
+            fling(point(dx, dy));
+            return;
+        }
+        if (phase == MOMENTUM_ENDED && gesture == NONE) {
+            // A touch stops what is still flung.
+            begin(screen.shown());
+            float[] place = point(x, y);
+            touch(MotionEvent.ACTION_DOWN, place);
+            touch(MotionEvent.ACTION_CANCEL, place);
             return;
         }
         if (phase != CHANGED && phase != ENDED || gesture != DRAG) {
             return;
         }
         float[] moved = point(dx, dy);
-        float[] at = {origin[0] + moved[0], origin[1] + moved[1]};
-        touch(MotionEvent.ACTION_MOVE, at);
-        if (phase == CHANGED) {
+        if (at == null) {
+            float density = screen.density(display);
+            double far = Math.hypot(moved[0], moved[1]);
+            if (phase == CHANGED && far < DIRECTION_DP * density) {
+                return;
+            }
+            if (far == 0) {
+                lift();
+                return;
+            }
+            // Views leave out the slop, and some all of the event that crosses it, so the finger crosses it first, in an
+            // event of its own.
+            int axis = Math.abs(moved[0]) > Math.abs(moved[1]) ? 0 : 1;
+            origin[axis] += Math.copySign(TOUCH_SLOP_DP * density + 1, moved[axis]);
+            touch(SystemClock.uptimeMillis() - AGE_MS, MotionEvent.ACTION_MOVE, origin);
+            Thread.sleep(STROKE_STEP_MS);
+        }
+        at = new float[] {origin[0] + moved[0], origin[1] + moved[1]};
+        touch(SystemClock.uptimeMillis() - AGE_MS, MotionEvent.ACTION_MOVE, at);
+        if (phase == ENDED) {
+            gesture = RESTING;
+            main.removeCallbacks(rested);
+            main.postDelayed(rested, REST_MS);
+        }
+    }
+
+    /** Lifts a drag's finger once it has rested, unless it has gone on since. */
+    private synchronized void rested() {
+        if (gesture != RESTING) {
             return;
         }
-        boolean scrolled = Math.hypot(moved[0], moved[1]) >= TOUCH_SLOP_DP * screen.density(display);
-        touch(scrolled ? MotionEvent.ACTION_UP : MotionEvent.ACTION_CANCEL, at);
+        gesture = NONE;
+        try {
+            touch(MotionEvent.ACTION_UP, at);
+        } catch (Exception error) {
+            Platform.fail("lift", error);
+        }
+    }
+
+    /** Lifts a drag's resting finger at {@code velocity}, in pixels per second, which the view takes from its last moves. */
+    private void fling(float[] velocity) throws Exception {
+        long now = SystemClock.uptimeMillis();
+        float[] to = at;
+        for (int time = 0; time <= FLING_MS; time += FLING_STEP_MS) {
+            to = new float[] {at[0] + velocity[0] * time / 1000, at[1] + velocity[1] * time / 1000};
+            touch(now - FLING_MS + time, MotionEvent.ACTION_MOVE, to);
+        }
+        touch(now, MotionEvent.ACTION_UP, to);
         gesture = NONE;
     }
 
     /** The phone's pinch as two fingers about the point, {@code amount} the change in scale since the last. */
-    void magnify(float x, float y, float amount, int phase) throws Exception {
+    synchronized void magnify(float x, float y, float amount, int phase) throws Exception {
+        if (phase == BEGAN && gesture == RESTING) {
+            lift();
+        }
         if (phase == BEGAN && gesture == NONE) {
             begin(screen.shown());
             int[] size = screen.size(display);
@@ -328,8 +420,12 @@ final class Input {
         };
     }
 
-    /** Injects a touchscreen event with a finger at each place, the first finger first. A null place is a finger that is up. */
     private void touch(int action, float[]... fingers) throws Exception {
+        touch(SystemClock.uptimeMillis(), action, fingers);
+    }
+
+    /** Injects a touchscreen event with a finger at each place, the first finger first. A null place is a finger that is up. */
+    private void touch(long time, int action, float[]... fingers) throws Exception {
         MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[fingers.length];
         MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[fingers.length];
         int down = 0;
@@ -347,7 +443,7 @@ final class Input {
             coords[down].size = 1;
             down++;
         }
-        MotionEvent event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, down, properties, coords,
+        MotionEvent event = MotionEvent.obtain(downAt, time, action, down, properties, coords,
                 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
         inject(event, display);
         event.recycle();
