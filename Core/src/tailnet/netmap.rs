@@ -1,5 +1,6 @@
 //! The control loop: keeping the map session up, applying netmaps and advertising our endpoints.
 
+use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,15 +8,22 @@ use std::time::Duration;
 use super::control::{ControlSession, EndpointType, NetMapSnapshot, WireNode};
 use super::derp::{self, DerpRegion};
 use super::peer::PeerSlot;
-use super::{Error, PROBE_COOLDOWN, Problem, TailnetNode, TailnetStatus, devices_online, peers_from_overlay};
+use super::{ANSWER_TIMEOUT, Error, PROBE_COOLDOWN, Problem, TailnetNode, TailnetStatus, devices_online, peers_from_overlay};
 use crate::transport::link::changes;
 
 impl TailnetNode {
     pub(super) async fn run_control_loop(self: Arc<Self>) {
         let mut backoff = Duration::from_secs(1);
+        let mut changes = changes();
         loop {
-            // Without an error it ends as the network changed, and goes on with no wait.
-            let Err(err) = self.run_single_control_session().await else { continue };
+            // Whatever a session waits for, it waits for on the network it began on.
+            let Err(err) = tokio::select! {
+                ended = self.run_single_control_session() => ended,
+                _ = changes.changed() => {
+                    log::info!("Tailnet control: the network changed");
+                    continue;
+                }
+            };
             // A session that brought a netmap worked: the waits start over.
             if self.status_tx.borrow().connected {
                 backoff = Duration::from_secs(1);
@@ -31,12 +39,13 @@ impl TailnetNode {
             tokio::select! {
                 () = tokio::time::sleep(backoff) => {}
                 () = self.netmap_wanted.notified() => {}
+                _ = changes.changed() => {}
             }
             backoff = (backoff * 2).min(Duration::from_secs(15));
         }
     }
 
-    async fn run_single_control_session(&self) -> Result<(), Error> {
+    async fn run_single_control_session(&self) -> Result<Infallible, Error> {
         let (persisted, machine_key, node_pub, disco_pub) = {
             let st = self.lock_overlay();
             (
@@ -47,16 +56,18 @@ impl TailnetNode {
             )
         };
 
-        let mut changes = changes();
-        let control = ControlSession::connect(&persisted.control_url, &machine_key).await?;
-        let mut stream = control.open_map_stream(&persisted, &node_pub, &disco_pub).await?;
+        let opened = async {
+            let control = ControlSession::connect(&persisted.control_url, &machine_key).await?;
+            let stream = control.open_map_stream(&persisted, &node_pub, &disco_pub).await?;
+            Ok::<_, Error>((control, stream))
+        };
+        let (control, mut stream) = tokio::time::timeout(ANSWER_TIMEOUT, opened).await.map_err(|_| unanswered())??;
         let mut netmap = NetMapSnapshot::default();
         let mut first = true;
 
         loop {
             tokio::select! {
-                _ = changes.changed() => return Ok(()),
-                () = self.map_update_notify.notified(), if !first => self.advertise(&control).await,
+                () = self.map_update_notify.notified(), if !first => self.advertise(&control).await?,
                 next_msg = stream.next() => {
                     let msg = next_msg?;
                     if msg.node.as_ref().is_some_and(WireNode::lapsed) {
@@ -74,7 +85,7 @@ impl TailnetNode {
                         }
                         first = false;
                         self.netcheck_notify.notify_one();
-                        self.advertise(&control).await;
+                        self.advertise(&control).await?;
                         self.netmap_ready.notify_waiters();
                     }
                 }
@@ -82,8 +93,9 @@ impl TailnetNode {
         }
     }
 
-    /// Tells the control server our disco key, endpoints and home DERP region.
-    async fn advertise(&self, control: &ControlSession) {
+    /// Tells the control server our disco key, endpoints and home DERP region. No answer is an error, as the connection
+    /// is dead then; a refusal is only logged.
+    async fn advertise(&self, control: &ControlSession) -> Result<(), Error> {
         let (state, endpoints, home_derp, home_name) = {
             let st = self.lock_overlay();
             let home = *st.preferred_derp.borrow();
@@ -96,9 +108,11 @@ impl TailnetNode {
             endpoints.len() - mapped.len()
         );
         let (node_pub, disco_pub) = (self.node_key.public_bytes(), self.disco_key.public_bytes());
-        if let Err(err) = control.send_map_update(&state, &node_pub, &disco_pub, &endpoints, home_derp).await {
+        let sent = control.send_map_update(&state, &node_pub, &disco_pub, &endpoints, home_derp);
+        if let Err(err) = tokio::time::timeout(ANSWER_TIMEOUT, sent).await.map_err(|_| unanswered())? {
             log::warn!("Tailnet: advertising failed: {err}");
         }
+        Ok(())
     }
 
     pub(super) fn apply_netmap_snapshot(&self, snap: &NetMapSnapshot) -> bool {
@@ -187,4 +201,8 @@ impl TailnetNode {
         });
         home_changed || derp_map_changed
     }
+}
+
+fn unanswered() -> Error {
+    Error::Protocol(format!("the control server didn't answer within {} s", ANSWER_TIMEOUT.as_secs()))
 }

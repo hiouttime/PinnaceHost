@@ -11,7 +11,7 @@
 //! the links, and a socket leaves by another network only when that network is named for it, which takes a call of the
 //! platform's. So an Android host tells the networks it has here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -96,6 +96,16 @@ impl Known {
         }
     }
 
+    /// What makes it another network for the connections there are: the links in use and the IPv4 addresses. IPv6
+    /// addresses are replaced every day on a network that stays, and their order follows the signal.
+    fn network(&self) -> impl PartialEq + fmt::Debug + use<> {
+        let links = self.physical.iter().flatten().map(|exit| {
+            let ip = if let Exit::Link { ip, .. } = exit { Some(*ip).filter(IpAddr::is_ipv4) } else { None };
+            (exit.link().map(str::to_owned), ip)
+        });
+        (self.routed[0], self.routed_links.clone(), links.collect::<HashSet<_>>())
+    }
+
     fn is_current(&self) -> bool {
         self.read.is_some_and(|at| at.elapsed() < READ_LASTS) && matches!(self.changes.has_changed(), Ok(false))
     }
@@ -106,8 +116,10 @@ fn known() -> MutexGuard<'static, Known> {
     if known.is_current() {
         return known;
     }
+    let told = !matches!(known.changes.has_changed(), Ok(false));
     // Before the reading, so that a change in the middle of it has the next caller read again.
     known.changes.mark_unchanged();
+    let before = known.read.map(|_| known.network());
     let (all, routed) = (interfaces::all(), routed_addresses());
     let physical = [false, true].map(|v6| physical(&all, routed, v6));
     let same = |(a, b): (&Vec<Exit>, &Vec<Exit>)| a.len() == b.len() && a.iter().all(|exit| b.contains(exit));
@@ -118,6 +130,11 @@ fn known() -> MutexGuard<'static, Known> {
     known.routed = routed;
     known.routed_links = routed.map(|ip| routed_link(&all, ip?));
     known.read = Some(Instant::now());
+    // Not every platform tells: a Mac or Windows host learns here that it moved, or that a tunnel came or went.
+    if !told && before.is_some_and(|before| before != known.network()) {
+        log::info!("The network changed, though the platform didn't tell");
+        network_changed();
+    }
     known
 }
 
@@ -273,6 +290,27 @@ mod tests {
         assert!(known.is_current());
         known.read = Some(Instant::now() - READ_LASTS);
         assert!(!known.is_current());
+    }
+
+    #[test]
+    fn another_link_or_ipv4_address_makes_another_network_and_an_ipv6_address_does_not() {
+        let on = |links: &[(&str, &str)]| {
+            let mut known = Known::new(watch::Sender::new(()).subscribe());
+            for (name, ip) in links {
+                let ip: IpAddr = ip.parse().unwrap();
+                known.physical[usize::from(ip.is_ipv6())].push(Exit::Link { name: (*name).to_owned(), index: 1, ip });
+            }
+            known
+        };
+        let home = on(&[("en0", "192.168.1.5"), ("en1", "192.168.1.6"), ("en0", "2408::1")]).network();
+        assert_eq!(on(&[("en1", "192.168.1.6"), ("en0", "192.168.1.5"), ("en0", "2408::2")]).network(), home);
+        assert_ne!(on(&[("en0", "10.0.0.5"), ("en1", "192.168.1.6"), ("en0", "2408::1")]).network(), home);
+        assert_ne!(on(&[("en0", "192.168.1.5"), ("en0", "2408::1")]).network(), home);
+
+        let mut tunnelled = on(&[("en0", "192.168.1.5")]);
+        let direct = tunnelled.network();
+        tunnelled.routed[0] = "198.18.0.1".parse().ok();
+        assert_ne!(tunnelled.network(), direct);
     }
 
     #[test]

@@ -63,6 +63,8 @@ const UDP_LANES: [usize; 2] = [4, 1];
 const EXIT_LANES: usize = 2;
 /// The first overlay port a client's way to a host sends from; each way open takes the next one free.
 const CLIENT_PORT: u16 = 41_588;
+/// A control or DERP server that takes longer to let us in, or the control server to take what we advertise, is given up.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

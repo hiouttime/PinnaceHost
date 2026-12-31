@@ -744,6 +744,67 @@ async fn a_dial_ends_the_pause_between_tries_at_the_control_server() {
     node.close();
 }
 
+/// Whatever the control loop waits for, a connection that went dead with its network doesn't hold it.
+#[tokio::test]
+async fn a_change_of_network_ends_a_wait_for_the_control_server() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use tokio::net::{TcpListener, TcpStream};
+
+    use super::keys::format_prefixed_key;
+    use super::noise::tests::mock_server;
+    use crate::transport::network_changed;
+
+    async fn accept(control: &TcpListener) -> TcpStream {
+        tokio::time::timeout(Duration::from_secs(5), control.accept()).await.expect("it connects at once").unwrap().0
+    }
+    async fn request(stream: &mut TcpStream) -> String {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        String::from_utf8(head).unwrap()
+    }
+
+    let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let url = format!("http://{}", control.local_addr().unwrap());
+    let node = TailnetNode::new(TailnetState::new(Some(&url), "mac", ""), [vec![None], vec![None]]).unwrap();
+    let looping = Arc::clone(&node);
+    node.lock_tasks().push(tokio::spawn(async move { looping.run_control_loop().await }));
+
+    // It waits to be let in.
+    let mut silent = accept(&control).await;
+    request(&mut silent).await;
+    network_changed();
+
+    let key = PrivateKey::generate();
+    let mut stream = accept(&control).await;
+    request(&mut stream).await;
+    let body = serde_json::json!({ "publicKey": format_prefixed_key("mkey", &key.public_bytes()) }).to_string();
+    let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    stream.write_all(reply.as_bytes()).await.unwrap();
+    drop(stream);
+
+    let mut stream = accept(&control).await;
+    let head = request(&mut stream).await;
+    let init = head.lines().find_map(|line| line.strip_prefix("X-Tailscale-Handshake: ")).unwrap();
+    let init = STANDARD.decode(init).unwrap();
+    let upgrade = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: tailscale-control-protocol\r\n\r\n";
+    stream.write_all(upgrade).await.unwrap();
+    let noise = mock_server(stream, &key, init[..].try_into().unwrap()).await;
+    let mut server = h2::server::handshake(noise).await.unwrap();
+    let (_, mut respond) = server.accept().await.unwrap().unwrap();
+    let mut map = respond.send_response(http::Response::new(()), false).unwrap();
+    let netmap = br#"{"Node":{"ID":2,"User":7,"Addresses":["100.64.0.2/32"]}}"#;
+    map.send_data([&(netmap.len() as u32).to_le_bytes(), &netmap[..]].concat().into(), false).unwrap();
+
+    // It waits for what it advertises to be taken.
+    let _advertised = server.accept().await.unwrap().unwrap();
+    assert!(node.status().connected);
+    network_changed();
+    accept(&control).await;
+    node.close();
+}
+
 #[tokio::test]
 async fn a_known_peer_is_dialled_without_waiting_for_the_control_server() {
     use crate::tailnet::keys::format_prefixed_key;

@@ -341,11 +341,11 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for NoiseStream<S> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
 
-    async fn mock_server<S: AsyncRead + AsyncWrite + Unpin>(
+    pub async fn mock_server<S: AsyncRead + AsyncWrite + Unpin>(
         mut stream: S,
         control_key: &PrivateKey,
         init: &[u8; INIT_LEN],
