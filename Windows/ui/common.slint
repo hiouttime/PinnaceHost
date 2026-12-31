@@ -158,6 +158,9 @@ export global Host {
     in property <[string]> code;
     in property <Setting> display;
     in property <Setting> service;
+    // Windows 10 has no virtual cameras.
+    in property <bool> has-camera;
+    in property <Setting> camera;
     in property <Setting> microphone;
     // Where the host is installed, or goes once it is.
     in property <string> install-folder;
@@ -589,40 +592,49 @@ component Done inherits HorizontalLayout {
     }
 }
 
-// Something the host needs, at its row's right: that it is installed, or a spinner while it installs; else, where the
-// row installs it itself (the guide's footer does), the button that does.
-export component InstallState inherits HorizontalLayout {
+// A Row with something the host needs, and at its right that it is installed, or a spinner while it installs; else,
+// where the row installs it itself (the guide's footer does), the button that does.
+export component InstallRow inherits Row {
     in property <Setting> state;
     in property <bool> installs;
     callback install;
-    alignment: end;
-    if root.state.done: Done {
-        text: Words.t("installed");
-    }
-    if !root.state.done && root.state.busy: Spinner {
-        indeterminate: true;
-    }
-    if root.installs && !root.state.done && !root.state.busy: Button {
-        text: Words.t("enable");
-        clicked => {
-            root.install();
+    note: root.state.note;
+    HorizontalLayout {
+        alignment: end;
+        if root.state.done: Done {
+            text: Words.t("installed");
+        }
+        if !root.state.done && root.state.busy: Spinner {
+            indeterminate: true;
+        }
+        if root.installs && !root.state.done && !root.state.busy: Button {
+            text: Words.t("enable");
+            clicked => {
+                root.install();
+            }
         }
     }
 }
 
+// The device's camera in this PC's apps, which the installed host shows them.
+export component CameraRow inherits InstallRow {
+    glyph: "\u{E714}";
+    title: Words.t("virtualCamera");
+    detail: Words.t("cameraDetail");
+    state: Host.camera;
+    install => {
+        Host.enable-service();
+    }
+}
+
 // The device's microphone in this PC's apps, through a driver of its own.
-export component MicrophoneRow inherits Row {
-    in property <bool> installs;
+export component MicrophoneRow inherits InstallRow {
     glyph: "\u{E720}";
     title: Words.t("virtualMicrophone");
     detail: Words.t("microphoneDetail");
-    note: Host.microphone.note;
-    InstallState {
-        state: Host.microphone;
-        installs: root.installs;
-        install => {
-            Host.enable-drivers();
-        }
+    state: Host.microphone;
+    install => {
+        Host.enable-drivers();
     }
 }
 

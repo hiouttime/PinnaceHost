@@ -1,0 +1,28 @@
+[package]
+name = "pinnace-camera"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "The camera Pinnace Host gives a Windows PC, as Windows loads it"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+# Nothing in here runs outside Windows' camera service.
+test = false
+doctest = false
+
+# What the `implement` macro of `windows` writes refers to: the version it uses.
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.61"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+]

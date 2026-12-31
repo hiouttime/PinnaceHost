@@ -12,6 +12,7 @@ compile_error!("Pinnace Host for Windows builds only for Windows.");
 mod advertise;
 mod apps;
 mod audio;
+mod camera;
 mod capture;
 mod clipboard;
 mod cover;
@@ -38,6 +39,7 @@ mod plug_sounds;
 mod preview;
 mod service;
 mod session;
+mod source;
 mod stream;
 mod system;
 mod remote;
@@ -179,7 +181,7 @@ fn options() -> anyhow::Result<Options> {
             }
             "-h" | "--help" => {
                 println!(
-                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --version        print this host's version\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install [FOLDER]  install this program in FOLDER, or where it is installed already, else Program Files, as a system service, which reaches the lock screen and UAC prompts, with the drivers of the virtual display and the microphone and a Windows Firewall rule that lets devices in (as administrator)\n  --uninstall    remove it, the drivers and the firewall rule included\n  --install-drivers    install the drivers this host carries, the virtual display's and the microphone's (as administrator)\n  --uninstall-drivers  remove them (as administrator)\n\nIn a console:\n{HELP}"
+                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --version        print this host's version\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install [FOLDER]  install this program in FOLDER, or where it is installed already, else Program Files, as a system service, which reaches the lock screen and UAC prompts, with the drivers of the virtual display and the microphone, the camera and a Windows Firewall rule that lets devices in (as administrator)\n  --uninstall    remove it, the drivers, the camera and the firewall rule included\n  --install-drivers    install the drivers this host carries, the virtual display's and the microphone's (as administrator)\n  --uninstall-drivers  remove them (as administrator)\n\nIn a console:\n{HELP}"
                 );
                 std::process::exit(0);
             }

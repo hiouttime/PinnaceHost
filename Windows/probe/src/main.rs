@@ -1,7 +1,8 @@
 //! A stand-in phone for testing a Pinnace host from another machine, over the real network: it connects as the phone
 //! does (QUIC and TCP raced), pairs through the code the PC shows and a password, fetches the preview, starts a session
 //! and records its video, and with `--input` plays a script of touches and keys while it marks checkpoints: at each
-//! one it asks for a keyframe and keeps it as a file of its own, to look at once decoded.
+//! one it asks for a keyframe and keeps it as a file of its own, to look at once decoded. With `--camera FILE` it is the
+//! PC's camera too, showing the pictures of an earlier run's `video.pkts`, one with `--h264`.
 //!
 //! Output in `--out`: `log.txt`, `preview.jpg`, `video.h264` (Annex B, for ffmpeg), `video.pkts` (each packet's
 //! length-prefixed units after a u32 length, for `vtdecode.swift`), and `cp-NN-label.pkts` per checkpoint.
@@ -15,13 +16,14 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, anyhow, bail};
 use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
-    AdmissionRequest, AdmissionResponse, AudioCodec, Blob, ClientCodeExchange, ClientInfo, CodeEnd, ControlRequest,
-    ControlResponse, DeviceKind, DisplayMode, DisplayRequest, DisplaySize, InputEvent, Integer, MagnifyPhase,
-    MenuRequest, MenuSource, ScrollPhase, SessionOptions, SessionRole, StageRequest, StageWindow, StreamOptions,
-    VideoCodec, decode_blob, decode_response, decode_video_header,
+    AdmissionRequest, AdmissionResponse, AudioCodec, Blob, CaptureSource, ClientCodeExchange, ClientInfo, CodeEnd,
+    ControlRequest, ControlResponse, DeviceKind, DisplayMode, DisplayRequest, DisplaySize, InputEvent, Integer,
+    MagnifyPhase, MenuRequest, MenuSource, ScrollPhase, SessionOptions, SessionRole, StageRequest, StageWindow,
+    StreamOptions, VideoCodec, VideoHeader, decode_blob, decode_response, decode_video_header,
 };
 use pinnace_ffi::{Connection, Frame, Identity, PathGroup, PinnaceError};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
+use tokio::task::JoinHandle;
 
 /// ⌘, which a PC takes as Ctrl.
 const COMMAND: u32 = 0xFFEB;
@@ -65,6 +67,8 @@ struct Args {
     close_window: bool,
     /// The session asks for the PC's sound, kept in `audio.pkts`.
     audio: bool,
+    /// The pictures to show as the PC's camera, each one's length-prefixed units; none without a camera.
+    camera: Arc<[Vec<u8>]>,
     /// The launcher, menus, text focus and windows (`desk_test`).
     desk: bool,
     /// Offers only H.264, as a phone without HEVC does; else HEVC comes first.
@@ -92,6 +96,7 @@ fn args() -> anyhow::Result<Args> {
         tap_shift: false,
         close_window: false,
         audio: false,
+        camera: Arc::new([]),
         desk: false,
         h264: false,
         full_chroma: false,
@@ -117,6 +122,7 @@ fn args() -> anyhow::Result<Args> {
             "--tap-shift" => args.tap_shift = true,
             "--close-window" => args.close_window = true,
             "--audio" => args.audio = true,
+            "--camera" => args.camera = pictures(&fs::read(value()?)?),
             "--desk" => args.desk = true,
             "--h264" => args.h264 = true,
             "--full-chroma" => args.full_chroma = true,
@@ -346,7 +352,7 @@ async fn main() -> anyhow::Result<()> {
         hdr: false,
         video_codecs: if args.h264 { vec![VideoCodec::H264] } else { vec![VideoCodec::Hevc, VideoCodec::H264] },
         audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
-        captures: vec![],
+        captures: if args.camera.is_empty() { vec![] } else { vec![CaptureSource::Camera] },
     };
     send(&connection, ControlRequest::BeginSession { options, role: SessionRole::Control }).await?;
     let session_asked = Instant::now();
@@ -360,8 +366,8 @@ async fn main() -> anyhow::Result<()> {
         let pending = Arc::clone(&pending);
         let stats = Arc::clone(&stats);
         let told = Arc::clone(&told);
-        let out = args.out.clone();
-        async move { receive(&connection, &log, &pending, &stats, &told, &out, session_asked).await }
+        let (camera, out) = (Arc::clone(&args.camera), args.out.clone());
+        async move { receive(&connection, &log, &pending, &stats, &told, &camera, &out, session_asked).await }
     });
 
     // Let the first pictures come.
@@ -452,15 +458,47 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The pictures of a file written as `video.pkts` is.
+fn pictures(mut file: &[u8]) -> Arc<[Vec<u8>]> {
+    std::iter::from_fn(|| {
+        let (length, rest) = file.split_first_chunk()?;
+        let (picture, rest) = rest.split_at(u32::from_be_bytes(*length) as usize);
+        file = rest;
+        Some(picture.to_vec())
+    })
+    .collect()
+}
+
+/// The PC's camera: `pictures` over and over at 30 a second, from the first, a keyframe, again when `keyframe` asks.
+async fn film(connection: Arc<Connection>, pictures: Arc<[Vec<u8>]>, keyframe: Arc<Notify>) -> anyhow::Result<()> {
+    let mut tick = tokio::time::interval(Duration::from_millis(33));
+    let mut next = 0;
+    for sequence in 0.. {
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = keyframe.notified() => next = 0,
+        }
+        // A keyframe starts with its SPS, unit type 7.
+        let header = VideoHeader { keyframe: pictures[next][4] & 0x1F == 7, sequence, sent_at: 0 };
+        let payload = [&header.encode()[..], &pictures[next]].concat();
+        connection.send(Frame { channel: Channel::Video, payload, took_us: 0, lost: 0 }).await?;
+        next = (next + 1) % pictures.len();
+    }
+    Ok(())
+}
+
 async fn receive(
-    connection: &Connection,
+    connection: &Arc<Connection>,
     log: &Log,
     pending: &Mutex<Option<Pending>>,
     stats: &Mutex<VideoStats>,
     told: &Told,
+    camera: &Arc<[Vec<u8>]>,
     out: &Path,
     session_asked: Instant,
 ) -> anyhow::Result<()> {
+    let keyframe = Arc::new(Notify::new());
+    let mut filming: Option<JoinHandle<anyhow::Result<()>>> = None;
     let mut annex_b = fs::File::create(out.join("video.h264"))?;
     let mut packets = fs::File::create(out.join("video.pkts"))?;
     let mut audio = fs::File::create(out.join("audio.pkts"))?;
@@ -529,6 +567,14 @@ async fn receive(
                     // As a phone does: pings come every 2 s from here on, so a quiet phone isn't taken for gone.
                     if matches!(response, ControlResponse::SessionReady { .. }) {
                         connection.enter_session();
+                    }
+                    if let ControlResponse::CaptureWanted { camera: want, .. } = &response {
+                        filming.take().inspect(JoinHandle::abort);
+                        let film = || film(Arc::clone(connection), Arc::clone(camera), Arc::clone(&keyframe));
+                        filming = want.as_ref().map(|_| tokio::spawn(film()));
+                    }
+                    if matches!(response, ControlResponse::RequestCameraKeyframe {}) {
+                        keyframe.notify_one();
                     }
                     told.lock().unwrap().push(response);
                 }

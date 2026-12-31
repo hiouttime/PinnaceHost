@@ -10,8 +10,8 @@
 import { Button, CheckBox, Spinner, LineEdit } from "std-widgets.slint";
 import {
     Theme, Words, Host, Channel, Way, Glyph, Emblem, Chevron, Clickable, IconButton, CopyButton, TextButton, Card,
-    AddDevice, DeviceIcon, DeviceWays, Divider, Reveal, Row, InstallState, MicrophoneRow, Hint, Mono, TailscaleControls,
-    CloudflareControls, SwitchRow,
+    AddDevice, DeviceIcon, DeviceWays, Divider, Reveal, Row, InstallRow, CameraRow, MicrophoneRow, Hint, Mono,
+    TailscaleControls, CloudflareControls, SwitchRow,
 } from "common.slint";
 
 // A tab, over the others in the same place. The one going is gone fast and the one coming fades in as it goes, so
@@ -339,31 +339,29 @@ component Settings inherits Tab {
         text: Words.t("permissionsAndExtensions");
     }
     Card {
-        Row {
+        InstallRow {
             glyph: "\u{E7EF}";
             title: Words.t("systemService");
             detail: Host.service.detail;
-            note: Host.service.note;
-            InstallState {
-                state: Host.service;
-                installs: true;
-                install => {
-                    Host.enable-service();
-                }
+            state: Host.service;
+            installs: true;
+            install => {
+                Host.enable-service();
             }
         }
         Divider { }
-        Row {
+        InstallRow {
             glyph: "\u{E7F4}";
             title: Words.t("virtualDisplay");
-            note: Host.display.note;
-            InstallState {
-                state: Host.display;
-                installs: true;
-                install => {
-                    Host.enable-drivers();
-                }
+            state: Host.display;
+            installs: true;
+            install => {
+                Host.enable-drivers();
             }
+        }
+        if Host.has-camera: Divider { }
+        if Host.has-camera: CameraRow {
+            installs: true;
         }
         Divider { }
         MicrophoneRow {

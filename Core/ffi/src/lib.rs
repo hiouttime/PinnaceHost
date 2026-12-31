@@ -307,7 +307,7 @@ impl Connection {
 
 impl Connection {
     /// A client calls this as the `session` phase begins, with `sessionReady`.
-    pub(crate) fn enter_session(&self) {
+    pub fn enter_session(&self) {
         self.sender.enter_session();
     }
 

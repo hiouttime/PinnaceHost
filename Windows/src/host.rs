@@ -135,7 +135,8 @@ impl Surroundings for Pc {
 }
 
 /// What this host offers in `hello`: unlocking the screen only from the system service's process, which alone reaches
-/// the lock screen, and the microphone only while there is a virtual USB controller to plug it into.
+/// the lock screen, the microphone only while there is a virtual USB controller to plug it into, and the camera only
+/// where the installer registered what shows it.
 fn features() -> Vec<HostFeature> {
     let mut features = vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TextInput, HostFeature::Audio];
     if system::is_agent() {
@@ -143,6 +144,9 @@ fn features() -> Vec<HostFeature> {
     }
     if crate::microphone::is_installed() {
         features.push(HostFeature::Microphone);
+    }
+    if crate::camera::is_installed() {
+        features.push(HostFeature::Camera);
     }
     features
 }

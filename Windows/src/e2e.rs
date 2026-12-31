@@ -247,10 +247,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
                     let parameter_set = if video_codec == VideoCodec::Hevc { 32 } else { 7 };
                     assert_eq!(first, parameter_set, "which starts with its VPS (HEVC) or SPS (H.264)");
                 }
-                for unit in units {
-                    annex_b.extend_from_slice(&[0, 0, 0, 1]);
-                    annex_b.extend_from_slice(unit);
-                }
+                annex_b.extend(pinnace_protocol::video::annex_b(units));
                 pictures += 1;
             }
             Channel::Blob => assert!(

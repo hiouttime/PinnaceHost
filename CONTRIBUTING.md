@@ -63,7 +63,8 @@ Mac/                          macOS Host
   PinnaceMic/                 CoreAudio virtual microphone plug-in (with standalone test Harness/)
   Config/  scripts/           xcconfigs/entitlements; install.sh, package.sh, check-mic-driver.sh,
                               forget-displays.swift, check-localization.py
-Windows/                      Windows Host in Rust + Slint UI, SudoVDA and usbip-win2 drivers, network test probe/
+Windows/                      Windows Host in Rust + Slint UI, SudoVDA and usbip-win2 drivers, camera/
+                              (the virtual camera's media source), network test probe/
 Android/                      Android Host Gradle project: app/ (Compose + IME), core/ (Rust), platform/ (app_process)
 ```
 
@@ -112,7 +113,7 @@ cd Windows
 cargo build --release
 ```
 
-Set `PINNACE_CLOUDFLARE_CLIENT_ID` in the build or runtime environment to enable Cloudflare sign-in. Virtual displays use the SudoVDA driver in `Windows/drivers/sudovda/`; without it, the host captures the physical monitor. The device's microphone is an emulated USB microphone, plugged into the virtual USB controller in `Windows/drivers/usbip/`; without that, the host offers no microphone. `--install-drivers` installs both (as administrator).
+Set `PINNACE_CLOUDFLARE_CLIENT_ID` in the build or runtime environment to enable Cloudflare sign-in. Virtual displays use the SudoVDA driver in `Windows/drivers/sudovda/`; without it, the host captures the physical monitor. The device's microphone is an emulated USB microphone, plugged into the virtual USB controller in `Windows/drivers/usbip/`; without that, the host offers no microphone. `--install-drivers` installs both (as administrator). On Windows 11 the device's camera is a virtual camera, which needs no driver: its pictures come from the library in `Windows/camera/`, which the build puts inside the host and `--install` registers; without that, the host offers no camera.
 
 ### Android
 

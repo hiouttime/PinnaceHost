@@ -7,7 +7,7 @@
 import { Button, CheckBox, ScrollView, Spinner } from "std-widgets.slint";
 import {
     Theme, Words, Host, Way, Glyph, Clickable, CopyButton, Card, AddDevice, DeviceIcon, DeviceWays, Divider, Reveal, Row,
-    InstallState, MicrophoneRow, Hint, Note, Mono, TailscaleControls, CloudflareControls, SwitchRow,
+    InstallRow, CameraRow, MicrophoneRow, Hint, Note, Mono, TailscaleControls, CloudflareControls, SwitchRow,
 } from "common.slint";
 
 // One of the buttons at the title bar's right, as Windows 11 draws them: Close turns red under the pointer.
@@ -260,25 +260,24 @@ component Install inherits Page {
     title: Words.t("installTitle");
     detail: Words.t("installDetail");
     Card {
-        Row {
+        InstallRow {
             glyph: "\u{E7EF}";
             title: Words.t("systemService");
             detail: Words.t("serviceDetail");
-            note: Host.service.note;
-            InstallState {
-                state: Host.service;
-            }
+            state: Host.service;
         }
     }
     Card {
-        Row {
+        InstallRow {
             glyph: "\u{E7F4}";
             title: Words.t("virtualDisplay");
             detail: Words.t("displayDriverDetail");
-            note: Host.display.note;
-            InstallState {
-                state: Host.display;
-            }
+            state: Host.display;
+        }
+    }
+    if Host.has-camera: Card {
+        CameraRow {
+            installs: Host.service.done && Host.display.done;
         }
     }
     Card {

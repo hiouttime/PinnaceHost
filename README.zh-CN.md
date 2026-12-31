@@ -35,7 +35,8 @@ Pinnace 是一款为触控重塑的远程桌面与编程智能体软件。从手
 | **菜单栏** | ✓ | ✓ | — |
 | **隐私屏与远程解锁** | ✓ | ✓ | ✓ |
 | **麦克风** | ✓（`PinnaceMic` 驱动） | ✓（模拟 USB 麦克风） | — |
-| **摄像头、文件、Touch Bar、模拟器** | ✓ | — | — |
+| **摄像头** | ✓（摄像头扩展） | ✓（Windows 11） | — |
+| **文件、Touch Bar、模拟器** | ✓ | — | — |
 | **编程智能体** | ✓ | ✓ | — |
 | **远程接入** | iCloud、Tailscale / Headscale、Cloudflare | Tailscale / Headscale、Cloudflare | Tailscale / Headscale、Cloudflare |
 

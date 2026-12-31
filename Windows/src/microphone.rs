@@ -2,20 +2,18 @@
 //! controller (`controller`) while a device that can record is connected, which apps record the device from.
 //!
 //! Windows makes a microphone the default input as it is plugged in, and goes back to the one before as it is pulled
-//! out. The host asks for the sound (`captureWanted`) only while some app records, and asks one session at a time: the
-//! newest to start takes the microphone over. The device sends one Opus frame a packet, 48 kHz mono, 480 samples
-//! (section 7), decoded by a decoder started afresh each time an app starts recording and played behind about 40 ms of
-//! queue, which rides out the network's jitter.
+//! out. The device sends one Opus frame a packet, 48 kHz mono, 480 samples (section 7), which is played behind about
+//! 40 ms of queue, to ride out the network's jitter.
 
 mod controller;
 mod device;
 
 use std::collections::VecDeque;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock};
 
 use opus_rs::OpusDecoder;
 
+use crate::source::{Hold, Source};
 use controller::Plugged;
 /// Whether there is a controller to plug the microphone into, for `hello` to offer the microphone.
 pub use controller::is_installed;
@@ -29,166 +27,47 @@ const CONCEAL: u32 = 4;
 const START: usize = 1_920;
 /// Past 150 ms queued, the oldest goes, down to `START`: a burst after a stall doesn't stay on as delay.
 const MOST: usize = 7_200;
-/// How long the microphone stays plugged in after the last device left: pulling it out ends the recording of the app
-/// that uses it, which a device that comes right back should find going on.
-const SPARE_TIME: Duration = Duration::from_secs(5);
 
-static MICROPHONE: LazyLock<(Arc<Sound>, mpsc::Sender<()>)> = LazyLock::new(|| {
-    let sound = Arc::new(Sound::default());
-    let (changed, changes) = mpsc::channel();
-    let heard = Arc::clone(&sound);
-    let spawned = std::thread::Builder::new()
-        .name("pinnace-microphone".into())
-        .spawn(move || keep_plugged(&heard, &changes));
-    if let Err(error) = spawned {
-        log::error!("No thread for the microphone: {error}");
-    }
-    (sound, changed)
+static MICROPHONE: LazyLock<Arc<Source<Sound>>> = LazyLock::new(|| {
+    Source::start("pinnace-microphone", |microphone| match device::start(Arc::clone(microphone)) {
+        Ok(port) => microphone.keep_plugged(|| {
+            Plugged::new(port).inspect_err(|error| log::error!("The microphone can't be plugged in: {error}"))
+        }),
+        Err(error) => log::error!("The microphone has no port of its own: {error}"),
+    })
 });
 
-/// One session's hold on the microphone, until it is dropped or a newer session takes the microphone over.
-pub struct Microphone {
-    claim: u64,
-}
-
-impl Drop for Microphone {
-    fn drop(&mut self) {
-        MICROPHONE.0.release(self.claim);
-        let _ = MICROPHONE.1.send(());
-    }
-}
+/// One session's hold on the microphone.
+pub type Microphone = Hold<Sound>;
 
 impl Microphone {
-    /// Takes the microphone over from the session that had it. `want` hears each time this session's device is to send
-    /// its sound or to stop, the last time once this hold ends.
+    /// Takes the microphone over: `want` hears each time this session's device is to send its sound or to stop.
     pub fn claim(want: impl Fn(bool) + Send + 'static) -> Microphone {
-        let claim = MICROPHONE.0.claim(want);
-        let _ = MICROPHONE.1.send(());
-        Microphone { claim }
+        MICROPHONE.claim(want)
     }
 
     /// One packet of the device's sound, which came after `lost` that never arrived.
     pub fn play(&self, payload: &[u8], lost: u32) {
-        MICROPHONE.0.play(self.claim, payload, lost);
+        self.push(|sound| sound.push(payload, lost));
     }
 }
 
-/// Plugs the microphone in while a session holds it, and pulls it out `SPARE_TIME` after the last one let go.
-fn keep_plugged(sound: &Arc<Sound>, changes: &mpsc::Receiver<()>) {
-    let port = match device::start(Arc::clone(sound)) {
-        Ok(port) => port,
-        Err(error) => return log::error!("The microphone has no port of its own: {error}"),
-    };
-    let mut plugged: Option<Plugged> = None;
-    loop {
-        let held = sound.lock().want.is_some();
-        if held && plugged.is_none() {
-            plugged = Plugged::new(port)
-                .inspect_err(|error| log::error!("The microphone can't be plugged in: {error}"))
-                .ok();
-        }
-        if held || plugged.is_none() {
-            let Ok(()) = changes.recv() else { return };
-        } else if changes.recv_timeout(SPARE_TIME).is_err() {
-            plugged = None;
-        }
-    }
-}
-
-/// What the emulated microphone hears: the sound of the device whose session holds it, and silence for what is missing.
-#[derive(Default)]
-struct Sound(Mutex<State>);
-
-#[derive(Default)]
-struct State {
-    /// How many sessions have claimed the microphone, which numbers the last one's hold.
-    claims: u64,
-    /// The last one's `want`, until it lets go.
-    want: Option<Box<dyn Fn(bool) + Send>>,
-    /// Whether an app records.
-    recording: bool,
-    /// The holder's sound, while an app records it.
-    stream: Option<Stream>,
-}
-
-impl Sound {
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn claim(&self, want: impl Fn(bool) + Send + 'static) -> u64 {
-        let mut state = self.lock();
-        state.stop();
-        state.claims += 1;
-        state.want = Some(Box::new(want));
-        state.start();
-        state.claims
-    }
-
-    fn release(&self, claim: u64) {
-        let mut state = self.lock();
-        if state.claims == claim {
-            state.stop();
-            state.want = None;
-        }
-    }
-
-    /// What comes while no app records, or from a session that lost the microphone, is dropped.
-    fn play(&self, claim: u64, payload: &[u8], lost: u32) {
-        let mut state = self.lock();
-        if state.claims == claim
-            && let Some(stream) = &mut state.stream
-        {
-            stream.push(payload, lost);
-        }
-    }
-
-    /// An app started recording, or the last one stopped.
-    fn set_recording(&self, recording: bool) {
-        let mut state = self.lock();
-        state.recording = recording;
-        if recording { state.start() } else { state.stop() }
-    }
-
-    /// The next samples an app records.
-    fn fill(&self, samples: &mut [i16]) {
-        match &mut self.lock().stream {
-            Some(stream) => stream.fill(samples),
-            None => samples.fill(0),
-        }
-    }
-}
-
-impl State {
-    /// Asks the holder's device for its sound, if an app records and it isn't asked already.
-    fn start(&mut self) {
-        let Some(want) = self.want.as_ref().filter(|_| self.recording && self.stream.is_none()) else { return };
-        match OpusDecoder::new(48_000, 1) {
-            Ok(decoder) => {
-                self.stream = Some(Stream { decoder, queue: VecDeque::new(), playing: false });
-                want(true);
-            }
-            Err(error) => log::error!("No decoder for the microphone: {error}"),
-        }
-    }
-
-    fn stop(&mut self) {
-        if self.stream.take().is_some()
-            && let Some(want) = &self.want
-        {
-            want(false);
-        }
-    }
-}
-
-struct Stream {
+/// The device's sound on its way to the app that records it.
+pub struct Sound {
     decoder: OpusDecoder,
     queue: VecDeque<i16>,
     /// Since the queue last reached `START`, until it runs dry.
     playing: bool,
 }
 
-impl Stream {
+impl Default for Sound {
+    fn default() -> Self {
+        let decoder = OpusDecoder::new(48_000, 1).expect("Opus has 48 kHz mono");
+        Sound { decoder, queue: VecDeque::new(), playing: false }
+    }
+}
+
+impl Sound {
     /// Decodes a packet onto the queue, after making up for those lost before it. A packet of another length than the
     /// protocol's 480 samples is dropped.
     fn push(&mut self, payload: &[u8], lost: u32) {

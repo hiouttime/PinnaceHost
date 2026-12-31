@@ -1,8 +1,9 @@
 //! The panel and the welcome guide (ui/*.slint), compiled to Rust with Windows' own look; their words, from the
-//! string catalogs (`texts`); and the build's Cloudflare OAuth client, for remote access (src/remote.rs):
-//! `PINNACE_CLOUDFLARE_CLIENT_ID` as the build runs, or else from `Config/Windows/Build.env` in the repository this one
-//! sits in, as the Mac host's comes from `Config/Apple/Signing.xcconfig` there. That file is private, never in Host/: a
-//! build with neither has no remote access.
+//! string catalogs (`texts`); the library that shows the device's camera (`camera`); and the build's Cloudflare OAuth
+//! client, for remote access (src/remote.rs): `PINNACE_CLOUDFLARE_CLIENT_ID` as the build runs, or else from
+//! `Config/Windows/Build.env` in the repository this one sits in, as the Mac host's comes from
+//! `Config/Apple/Signing.xcconfig` there. That file is private, never in Host/: a build with neither has no remote
+//! access.
 
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -20,6 +21,7 @@ fn main() {
     )
     .expect("the panel's .slint compiles");
     texts();
+    camera();
 
     println!("cargo:rerun-if-env-changed={KEY}");
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Config/Windows/Build.env");
@@ -39,6 +41,30 @@ fn main() {
     if let Some(id) = id {
         println!("cargo:rustc-env={KEY}={id}");
     }
+}
+
+/// `$OUT_DIR/camera.dll`, from camera/, which the program carries (src/camera.rs): with the C runtime in it, as
+/// Windows' camera service loads it on PCs that may not have one. Another system than Windows, which only checks the
+/// types, gets an empty one.
+fn camera() {
+    println!("cargo:rerun-if-changed=camera");
+    // Windows 10 doesn't have this library, and the program is to start there all the same.
+    println!("cargo:rustc-link-arg=/DELAYLOAD:mfsensorgroup.dll");
+    println!("cargo:rustc-link-arg=delayimp.lib");
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    if !cfg!(windows) {
+        return std::fs::write(out.join("camera.dll"), []).expect("camera.dll writes");
+    }
+    let (target, folder) = (std::env::var("TARGET").unwrap(), out.join("camera"));
+    let built = std::process::Command::new(std::env::var("CARGO").unwrap())
+        .args(["build", "--release", "--locked", "--package", "pinnace-camera", "--target", &target, "--target-dir"])
+        .arg(&folder)
+        .env("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-feature=+crt-static")
+        .status()
+        .expect("cargo runs");
+    assert!(built.success(), "the camera's library builds");
+    let library = folder.join(target).join("release").join("pinnace_camera.dll");
+    std::fs::copy(library, out.join("camera.dll")).expect("camera.dll copies");
 }
 
 /// `$OUT_DIR/texts.rs`, the rows of src/i18n.rs's `texts!`: every string in Windows.xcstrings and in the catalogs the

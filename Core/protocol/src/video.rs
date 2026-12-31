@@ -40,6 +40,11 @@ pub fn units(mut bytes: &[u8]) -> Option<Vec<&[u8]>> {
     Some(out)
 }
 
+/// Units as an Annex B stream, each after a start code.
+pub fn annex_b<'a>(units: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
+    units.into_iter().flat_map(|unit| [&[0, 0, 0, 1], unit].concat()).collect()
+}
+
 /// An encoder's Annex B access unit as length-prefixed units in a single pre-sized buffer, without the access unit
 /// delimiters and filler a decoder doesn't read.
 pub fn pack(codec: VideoCodec, annexb: &[u8]) -> Vec<u8> {

@@ -838,6 +838,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipconfig"
+version = "0.3.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7abb1e07b0e8d30f90c5555a8201d19176373d6a6bad988f7a44bbe89d3877b8"
+dependencies = [
+ "socket2 0.6.5",
+ "widestring",
+ "windows-link 0.101.0",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1034,6 +1045,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
+name = "opus-rs"
+version = "0.1.42"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bafbcaf2ed381cdf68ced4ed8d16517de90ffd7424e36f0b9e45d67fbe30b1f9"
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1053,7 +1070,7 @@ dependencies = [
  "libc",
  "redox_syscall",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1088,6 +1105,7 @@ checksum = "13bee6c73da26345c729282832b60b0363cf3dd9f4bfd81d8551b7a1c889a113"
 name = "pinnace-core"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "blake2",
  "bytes",
@@ -1096,10 +1114,12 @@ dependencies = [
  "hex",
  "http",
  "if-addrs",
+ "ipconfig",
  "log",
  "nix",
  "poly1305",
  "quinn",
+ "quinn-proto",
  "rand 0.9.5",
  "rcgen",
  "ring",
@@ -1128,15 +1148,34 @@ dependencies = [
  "async-trait",
  "log",
  "pinnace-core",
- "rand_core 0.6.4",
+ "pinnace-host-common",
+ "pinnace-protocol",
  "ring",
  "serde",
  "serde_json",
- "spake2",
  "thiserror 2.0.21",
  "tokio",
- "unicode-segmentation",
  "uniffi",
+]
+
+[[package]]
+name = "pinnace-host-common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "hex",
+ "libc",
+ "log",
+ "opus-rs",
+ "pinnace-core",
+ "pinnace-protocol",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -1148,6 +1187,24 @@ dependencies = [
  "pinnace-core",
  "pinnace-ffi",
  "tokio",
+]
+
+[[package]]
+name = "pinnace-protocol"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "log",
+ "pinnace-core",
+ "rand_core 0.6.4",
+ "ring",
+ "serde",
+ "serde_json",
+ "spake2",
+ "thiserror 2.0.21",
+ "tokio",
+ "unicode-segmentation",
+ "uniffi",
 ]
 
 [[package]]
@@ -2449,6 +2506,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
 name = "winapi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2486,6 +2549,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2500,7 +2569,7 @@ version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]

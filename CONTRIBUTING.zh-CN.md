@@ -63,7 +63,8 @@ Mac/                          macOS 服务端
   PinnaceMic/                 CoreAudio 虚拟麦克风插件（含免安装独立测试工具 Harness/）
   Config/  scripts/           构建配置与 entitlements；install.sh、package.sh、check-mic-driver.sh、
                               forget-displays.swift、check-localization.py
-Windows/                      Windows 服务端（Rust + Slint 界面）、SudoVDA 与 usbip-win2 驱动、网络测试探针 probe/
+Windows/                      Windows 服务端（Rust + Slint 界面）、SudoVDA 与 usbip-win2 驱动、
+                              虚拟摄像头的媒体源 camera/、网络测试探针 probe/
 Android/                      Android 服务端 Gradle 工程：app/（Compose + 输入法）、core/（Rust）、platform/（app_process）
 ```
 
@@ -112,7 +113,7 @@ cd Windows
 cargo build --release
 ```
 
-在编译或运行环境变量中设置 `PINNACE_CLOUDFLARE_CLIENT_ID` 可开启 Cloudflare 登录。虚拟显示器依赖 `Windows/drivers/sudovda/` 下的 SudoVDA 驱动；未安装该驱动时直接采集物理显示器。设备的麦克风是一个模拟的 USB 麦克风，接在 `Windows/drivers/usbip/` 的虚拟 USB 控制器上；没有它，主机就不提供麦克风。`--install-drivers` 会安装这两个驱动（需要管理员）。
+在编译或运行环境变量中设置 `PINNACE_CLOUDFLARE_CLIENT_ID` 可开启 Cloudflare 登录。虚拟显示器依赖 `Windows/drivers/sudovda/` 下的 SudoVDA 驱动；未安装该驱动时直接采集物理显示器。设备的麦克风是一个模拟的 USB 麦克风，接在 `Windows/drivers/usbip/` 的虚拟 USB 控制器上；没有它，主机就不提供麦克风。`--install-drivers` 会安装这两个驱动（需要管理员）。在 Windows 11 上，设备的摄像头是一个虚拟摄像头，不需要驱动：画面来自 `Windows/camera/` 里的库，编译时放进主机程序，由 `--install` 注册；没有它，主机就不提供摄像头。
 
 ### Android
 

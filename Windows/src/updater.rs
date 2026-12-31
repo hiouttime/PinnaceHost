@@ -356,14 +356,12 @@ fn replace(version: &str) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&new);
         return Err(t(T::SignatureInvalid).to_owned());
     }
-    let old = exe.with_extension("old");
-    let _ = std::fs::remove_file(&old);
-    if let Err(error) = std::fs::rename(&exe, &old) {
+    if let Err(error) = crate::install::move_aside(&exe) {
         let _ = std::fs::remove_file(&new);
         return Err(tf(T::Failed, error));
     }
     if let Err(error) = std::fs::rename(&new, &exe) {
-        let _ = std::fs::rename(&old, &exe);
+        let _ = std::fs::rename(exe.with_extension("old"), &exe);
         return Err(tf(T::Failed, error));
     }
     Ok(exe)

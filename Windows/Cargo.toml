@@ -1,3 +1,6 @@
+[workspace]
+members = ["camera"]
+
 [package]
 name = "pinnace-host-windows"
 version = "0.1.0"
@@ -96,6 +99,7 @@ features = [
     "Win32_System_IO",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
+    "Win32_System_Pipes",
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",

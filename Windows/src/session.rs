@@ -12,6 +12,7 @@ use pinnace_protocol::codec::{
 };
 
 use crate::audio::Audio;
+use crate::camera::Camera;
 use crate::capture::Stage;
 use crate::desk::{self, Desk};
 use crate::host::Pc;
@@ -44,11 +45,14 @@ pub struct Session {
     opus: bool,
     /// Whether the device has a microphone to give, and this PC the controller to plug it into.
     gives_microphone: bool,
+    /// Whether the device has a camera to give, and this PC the library that shows it.
+    gives_camera: bool,
     operating: bool,
     streamer: Option<Streamer>,
     injector: Option<Injector>,
     audio: Option<Audio>,
     microphone: Option<Microphone>,
+    camera: Option<Camera>,
     desk: Option<Desk>,
     /// The buttons the device's pointer last held, to tell a press.
     buttons: u8,
@@ -98,11 +102,13 @@ impl Session {
             full_chroma,
             opus,
             gives_microphone: captures.contains(&CaptureSource::Microphone) && crate::microphone::is_installed(),
+            gives_camera: captures.contains(&CaptureSource::Camera) && crate::camera::is_installed(),
             operating: false,
             streamer: None,
             injector: None,
             audio: None,
             microphone: None,
+            camera: None,
             desk: None,
             buttons: 0,
             pointer: None,
@@ -191,6 +197,10 @@ impl pinnace_host_common::Session for Session {
             let tell = self.link.tell.clone();
             self.microphone = Some(Microphone::claim(move |wanted| tell.want_microphone(wanted)));
         }
+        if self.gives_camera {
+            let tell = self.link.tell.clone();
+            self.camera = Some(Camera::claim(move |wanted| tell.want_camera(wanted)));
+        }
         self.desk = Some(Desk::start(self.stage, self.mode, self.pc.signed_in_user(), &self.link));
         self.start_streaming();
     }
@@ -278,6 +288,12 @@ impl pinnace_host_common::Session for Session {
         // Sound still on its way after a newer session took the microphone over is dropped there.
         if let Some(microphone) = &self.microphone {
             microphone.play(&packet, lost);
+        }
+    }
+
+    fn camera(&mut self, packet: Vec<u8>) {
+        if self.camera.as_ref().is_some_and(|camera| camera.show(packet)) {
+            self.link.reply.control(ControlResponse::RequestCameraKeyframe {});
         }
     }
 

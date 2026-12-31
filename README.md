@@ -35,7 +35,8 @@ We open-sourced Pinnace Host and its wire protocol so you can use it with peace 
 | **Menu bar** | ✓ | ✓ | — |
 | **Privacy screen & unlock** | ✓ | ✓ | ✓ |
 | **Microphone** | ✓ (`PinnaceMic` driver) | ✓ (emulated USB microphone) | — |
-| **Camera, files, Touch Bar, Simulators** | ✓ | — | — |
+| **Camera** | ✓ (Camera Extension) | ✓ (Windows 11) | — |
+| **Files, Touch Bar, Simulators** | ✓ | — | — |
 | **Coding agents** | ✓ | ✓ | — |
 | **Remote access** | iCloud, Tailscale / Headscale, Cloudflare | Tailscale / Headscale, Cloudflare | Tailscale / Headscale, Cloudflare |
 

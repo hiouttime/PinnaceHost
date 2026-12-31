@@ -9,7 +9,7 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use pinnace_protocol::codec::VideoCodec;
-use pinnace_protocol::video::units;
+use pinnace_protocol::video::{annex_b, units};
 use windows::Win32::Foundation::{LUID, VARIANT_TRUE};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::{
@@ -631,14 +631,9 @@ mod tests {
             if let Some(path) = std::env::var_os("PINNACE_GPU_DUMP") {
                 // One keyframe in Annex B, for ffprobe to read its VUI.
                 let encoded = encoder.encode(&picture, true).unwrap().unwrap();
-                let mut annex_b = Vec::new();
-                for unit in units(&encoded.units).unwrap() {
-                    annex_b.extend_from_slice(&[0, 0, 0, 1]);
-                    annex_b.extend_from_slice(unit);
-                }
                 let mut path = std::path::PathBuf::from(path);
                 path.push(format!("gpu-{codec:?}.bin"));
-                std::fs::write(path, annex_b).unwrap();
+                std::fs::write(path, annex_b(units(&encoded.units).unwrap())).unwrap();
             }
         }
     }

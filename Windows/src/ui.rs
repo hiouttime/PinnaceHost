@@ -528,7 +528,7 @@ fn refresh(app: &App) {
         .collect();
     let looking = if services.is_empty() { String::new() } else { tf(T::LookingForDevices, services.join(" / ")) };
     let (pairing, code) = pairing_view(&app.panel.trust);
-    let [display, service, microphone] = setting_rows(app);
+    let [display, service, camera, microphone] = setting_rows(app);
     let (phase, text) = match app.panel.updater.phase() {
         Phase::Idle => (0, String::new()),
         Phase::Checking => (1, String::new()),
@@ -565,6 +565,8 @@ fn refresh(app: &App) {
         host.set_pairing(pairing.clone());
         host.set_display(display.clone());
         host.set_service(service.clone());
+        host.set_has_camera(crate::camera::is_supported());
+        host.set_camera(camera.clone());
         host.set_microphone(microphone.clone());
         host.set_install_folder(app.install_folder.borrow().display().to_string().into());
         host.set_updates(updates.clone());
@@ -779,9 +781,9 @@ pub fn kind_name(kind: DeviceKind) -> &'static str {
     }
 }
 
-/// Settings' rows: the virtual display; the system service, which reaches the lock screen and UAC prompts; and the
-/// microphone.
-fn setting_rows(app: &App) -> [Setting; 3] {
+/// Settings' rows: the virtual display; the system service, which reaches the lock screen and UAC prompts; the camera,
+/// which comes with the service; and the microphone.
+fn setting_rows(app: &App) -> [Setting; 4] {
     let driver = |installed: bool| Setting {
         done: installed,
         // Installing the service puts the drivers in too.
@@ -807,7 +809,8 @@ fn setting_rows(app: &App) -> [Setting; 3] {
         .into(),
         note: if app.service_install.get() == Install::Failed && !installed { t(T::NeedsApproval) } else { "" }.into(),
     };
-    [display, service, driver(app.microphone_installed.get())]
+    let camera = Setting { done: crate::camera::is_installed(), busy: service.busy, ..Default::default() };
+    [display, service, camera, driver(app.microphone_installed.get())]
 }
 
 /// Puts `rows` in `model`, changing only the rows that differ while their count stays, so that what shows them stays

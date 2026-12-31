@@ -1,6 +1,48 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "cameraDetail" : {
+      "comment" : "Virtual camera row, whether or not it is installed: what it is for.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "While your device is connected, apps on this PC can use its camera."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备连接期间，这台电脑上的应用可以使用它的摄像头。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "裝置連線期間，這台電腦上的應用程式可以使用它的相機。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスの接続中は、この PC 上のアプリでデバイスのカメラを使用できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пока устройство подключено, приложения на этом ПК могут использовать его камеру."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cihazınız bağlıyken bu PC’deki uygulamalar cihazınızın kamerasını kullanabilir."
+          }
+        }
+      }
+    },
     "changeFolder" : {
       "comment" : "Install step: button that picks another install folder.",
       "extractionState" : "manual",

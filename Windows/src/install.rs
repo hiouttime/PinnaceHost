@@ -1,11 +1,11 @@
 //! Installing the host. The program the person downloads installs itself from the guide, Windows asking an
 //! administrator to allow it (`--install [FOLDER]`): it copies itself to the folder the person chose,
 //! `Program Files\Pinnace` unless they chose another, which it lets only administrators change, installs the drivers
-//! of the virtual display and the microphone (`driver`), lets devices in through Windows Firewall, registers the system
-//! service to run it from there (`service`), and adds it to the Start menu and to Settings › Apps, whose entry records
-//! the folder and uninstalls it (`--uninstall`). An update installs the same way, by the service's own host, once the
-//! new program is in place, naming no folder: it stays where it is. What the host keeps in `%APPDATA%\Pinnace` stays
-//! when it is uninstalled.
+//! of the virtual display and the microphone (`driver`) and what shows the camera (`camera`), lets devices in through
+//! Windows Firewall, registers the system service to run it from there (`service`), and adds it to the Start menu and
+//! to Settings › Apps, whose entry records the folder and uninstalls it (`--uninstall`). An update installs the same
+//! way, by the service's own host, once the new program is in place, naming no folder: it stays where it is. What the
+//! host keeps in `%APPDATA%\Pinnace` stays when it is uninstalled.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,8 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, IShellLinkW, ShellLink};
 use windows::core::{BOOL, BSTR, HSTRING, Interface, PCWSTR, w};
+
+use crate::camera::LIBRARY_NAME;
 
 pub const INSTALL: &str = "--install";
 pub const BUNDLED: &str = "--bundled";
@@ -69,13 +71,8 @@ pub fn install(folder: Option<PathBuf>, bundled: bool) -> anyhow::Result<()> {
     if !in_place {
         std::fs::create_dir_all(&folder)?;
         protect(&folder)?;
-        // The program there may still be running, as the service's host quitting: Windows lets it be moved aside, not
-        // overwritten. The host deletes it when it next starts (`updater::clean_up`).
-        let old = program.with_extension("old");
-        let _ = std::fs::remove_file(&old);
-        if program.exists() {
-            std::fs::rename(&program, &old)?;
-        }
+        // It may still be running, as the service's host quitting.
+        move_aside(&program)?;
         std::fs::copy(&here, &program)?;
     }
     add_to_apps(&program, hidden)?;
@@ -85,6 +82,9 @@ pub fn install(folder: Option<PathBuf>, bundled: bool) -> anyhow::Result<()> {
     // without the microphone, and its windows offer the drivers alone again.
     if let Err(error) = crate::driver::install() {
         log::error!("Not every driver is installed: {error:#}");
+    }
+    if let Err(error) = crate::camera::install(&folder) {
+        log::error!("The camera isn't installed: {error:#}");
     }
     // Before the host listens. Failing, as with the firewall's service turned off, the host still runs.
     if let Err(error) = allow_through_firewall(&program) {
@@ -107,6 +107,7 @@ pub fn uninstall() -> anyhow::Result<()> {
     if let Err(error) = crate::driver::uninstall() {
         log::error!("Not every driver is removed: {error:#}");
     }
+    crate::camera::uninstall();
     // SAFETY: a plain call.
     if let Err(error) = firewall_rules().and_then(|rules| unsafe { rules.Remove(&BSTR::from(FIREWALL_RULE)) }) {
         log::error!("Windows Firewall's rule stays: {error}");
@@ -120,7 +121,7 @@ pub fn uninstall() -> anyhow::Result<()> {
         // A running program can't delete itself, nor the folder it is in: a command does once this one has quit,
         // about three seconds on, from outside the folder. It deletes the host's own files and then the folder only if
         // nothing else is left in it, as the person may have chosen one that holds more.
-        let files = [PROGRAM, "PinnaceHost.new.exe", "PinnaceHost.old"]
+        let files = [PROGRAM, "PinnaceHost.new.exe", "PinnaceHost.old", LIBRARY_NAME, "PinnaceHost.camera.old"]
             .map(|name| format!("\"{}\"", folder.join(name).display()))
             .join(" ");
         let root = crate::system::windows_folder();
@@ -134,6 +135,17 @@ pub fn uninstall() -> anyhow::Result<()> {
             .spawn()?;
     }
     log::info!("Uninstalled");
+    Ok(())
+}
+
+/// Moves a file in use out of the way of its next version: Windows lets it be moved, not overwritten. The host deletes
+/// it when it next starts (`updater::clean_up`).
+pub fn move_aside(file: &Path) -> std::io::Result<()> {
+    let old = file.with_extension("old");
+    let _ = std::fs::remove_file(&old);
+    if file.exists() {
+        std::fs::rename(file, old)?;
+    }
     Ok(())
 }
 
@@ -276,7 +288,7 @@ fn add_protocol(program: &Path) -> windows::core::Result<()> {
     write_key(&format!(r"{PROTOCOL}\shell\open\command"), &[("", &command)], &[])
 }
 
-fn write_key(subkey: &str, strings: &[(&str, &str)], dwords: &[(&str, u32)]) -> windows::core::Result<()> {
+pub fn write_key(subkey: &str, strings: &[(&str, &str)], dwords: &[(&str, u32)]) -> windows::core::Result<()> {
     let mut key = HKEY::default();
     // SAFETY: the key is closed below; every value buffer outlives the call that writes it.
     unsafe {

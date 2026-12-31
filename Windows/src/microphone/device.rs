@@ -16,6 +16,7 @@ use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THR
 use windows::Win32::System::WindowsProgramming::QueryInterruptTime;
 
 use super::Sound;
+use crate::source::Source;
 
 /// The device's name on the bus, any text the controller and the server agree on.
 pub const BUS_ID: &str = "1-1";
@@ -72,13 +73,13 @@ const TAKEN_BACK: i32 = -104;
 const NO_PACKETS: u32 = u32::MAX;
 
 /// Serves the microphone for as long as the host runs, to one controller at a time, on the port it returns.
-pub fn start(sound: Arc<Sound>) -> io::Result<u16> {
+pub fn start(microphone: Arc<Source<Sound>>) -> io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
     std::thread::Builder::new().name("pinnace-usb".into()).spawn(move || {
         for socket in listener.incoming().flatten() {
             // Pulling the microphone out ends it with an error too.
-            if let Err(error) = serve(socket, &sound) {
+            if let Err(error) = serve(socket, &microphone) {
                 log::info!("The microphone is out: {error}");
             }
         }
@@ -86,7 +87,7 @@ pub fn start(sound: Arc<Sound>) -> io::Result<u16> {
     Ok(port)
 }
 
-fn serve(mut socket: TcpStream, sound: &Sound) -> io::Result<()> {
+fn serve(mut socket: TcpStream, microphone: &Source<Sound>) -> io::Result<()> {
     socket.set_nodelay(true)?;
     // The import request: the protocol's version, the request's code and the bus ID.
     let mut request = [0; 40];
@@ -113,14 +114,14 @@ fn serve(mut socket: TcpStream, sound: &Sound) -> io::Result<()> {
     };
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            if let Err(error) = link.send_sound(sound) {
+            if let Err(error) = link.send_sound(microphone) {
                 log::info!("The microphone's sound stopped: {error}");
             }
         });
-        let ended = link.answer(socket, sound);
+        let ended = link.answer(socket, microphone);
         link.lock().open = false;
         link.changed.notify_one();
-        sound.set_recording(false);
+        microphone.set_used(false);
         ended
     })
 }
@@ -150,7 +151,7 @@ impl Link {
     }
 
     /// Reads the controller's requests until it hangs up: answers those about the device, and queues those for sound.
-    fn answer(&self, mut socket: TcpStream, sound: &Sound) -> io::Result<()> {
+    fn answer(&self, mut socket: TcpStream, microphone: &Source<Sound>) -> io::Result<()> {
         loop {
             let mut header = [0; 48];
             socket.read_exact(&mut header)?;
@@ -168,7 +169,7 @@ impl Link {
             let out = u32_at(&header, 12) == 1;
             socket.read_exact(&mut vec![0; if out { 0 } else { length as usize }])?;
             if u32_at(&header, 16) == 0 {
-                let Some(mut data) = control(&header[40..], sound) else {
+                let Some(mut data) = control(&header[40..], microphone) else {
                     self.lock().reply(SUBMITTED, sequence, STALLED, [0, 0, NO_PACKETS], &[])?;
                     continue;
                 };
@@ -186,7 +187,7 @@ impl Link {
     }
 
     /// Fills each transfer when a real microphone would have: its own length after the one before it.
-    fn send_sound(&self, sound: &Sound) -> io::Result<()> {
+    fn send_sound(&self, microphone: &Source<Sound>) -> io::Result<()> {
         // SAFETY: a plain call on this thread's own handle. A busy PC would make the recording stutter otherwise.
         if let Err(error) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) } {
             log::info!("The microphone runs at an ordinary priority: {error}");
@@ -213,7 +214,9 @@ impl Link {
             // The controller may have taken it back meanwhile.
             let Some(transfer) = state.waiting.pop_front_if(|transfer| transfer.sequence == sequence) else { continue };
             let mut samples = vec![0; transfer.packets.len() * SAMPLES];
-            sound.fill(&mut samples);
+            if let Some(sound) = &mut microphone.lock().stream {
+                sound.fill(&mut samples);
+            }
             let mut data: Vec<u8> = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
             let moved = data.len() as u32;
             for (offset, length) in &transfer.packets {
@@ -243,7 +246,7 @@ impl State {
 
 /// The answer to a request on the control endpoint, or none for one the device doesn't know. Windows turns the
 /// streaming interface to alternate 1 as an app starts recording, and back to 0 as the last one stops.
-fn control(setup: &[u8], sound: &Sound) -> Option<Vec<u8>> {
+fn control(setup: &[u8], microphone: &Source<Sound>) -> Option<Vec<u8>> {
     let [kind, request, value, value_high, index, ..] = *setup else { return None };
     match (kind, request) {
         // Descriptors: the device, its configuration, its texts (which start with their languages) and the qualifier.
@@ -263,10 +266,10 @@ fn control(setup: &[u8], sound: &Sound) -> Option<Vec<u8>> {
         (0x80, 8) => Some(vec![1]),
         (0x80..=0x82, 0) => Some(vec![0, 0]),
         // An interface's alternate, read and set.
-        (0x81, 10) => Some(vec![(index == 1 && sound.lock().recording).into()]),
+        (0x81, 10) => Some(vec![(index == 1 && microphone.lock().used).into()]),
         (0x01, 11) => {
             if index == 1 {
-                sound.set_recording(value == 1);
+                microphone.set_used(value == 1);
             }
             Some(vec![])
         }
@@ -327,8 +330,8 @@ mod tests {
 
     #[test]
     fn an_app_records_the_sound_of_the_device() {
-        let sound = Arc::new(Sound::default());
-        let port = start(Arc::clone(&sound)).unwrap();
+        let microphone = Source::new();
+        let port = start(Arc::clone(&microphone)).unwrap();
         let mut controller = Controller(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap());
         controller.0.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
@@ -345,7 +348,7 @@ mod tests {
 
         // The phone is asked for its sound once an app records.
         let (want, wanted) = mpsc::channel();
-        let claim = sound.claim(move |on| want.send(on).unwrap());
+        let hold = microphone.claim(move |on| want.send(on).unwrap());
         assert!(wanted.try_recv().is_err());
         controller.control(2, 0, [0x01, 11, 1, 0, 1, 0, 0, 0]);
         assert_eq!(controller.answer(0), (SUBMITTED, 2, 0, vec![]));
@@ -357,7 +360,7 @@ mod tests {
             let tone: Vec<f32> = (0..480).map(|at| ((packet * 480 + at) as f32 * 0.058).sin() * 0.5).collect();
             let mut payload = [0; 1_000];
             let length = encoder.encode(&tone, 480, &mut payload).unwrap();
-            sound.play(claim, &payload[..length], 0);
+            hold.play(&payload[..length], 0);
         }
         controller.listen(3, 50);
         let (code, sequence, status, data) = controller.answer(50 * (PACKET as usize + 16));
