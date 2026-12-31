@@ -176,6 +176,21 @@ async fn a_host_on_every_ipv6_address_takes_ipv4_clients_by_both_carriers() {
     }
 }
 
+/// macOS would let the host bind such a port and still give the other program all that comes to it over IPv4, so the
+/// host's IPv4 clients would wait for answers that never come.
+#[tokio::test]
+#[cfg(unix)]
+async fn a_port_another_program_has_for_ipv4_is_refused() {
+    let (host, client) = host_and_client();
+    let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
+    let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
+    for taken in [udp.local_addr().unwrap(), tcp.local_addr().unwrap()] {
+        let any = SocketAddr::from((Ipv6Addr::UNSPECIFIED, taken.port()));
+        let refused = Listener::bind(any, host_config(&host, AcceptedKeys::only([client.key()]))).await;
+        assert!(matches!(refused, Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::AddrInUse));
+    }
+}
+
 #[tokio::test]
 async fn stream_carrier_pins_both_keys_and_exchanges_frames() {
     let (host, client) = host_and_client();

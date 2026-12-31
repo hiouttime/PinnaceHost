@@ -333,21 +333,25 @@ impl Device {
             captures: vec![],
         };
         self.send(ControlRequest::BeginSession { options, role }).await;
-        assert!(matches!(self.control().await, ControlResponse::SessionReady { .. }));
-        let ControlResponse::Controller { controller, .. } = self.control().await else { panic!("who operates") };
-        assert!(matches!(self.control().await, ControlResponse::ScreenLock { user: None }));
-        // The cursor told early and the first picture, on streams of their own.
-        for _ in 0..2 {
-            let frame = self.next().await.unwrap();
-            match frame.channel {
-                Channel::Blob => assert_eq!(decode_blob(frame.payload), Some(Blob::Cursor { png: vec![1] })),
-                Channel::Video => {
-                    let header = decode_video_header(frame.payload[..13].to_vec()).unwrap();
-                    assert_eq!((header.keyframe, header.sequence), (true, 0));
-                }
-                other => panic!("{other:?}"),
-            }
+        let mut start = Vec::new();
+        for _ in 0..5 {
+            start.push(self.next().await.expect("the connection holds"));
         }
+        // The first picture goes on a stream of its own, so it may overtake the others, which keep their order.
+        let picture = start.remove(start.iter().position(|frame| frame.channel == Channel::Video).expect("a picture"));
+        let header = decode_video_header(picture.payload[..13].to_vec()).unwrap();
+        assert_eq!((header.keyframe, header.sequence), (true, 0));
+        // The cursor was told early, and waited for the session's start.
+        let cursor = start.pop().unwrap();
+        assert_eq!(cursor.channel, Channel::Blob);
+        assert_eq!(decode_blob(cursor.payload), Some(Blob::Cursor { png: vec![1] }));
+        let mut told = start.into_iter().map(|frame| {
+            assert_eq!(frame.channel, Channel::Control);
+            decode_response(frame.payload).unwrap()
+        });
+        assert!(matches!(told.next(), Some(ControlResponse::SessionReady { .. })));
+        let Some(ControlResponse::Controller { controller, .. }) = told.next() else { panic!("who operates") };
+        assert!(matches!(told.next(), Some(ControlResponse::ScreenLock { user: None })));
         controller
     }
 }

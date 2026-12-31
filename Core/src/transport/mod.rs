@@ -18,7 +18,7 @@ mod turn;
 mod tests;
 
 use std::io::{self, IoSlice, IoSliceMut};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError, Weak};
 use std::task::{Context, Poll};
@@ -832,6 +832,22 @@ fn endpoint_config() -> quinn::EndpointConfig {
 /// A listening socket bound to `address`, nonblocking for tokio: for TCP listening already, and for an IPv6 address
 /// open to IPv4 too.
 fn dual_stack(address: SocketAddr, kind: socket2::Type) -> io::Result<socket2::Socket> {
+    // macOS binds an IPv6 socket open to IPv4 even where another program has the port for IPv4, and goes on giving that
+    // program all that comes over IPv4. An IPv4 socket it refuses there, so one takes the port first and holds it until
+    // the other has it. Port 0, which only tests ask for, leaves nothing to hold: UDP is asked for by the port TCP got,
+    // but that one may be another program's for IPv4.
+    let _held = (cfg!(target_os = "macos") && address.ip() == Ipv6Addr::UNSPECIFIED && address.port() != 0)
+        .then(|| bound(SocketAddr::from((Ipv4Addr::UNSPECIFIED, address.port())), kind))
+        .transpose()?;
+    let socket = bound(address, kind)?;
+    if kind == socket2::Type::STREAM {
+        socket.listen(1024)?;
+    }
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
+fn bound(address: SocketAddr, kind: socket2::Type) -> io::Result<socket2::Socket> {
     let socket = socket2::Socket::new(socket2::Domain::for_address(address), kind, None)?;
     link::mark_screen_sharing(&socket);
     if address.is_ipv6() {
@@ -844,10 +860,6 @@ fn dual_stack(address: SocketAddr, kind: socket2::Type) -> io::Result<socket2::S
         socket.set_reuse_address(true)?;
     }
     socket.bind(&address.into())?;
-    if kind == socket2::Type::STREAM {
-        socket.listen(1024)?;
-    }
-    socket.set_nonblocking(true)?;
     Ok(socket)
 }
 
