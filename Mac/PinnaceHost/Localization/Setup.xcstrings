@@ -1471,48 +1471,6 @@
         }
       }
     },
-    "microphoneNotInstalled" : {
-      "comment" : "Microphone driver row: what installing it involves. Core Audio restarts, so the Mac's sound stops for a moment.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Needs an audio driver, installed with an administrator’s password. The Mac’s sound stops for a moment."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "需要安装一个音频驱动，要输入管理员密码。安装时 Mac 的声音会中断片刻。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "需要安裝一個音訊驅動程式，要輸入管理者密碼。安裝時 Mac 的聲音會中斷片刻。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "オーディオドライバのインストールが必要で、管理者パスワードを入力します。インストール中、Mac の音が一瞬途切れます。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Нужен аудиодрайвер, он устанавливается с паролем администратора. Звук на Mac ненадолго пропадёт."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yönetici parolasıyla yüklenen bir ses sürücüsü gerekir. Mac’in sesi bir an kesilir."
-          }
-        }
-      }
-    },
     "needsRelaunch" : {
       "comment" : "Under a permission on the setup page: it was given but takes effect only after the app reopens.",
       "extractionState" : "manual",

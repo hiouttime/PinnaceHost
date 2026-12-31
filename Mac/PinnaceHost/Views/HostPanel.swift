@@ -472,12 +472,7 @@ struct HostPanel: View {
         settingRow(.Panel.virtualCamera, note: cameraProblem, warns: true) {
           CameraControl(camera: model.camera)
         }
-        // Said before the button is pressed: it asks for a password and cuts the Mac's sound for a moment.
-        settingRow(
-          .Panel.virtualMicrophone,
-          note: microphoneProblem ?? (model.microphone.status == .installed ? nil : .Setup.microphoneNotInstalled),
-          warns: microphoneProblem != nil
-        ) {
+        settingRow(.Panel.virtualMicrophone, note: microphoneProblem, warns: true) {
           MicrophoneControl(microphone: model.microphone)
         }
       }

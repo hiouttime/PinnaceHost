@@ -42,7 +42,7 @@ struct SetupPermissionsStep: View {
   }
 
   private func item(
-    _ symbol: String, _ title: LocalizedStringResource, _ detail: LocalizedStringResource,
+    _ symbol: String, _ title: LocalizedStringResource, _ detail: LocalizedStringResource?,
     @ViewBuilder control: () -> some View
   ) -> some View {
     LabeledContent {
@@ -50,7 +50,7 @@ struct SetupPermissionsStep: View {
     } label: {
       Label {
         Text(title)
-        Text(detail)
+        if let detail { Text(detail) }
       } icon: {
         Image(systemName: symbol)
           .frame(width: 22)
@@ -68,9 +68,9 @@ struct SetupPermissionsStep: View {
     }
   }
 
-  private var microphoneDetail: LocalizedStringResource {
+  private var microphoneDetail: LocalizedStringResource? {
     switch model.microphone.status {
-    case .notInstalled, .installing: .Setup.microphoneNotInstalled
+    case .notInstalled, .installing: nil
     case .installed: .Setup.microphoneInstalled
     case .failed: .Setup.cameraFailed
     }
