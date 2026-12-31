@@ -4351,6 +4351,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "tar",
  "thiserror 2.0.21",
  "tokio",
  "uniffi",

@@ -35,7 +35,7 @@ impl Reply {
         self.0.is_closed()
     }
 
-    /// How far the host took a file the device sends.
+    /// A step of a file crossing either way.
     pub fn file(&self, message: FileMessage) {
         self.send(Channel::File, message.encode());
     }

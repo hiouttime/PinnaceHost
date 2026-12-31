@@ -363,11 +363,10 @@ async fn files_go_once_the_session_is_ready() {
     let (fixture, _host) = Fixture::live().await;
     let file = OutgoingFile { path: "/nowhere".into(), name: "gone.txt".into(), is_copy: false };
     fixture.session.send_files(vec![file]);
-    let stage = |change| match change {
-        SessionChange::Files { files } => files.first().map(|file| file.stage.clone()),
-        _ => None,
+    let failed = |change| {
+        matches!(change, SessionChange::Files { files } if files.iter().any(|file| file.stage == FileStage::Failed)).then_some(())
     };
-    assert_eq!(fixture.change(stage).await, FileStage::Failed);
+    fixture.change(failed).await;
     let cleared = |change| matches!(change, SessionChange::Files { files } if files.is_empty()).then_some(());
     fixture.change(cleared).await;
 }

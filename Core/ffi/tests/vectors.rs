@@ -65,6 +65,10 @@ fn every_case_has_a_vector() {
         ControlRequest::Menu(step) => Some(cbor::to_vec(step).unwrap()),
         _ => None,
     }));
+    assert_every_case::<DragRequest>(requests.iter().filter_map(|request| match request {
+        ControlRequest::Drag(step) => Some(cbor::to_vec(step).unwrap()),
+        _ => None,
+    }));
     assert_every_case::<TouchBarRequest>(requests.iter().filter_map(|request| match request {
         ControlRequest::TouchBar(step) => Some(cbor::to_vec(step).unwrap()),
         _ => None,
@@ -127,15 +131,17 @@ fn every_case_has_a_vector() {
     let files: BTreeSet<_> = files()
         .iter()
         .map(|message| match message {
-            FileMessage::Offer { .. } => 0,
+            FileMessage::Offer { is_folder: false, .. } => 0,
+            FileMessage::Offer { is_folder: true, .. } => 6,
             FileMessage::Data { .. } => 1,
             FileMessage::End { .. } => 2,
             FileMessage::Cancel { .. } => 3,
             FileMessage::Took { .. } => 4,
             FileMessage::Kept { .. } => 5,
+            FileMessage::Ask { .. } => 7,
         })
         .collect();
-    assert_eq!(files.len(), 6, "vectors: an example of every file message");
+    assert_eq!(files.len(), 8, "vectors: an example of every file message");
 }
 
 #[test]
@@ -476,6 +482,21 @@ fn requests() -> Vec<ControlRequest> {
             }),
             ControlRequest::Porthole { id: "simulators".into(), message: SimulatorsRequest::List {}.encode() },
             ControlRequest::Signal(encode_signal(SignalBody::Offer(ice()))),
+            ControlRequest::CopyFiles { names: vec!["报告 2.pdf".into(), "Notes.txt".into()] },
+            ControlRequest::Drag(DragRequest::Enter {
+                x: 0.25,
+                y: 0.5,
+                items: vec![
+                    DragItem { transfer: 1, name: "报告.pdf".into(), is_folder: false },
+                    DragItem { transfer: 2, name: "照片".into(), is_folder: true },
+                ],
+                frames: vec![
+                    CgRect(WireRect { x: 0.25, y: 0.5, width: 0.0625, height: 0.125 }),
+                    CgRect(WireRect { x: -0.125, y: 0.5, width: 0.0625, height: 0.125 }),
+                ],
+            }),
+            ControlRequest::Drag(DragRequest::Drop { x: 0.5, y: 0.25 }),
+            ControlRequest::Drag(DragRequest::Leave {}),
         ])
         .collect()
 }
@@ -860,6 +881,7 @@ fn responses() -> Vec<ControlResponse> {
         ControlResponse::AuthPrompt { text: Some("Wallet".into()), pattern: true },
         ControlResponse::AuthPrompt { text: None, pattern: false },
         ControlResponse::Pasteboard { text: "Copied on the Mac".into() },
+        ControlResponse::Pasteboard { text: String::new() },
         ControlResponse::Porthole {
             id: "simulators".into(),
             message: SimulatorsResponse::Saved { file: "iPhone 18 Pro.png".into() }.encode(),
@@ -885,6 +907,9 @@ fn responses() -> Vec<ControlResponse> {
         },
         ControlResponse::Vibration { pattern: None },
         ControlResponse::Signal(encode_signal(SignalBody::Answer(ice()))),
+        ControlResponse::Dragging {
+            items: vec![DragItem { transfer: HOST_TRANSFERS, name: "Notes.txt".into(), is_folder: false }],
+        },
     ])
     .collect()
 }
@@ -1216,6 +1241,8 @@ fn inputs() -> Vec<InputEvent> {
     vec![
         // The left button.
         InputEvent::Pointer { x: 0.25, y: 1.0, buttons: 1 },
+        // Files.
+        InputEvent::Pointer { x: 0.5, y: 0.75, buttons: 0b1000 },
         InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: -0.125, phase: ScrollPhase::Changed },
         InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.5, phase: ScrollPhase::MomentumBegan },
         InputEvent::Magnify { x: 0.5, y: 0.5, amount: -0.5, phase: MagnifyPhase::Ended },
@@ -1248,12 +1275,14 @@ fn tunnels() -> Vec<TunnelMessage> {
 
 fn files() -> Vec<FileMessage> {
     vec![
-        FileMessage::Offer { transfer: 1, size: 1024, name: "a.txt".into() },
+        FileMessage::Offer { transfer: 1, size: 1024, is_folder: false, name: "a.txt".into() },
+        FileMessage::Offer { transfer: 2, size: 4096, is_folder: true, name: "照片".into() },
         FileMessage::Data { transfer: 1, bytes: b"pair".to_vec() },
         FileMessage::End { transfer: 1 },
         FileMessage::Cancel { transfer: 2 },
         FileMessage::Took { transfer: 1, bytes: 65536 },
         FileMessage::Kept { transfer: 1, name: "a 2.txt".into() },
+        FileMessage::Ask { transfer: HOST_TRANSFERS },
     ]
 }
 

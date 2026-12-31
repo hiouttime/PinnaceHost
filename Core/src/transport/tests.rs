@@ -294,6 +294,48 @@ async fn stream_carrier_sends_video_in_parts_with_replies_between_them() {
     assert_eq!(sender.video_in_flight(), 0);
 }
 
+/// A step of a file (section 8): its transfer, `data`, then the bytes.
+fn file(transfer: u8, length: usize) -> Frame {
+    Frame::new(Channel::File, [&[0, 0, 0, transfer, 2][..], &vec![transfer; length]].concat()).unwrap()
+}
+
+#[tokio::test]
+async fn stream_carrier_sends_files_behind_the_picture() {
+    const FILES: u8 = 32;
+    let (accepted, mut connected) = stream_pair(VIDEO_PART / 2).await;
+    for step in 0..FILES {
+        accepted.send(file(step, 16 * 1024)).await.unwrap();
+    }
+    // Lets the writer start on them.
+    tokio::task::yield_now().await;
+    let video = picture(true, 0, VIDEO_PART * 4);
+    accepted.send(video.clone()).await.unwrap();
+
+    let mut before = 0;
+    while after_bottle(&mut connected).await != video {
+        before += 1;
+    }
+    assert!(before < FILES, "the picture waited for every file");
+    for step in before..FILES {
+        assert!(connected.recv().await.unwrap() == file(step, 16 * 1024));
+    }
+}
+
+#[tokio::test]
+async fn quic_carrier_moves_files_both_ways_on_a_stream_of_their_own() {
+    let (_listener, mut accepted, mut connected) = quic_pair().await;
+    for step in 1..=40 {
+        accepted.send(file(step, 16 * 1024)).await.unwrap();
+        connected.send(file(step, 16 * 1024)).await.unwrap();
+    }
+    assert_eq!(after_bottle(&mut connected).await, file(1, 16 * 1024));
+    assert_eq!(accepted.recv().await.unwrap(), file(1, 16 * 1024));
+    for step in 2..=40 {
+        assert_eq!(connected.recv().await.unwrap(), file(step, 16 * 1024));
+        assert_eq!(accepted.recv().await.unwrap(), file(step, 16 * 1024));
+    }
+}
+
 #[tokio::test]
 async fn stream_carrier_takes_the_client_s_camera_video_in_parts() {
     let (mut accepted, connected) = stream_pair(64 * 1024).await;

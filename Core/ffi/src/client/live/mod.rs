@@ -9,9 +9,11 @@ pub mod script;
 pub mod unlock;
 
 use std::convert::Infallible;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -19,10 +21,10 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use self::apps::{Apps, AppsState, Stage, WindowSwitch, Windows};
-use self::files::{FileUpload, Files, OutgoingFile};
+use self::files::{FileTransfer, Files, OutgoingFile};
 use self::unlock::{AuthPrompt, Unlock, UnlockState};
 use super::display::{StreamArea, display_request, has_room_for_more};
-use super::keys::{BY_COMMAND, Shortcut, host_key};
+use super::keys::{BY_COMMAND, COMMAND, Shortcut, host_key};
 use super::paths::{AfarProgress, HostPaths, HostUpdateOutcome};
 use super::relay::{RelayClient, RelayNews};
 use super::session::{Admitter, PairingAnswer, PairingPrompt, SessionStart};
@@ -31,10 +33,11 @@ use super::traits::{HostTraits, host_traits};
 use super::{ClientError, NetworkLink, Route, StreamSample};
 use crate::codec::{
     AudioCodec, Blob, CaptureSource, ClientInfo, ControlRequest, ControlResponse, Controller, DeviceKind, DisplayMode,
-    DisplayRequest, DisplaySize, Failure, HostFeature, HostInfo, InputEvent, Integer, LauncherWindow, MenuItem,
-    MenuRequest, MenuSource, SessionOptions, SessionRole, StageRequest, StageWindow, StreamOptions, StreamQuality,
-    TextInputState, TouchPhase, UnlockTarget, VideoCodec,
+    DisplayRequest, DisplaySize, DragItem, DragRequest, Failure, FileMessage, HostFeature, HostInfo, InputEvent, Integer,
+    LauncherWindow, MenuItem, MenuRequest, MenuSource, SessionOptions, SessionRole, StageRequest, StageWindow,
+    StreamOptions, StreamQuality, TextInputState, TouchPhase, UnlockTarget, VideoCodec,
 };
+use crate::files::Transfer;
 use crate::{Carrier, PathKind, RUNTIME, UpdateStage, on_runtime};
 
 /// A dropped session is looked for again at once, then this long after each try, until `LOOKED_FOR` after it was lost.
@@ -188,10 +191,10 @@ pub enum SessionChange {
     Apps { state: AppsState },
     Windows { windows: Option<Windows> },
     Unlock { state: UnlockState },
-    Files { files: Vec<FileUpload> },
+    Files { files: Vec<FileTransfer> },
     Picture { blob: Blob },
-    /// What the host said that is the app's alone: its pasteboard, vibration, Touch Bar, portholes, and what it wants
-    /// captured.
+    /// What the host said that is the app's alone: its pasteboard, vibration, Touch Bar, portholes, the files dragged on
+    /// it, and what it wants captured.
     Heard { response: ControlResponse },
 }
 
@@ -260,6 +263,7 @@ struct Core {
 }
 
 struct Live {
+    core: Weak<Core>,
     changes: UnboundedSender<SessionChange>,
     run: Option<Running>,
     relay: Option<Arc<RelayClient>>,
@@ -287,6 +291,8 @@ struct Live {
     link: Option<NetworkLink>,
     stats: StreamStats,
     held: u8,
+    /// The person holds ⌘ down on the host.
+    command: bool,
     /// Where on the display, and when, this device last let go of the left button or a finger.
     click: Option<(f64, f64, Instant)>,
     menus: Vec<(MenuSource, oneshot::Sender<Result<Vec<MenuItem>, MenuError>>)>,
@@ -303,7 +309,7 @@ struct Told {
     apps: AppsState,
     windows: Option<Windows>,
     unlock: UnlockState,
-    files: Vec<FileUpload>,
+    files: Vec<FileTransfer>,
     stats: StreamStats,
 }
 
@@ -338,7 +344,8 @@ impl LiveSession {
         choice: StreamChoice,
     ) -> Arc<Self> {
         let (changes, inbox) = mpsc::unbounded_channel();
-        let live = Live {
+        let live = |core: &Weak<Core>| Live {
+            core: core.clone(),
             changes,
             run: None,
             relay: None,
@@ -361,6 +368,7 @@ impl LiveSession {
             link: None,
             stats: StreamStats::default(),
             held: 0,
+            command: false,
             click: None,
             menus: Vec::new(),
             behind_porthole: false,
@@ -369,7 +377,7 @@ impl LiveSession {
             files: Files::default(),
             told: Told::default(),
         };
-        let core = Arc::new(Core { app, client, icons: icons.into(), live: Mutex::new(live) });
+        let core = Arc::new_cyclic(|core| Core { app, client, icons: icons.into(), live: Mutex::new(live(core)) });
         RUNTIME.spawn_blocking({
             let core = core.clone();
             move || core.read_icons()
@@ -649,7 +657,46 @@ impl LiveSession {
         });
     }
 
-    /// Gives up the file going and every one waiting.
+    /// Pastes the files copied on this device into the app in front on the host: they go to its Downloads folder, then onto
+    /// its pasteboard, and ⌘V is pressed there unless the person did something else on the host meanwhile. `copy` is this
+    /// device's number for its last copy. False when the host is to paste what it has: it has these, or a newer copy of
+    /// its own, or there are no files, or it takes none.
+    pub fn paste_files(&self, copy: Integer, files: Vec<OutgoingFile>) -> bool {
+        self.core.with(|live| {
+            let takes = live.is_operating() && live.takes_files && live.traits.places_files;
+            let waits = takes && live.files.paste(copy, files);
+            live.send_files();
+            waits
+        })
+    }
+
+    /// The host said that something was copied there, `copy` being this device's number for its last copy by then.
+    pub fn host_copied(&self, copy: Integer) {
+        self.core.with(|live| live.files.host_copied(copy));
+    }
+
+    /// The person drags `files` of this device's over the picture, none when the drag is of the host's own. Answers them as
+    /// a `drag.enter` tells the host of them, which asks for none before `drop_files`.
+    pub fn carry_files(&self, files: Vec<OutgoingFile>) -> Vec<DragItem> {
+        self.core.with(|live| live.files.carry(files))
+    }
+
+    /// The person let go of the drag over the host, at fractions `x`, `y` of the picture: it asks for those of the files
+    /// carried there that are taken.
+    pub fn drop_files(&self, x: f64, y: f64) {
+        self.core.with(|live| {
+            live.files.drop();
+            live.send(ControlRequest::Drag(DragRequest::Drop { x, y }));
+        });
+    }
+
+    /// Takes a file the host said was dragged there, by its number, to `path`, where nothing is yet. Whether all of it came.
+    pub async fn fetch(&self, transfer: u32, path: String) -> bool {
+        let fetched = self.core.with(|live| live.fetch(transfer, path.into()));
+        fetched.await.unwrap_or(false)
+    }
+
+    /// Gives up the files going and every one waiting.
     pub fn stop_files(&self) {
         self.core.with(Live::give_up_files);
     }
@@ -895,7 +942,10 @@ impl Live {
         self.tell(SessionChange::Phase { phase });
     }
 
-    fn send(&self, request: ControlRequest) {
+    fn send(&mut self, request: ControlRequest) {
+        if request.operates() {
+            self.files.acted();
+        }
         if let Some(relay) = &self.relay {
             relay.send_request(request);
         }
@@ -947,6 +997,7 @@ impl Live {
         self.files.disconnected();
         // The host let go of its buttons and forgot the last click with the session.
         self.held = 0;
+        self.command = false;
         self.click = None;
         self.streamed = None;
     }
@@ -966,6 +1017,7 @@ impl Live {
         self.stats = StreamStats::default();
         self.apps.reset();
         self.unlock.reset();
+        self.files.forget_paste();
     }
 
     /// How long to wait before looking for the host again, `None` when the session is over.
@@ -1026,10 +1078,8 @@ impl Live {
                     self.tell(SessionChange::Afar { progress });
                 }
             }
-            RelayNews::File(message) => {
-                let relay = self.relay.clone();
-                self.files.receive(message, &mut |message| relay.iter().for_each(|relay| relay.send_file(message.clone())));
-            }
+            RelayNews::File(FileMessage::Ask { transfer }) => self.give_file(transfer),
+            RelayNews::File(message) => self.files.receive(message),
         }
     }
 
@@ -1105,15 +1155,87 @@ impl Live {
         }
     }
 
+    /// Sends the next file waiting, unless one is going.
     fn send_files(&mut self) {
-        if let Some(relay) = self.relay.clone().filter(|_| self.ready && self.takes_files) {
-            self.files.next(&mut |message| relay.send_file(message));
+        if self.ready
+            && self.takes_files
+            && let Some((id, file, steps)) = self.files.next()
+        {
+            self.move_file(id, steps, move |transfer| {
+                let sent = transfer.send(Path::new(&file.path), &file.name);
+                file.discard();
+                sent
+            });
         }
     }
 
+    fn fetch(&mut self, id: u32, path: PathBuf) -> oneshot::Receiver<bool> {
+        let (answer, fetched) = oneshot::channel();
+        if self.ready {
+            let steps = self.files.fetch(id, path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            self.tell_file(FileMessage::Ask { transfer: id });
+            self.move_file(id, steps, move |transfer| {
+                let taken = transfer.receive(&path, Some);
+                let _ = answer.send(taken.is_ok());
+                taken
+            });
+        }
+        fetched
+    }
+
+    /// Has `work` move a file on a thread of its own, which answers the name it was kept under.
+    fn move_file(
+        &self,
+        id: u32,
+        steps: Receiver<FileMessage>,
+        work: impl FnOnce(Transfer) -> io::Result<String> + Send + 'static,
+    ) {
+        let (relay, core, progress) = (self.relay.clone(), self.core.clone(), self.core.clone());
+        let tell = move |message: FileMessage| relay.iter().for_each(|relay| relay.send_file(message.clone()));
+        let progress = move |percent| {
+            if let Some(core) = progress.upgrade() {
+                core.with(|live| live.files.progress(id, percent));
+            }
+        };
+        std::thread::spawn(move || {
+            let kept = work(Transfer { id, steps, tell: Box::new(tell), progress: Box::new(progress) })
+                .inspect_err(|error| log::warn!("A file didn't cross: {error}"));
+            if let Some(core) = core.upgrade() {
+                core.with(|live| {
+                    live.files.finish(id, kept.ok());
+                    live.paste_files();
+                    live.send_files();
+                });
+            }
+        });
+    }
+
+    /// Has the host paste the files copied here, if it now has them all.
+    fn paste_files(&mut self) {
+        if let Some((names, presses)) = self.files.pasted() {
+            self.send(ControlRequest::CopyFiles { names });
+            if presses {
+                let (keysym, modifiers) = Shortcut::Paste.keys(self.traits.has_command_key);
+                // Letting go of a ⌘ the person still holds would leave their next ⌘V a plain V.
+                self.tap_key(keysym, if self.command { &[] } else { modifiers });
+            }
+        }
+    }
+
+    /// The host asks for a file let go of over it.
+    fn give_file(&mut self, transfer: u32) {
+        if self.files.asked(transfer) {
+            return self.send_files();
+        }
+        self.tell_file(FileMessage::Cancel { transfer });
+    }
+
     fn give_up_files(&mut self) {
-        let relay = self.relay.clone();
-        self.files.stop(&mut |message| relay.iter().for_each(|relay| relay.send_file(message.clone())));
+        self.files.stop().into_iter().for_each(|transfer| self.tell_file(FileMessage::Cancel { transfer }));
+    }
+
+    fn tell_file(&self, message: FileMessage) {
+        self.relay.iter().for_each(|relay| relay.send_file(message.clone()));
     }
 
     fn input(&mut self, event: InputEvent) {
@@ -1122,8 +1244,21 @@ impl Live {
                 if self.held & !buttons & LEFT_BUTTON != 0 {
                     self.click = Some((x, y, Instant::now()));
                 }
+                if buttons & !self.held != 0 {
+                    self.files.acted();
+                }
                 self.held = buttons;
             }
+            InputEvent::Key { keysym, down } => {
+                if down {
+                    self.files.acted();
+                }
+                // The left one or the right.
+                if keysym == COMMAND || keysym == COMMAND + 1 {
+                    self.command = down;
+                }
+            }
+            InputEvent::Touch { phase: TouchPhase::Began, .. } => self.files.acted(),
             InputEvent::Touch { x, y, phase: TouchPhase::Ended, .. } if !self.behind_porthole => {
                 self.click = Some((x, y, Instant::now()));
             }
@@ -1224,6 +1359,7 @@ impl Live {
             | ControlResponse::CaptureWanted { .. }
             | ControlResponse::RequestCameraKeyframe {}
             | ControlResponse::Porthole { .. }
+            | ControlResponse::Dragging { .. }
             | ControlResponse::Vibration { .. } => self.tell(SessionChange::Heard { response }),
             // Said only before a session, or over a connection for conversations.
             ControlResponse::Hello { .. }

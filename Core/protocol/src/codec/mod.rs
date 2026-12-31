@@ -61,22 +61,6 @@ pub fn decode_file(payload: Vec<u8>) -> Option<FileMessage> {
     FileMessage::decode(&payload)
 }
 
-/// The most bytes one `FileMessage.data` carries.
-pub fn max_file_data() -> u32 {
-    pinnace_core::wire::MAX_FILE_DATA as u32
-}
-
-/// The most of a file a sender keeps sent past the receiver's last `took` (section 8).
-pub fn file_window() -> u64 {
-    256 << 10
-}
-
-/// How much of a file a receiver takes at most between two `took`s (section 8).
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn file_took_every() -> u64 {
-    64 << 10
-}
-
 /// The most bytes one `TunnelMessage.data` carries.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn max_tunnel_data() -> u32 {

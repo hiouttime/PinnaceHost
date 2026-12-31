@@ -28,9 +28,14 @@ final class StagePointer {
     }
     guard injector.isPressing || !onButton else { return nil }
     let leftWasHeld = injector.held & 1 != 0
-    isAway = true
-    injector.move(to: at, pressed: buttons)
+    move(to: at, buttons: buttons)
     return leftWasHeld && buttons & 1 == 0 ? at : nil
+  }
+
+  /// Moves the pointer to `location`, in global display points, and holds `buttons`, whatever is there.
+  func move(to location: CGPoint, buttons: UInt8) {
+    isAway = true
+    injector.move(to: location, pressed: buttons)
   }
 
   /// Notes where the pointer is as the first session begins, before a phone moves it.
@@ -137,7 +142,7 @@ final class StagePointer {
   }
 
   /// The global point at fractions `x`, `y` of `bounds`, kept inside it.
-  private func location(_ x: Double, _ y: Double, in bounds: CGRect) -> CGPoint {
+  func location(_ x: Double, _ y: Double, in bounds: CGRect) -> CGPoint {
     CGPoint(
       x: bounds.minX + min(max(x, 0), 1) * (bounds.width - 1),
       y: bounds.minY + min(max(y, 0), 1) * (bounds.height - 1)

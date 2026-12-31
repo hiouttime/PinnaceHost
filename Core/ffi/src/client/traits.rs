@@ -20,6 +20,8 @@ pub struct HostTraits {
     pub is_touchscreen: bool,
     /// It gives its shortcuts with ⌘. Without one it does with Ctrl.
     pub has_command_key: bool,
+    /// Files sent to it can be pasted there, or dropped where the person lets go of them.
+    pub places_files: bool,
 }
 
 /// A host that hasn't said what it is counts as a computer.
@@ -34,6 +36,7 @@ pub fn host_traits(kind: Option<DeviceKind>) -> HostTraits {
         has_navigation_keys: is_android,
         is_touchscreen: is_android,
         has_command_key: kind == Some(DeviceKind::Mac),
+        places_files: kind == Some(DeviceKind::Mac),
     }
 }
 
@@ -49,6 +52,7 @@ mod tests {
             assert!(!traits.has_navigation_keys && !traits.is_touchscreen, "{kind:?}");
             assert_eq!(traits.has_taskbar, kind == Some(DeviceKind::Pc), "{kind:?}");
             assert_eq!(traits.has_command_key, kind == Some(DeviceKind::Mac), "{kind:?}");
+            assert_eq!(traits.places_files, kind == Some(DeviceKind::Mac), "{kind:?}");
         }
     }
 

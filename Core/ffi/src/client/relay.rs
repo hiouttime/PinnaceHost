@@ -633,13 +633,10 @@ impl Actor {
         self.listener.tunnel(message);
     }
 
-    /// A host only receives files from this device, so it answers with took, kept and cancel alone.
     fn file(&mut self, payload: Vec<u8>) {
         match decode_file(payload) {
-            Some(message @ (FileMessage::Took { .. } | FileMessage::Kept { .. } | FileMessage::Cancel { .. })) => {
-                self.tell(RelayNews::File(message))
-            }
-            _ => self.fail(ClientError::ProtocolViolation { detail: "Unreadable file frame".to_owned() }),
+            Some(message) => self.tell(RelayNews::File(message)),
+            None => self.fail(ClientError::ProtocolViolation { detail: "Unreadable file frame".to_owned() }),
         }
     }
 

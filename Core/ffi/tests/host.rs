@@ -1,6 +1,7 @@
 //! A host written on the bindings, end to end as a device sees it: pairing by the code the host shows, a session, who may
 //! operate the host, and what ends a connection.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,17 +14,17 @@ use pinnace_ffi::client::paths::{HostPaths, PathSources};
 use pinnace_ffi::client::relay::{RelayClient, RelayListener};
 use pinnace_ffi::client::{ClientError, PathChoice};
 use pinnace_ffi::host::{
-    HostBridge, HostPlatform, HostReply, HostSession, HostTrust, HostVault, RelayHost, SessionError, SessionLink, BegunSession,
+    HostBridge, HostDownloads, HostFiles, HostPlatform, HostReply, HostSession, HostTrust, HostVault, RelayHost, SessionError, SessionLink, BegunSession,
     SessionViewers, UpdateReport,
 };
 use pinnace_ffi::trust::LoginPassword;
 use pinnace_ffi::{Connection, Frame, Identity, Listener, PathGroup, SavedAddress};
 use pinnace_protocol::codec::{
-    AdmissionRequest, AdmissionResponse, AudioCodec, AuthenticationFailure, Blob, ClientCodeExchange, ClientInfo, CodeEnd,
-    ControlRequest, ControlResponse, Controller, DeviceKind, DisplayMode, DisplayRequest, DisplaySize, FileMessage,
-    HostInfo, HostPlatform as Platform, HostUser, InputEvent, Integer, LauncherContents, PairingAdvert, ReceiverReport,
-    SessionOptions, SessionRole, StageRequest, StreamOptions, TunnelMessage, VideoCodec, decode_blob, decode_response,
-    decode_video_header,
+    AdmissionRequest, AdmissionResponse, AudioCodec, AuthenticationFailure, Blob, ClientCodeExchange, ClientInfo,
+    CodeEnd, ControlRequest, ControlResponse, Controller, DeviceKind, DisplayMode, DisplayRequest, DisplaySize,
+    DragItem, DragRequest, FileMessage, HOST_TRANSFERS, HostInfo, HostPlatform as Platform, HostUser, InputEvent,
+    Integer, LauncherContents, PairingAdvert, ReceiverReport, SessionOptions, SessionRole, StageRequest, StreamOptions, TunnelMessage, VideoCodec,
+    decode_blob, decode_file, decode_response, decode_video_header,
 };
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -70,6 +71,18 @@ impl AgentPlatform for Agents {
     fn set_keep_awake(&self, _: bool) {}
 }
 
+/// A Downloads folder of the test's own.
+struct Kept(PathBuf);
+
+impl HostDownloads for Kept {
+    fn is_open(&self) -> bool {
+        true
+    }
+    fn keep(&self, path: String, name: String) -> Option<String> {
+        std::fs::rename(path, self.0.join(&name)).ok().map(|()| name)
+    }
+}
+
 type Seen = Arc<Mutex<Vec<String>>>;
 
 struct Desk {
@@ -79,8 +92,15 @@ struct Desk {
 
 struct Running {
     link: Arc<SessionLink>,
+    files: Arc<HostFiles>,
     viewers: Arc<SessionViewers>,
     seen: Seen,
+}
+
+fn downloads() -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("pinnace-host-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
 }
 
 fn user() -> HostUser {
@@ -122,7 +142,8 @@ impl HostPlatform for Desk {
         let controller = self.viewers.join(link.clone(), role == SessionRole::Control);
         // Told before the session's start went out, so it waits for that.
         link.blob(Blob::Cursor { png: vec![1] });
-        let session = Running { link, viewers: self.viewers.clone(), seen: self.seen.clone() };
+        let files = HostFiles::new(link.clone(), Arc::new(Kept(downloads())));
+        let session = Running { link, files, viewers: self.viewers.clone(), seen: self.seen.clone() };
         Ok(BegunSession {
             session: Arc::new(session),
             display: options.display.size,
@@ -149,6 +170,24 @@ impl HostSession for Running {
     fn request(&self, request: ControlRequest) {
         match request {
             ControlRequest::TakeControl {} => self.viewers.take_control(self.link.id()),
+            // As if the device's pointer took hold of them here.
+            ControlRequest::CopyFiles { names } => {
+                self.files.drag(names.iter().map(|name| downloads().join(name).to_string_lossy().into_owned()).collect());
+            }
+            ControlRequest::Drag(DragRequest::Enter { items, .. }) => {
+                let (files, seen) = (self.files.clone(), self.seen.clone());
+                tokio::spawn(async move {
+                    for transfer in items.into_iter().map(|item| item.transfer) {
+                        if let Some(path) = files.dragged(transfer) {
+                            seen.lock().unwrap().push(format!("{} is back", Path::new(&path).file_name().unwrap().display()));
+                            continue;
+                        }
+                        let place = downloads().join(format!("dropped {transfer}")).to_string_lossy().into_owned();
+                        let name = files.fetch(transfer, Some(place)).await;
+                        seen.lock().unwrap().push(format!("{transfer} came: {name:?}"));
+                    }
+                });
+            }
             ControlRequest::Text(text) => self.seen.lock().unwrap().push(format!("{} typed {text}", self.link.name())),
             _ => {}
         }
@@ -159,7 +198,9 @@ impl HostSession for Running {
     fn report(&self, _: ReceiverReport) {}
     fn microphone(&self, _: Vec<u8>, _: u32) {}
     fn camera(&self, _: Vec<u8>) {}
-    fn file(&self, _: FileMessage) {}
+    fn file(&self, message: FileMessage) {
+        self.files.receive(message);
+    }
     fn end(&self, left: bool) {
         self.viewers.leave(self.link.id());
         self.seen.lock().unwrap().push(format!("{} left: {left}", self.link.name()));
@@ -237,6 +278,11 @@ impl Device {
 
     async fn send(&self, request: ControlRequest) {
         let frame = Frame { channel: Channel::Control, payload: request.encode(), took_us: 0, lost: 0 };
+        self.connection.send(frame).await.unwrap();
+    }
+
+    async fn file(&self, message: FileMessage) {
+        let frame = Frame { channel: Channel::File, payload: message.encode(), took_us: 0, lost: 0 };
         self.connection.send(frame).await.unwrap();
     }
 
@@ -344,6 +390,59 @@ async fn devices_pair_and_one_operates_while_the_other_watches() {
     assert!(matches!(phone.control().await, ControlResponse::Controller { controller: Controller::Nobody {}, .. }));
     phone.connection.close();
     until(&host.seen, "Phone left: false").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_cross_either_way() {
+    let host = host().await;
+    let phone = Device::paired(&host, "Phone").await;
+    phone.begin(SessionRole::Control).await;
+    let steps = |transfer| {
+        let (name, bytes) = ("a.txt".to_owned(), b"hello".to_vec());
+        [
+            FileMessage::Offer { transfer, size: 5, is_folder: false, name },
+            FileMessage::Data { transfer, bytes },
+            FileMessage::End { transfer },
+        ]
+    };
+    let heard = || async { decode_file(phone.next().await.unwrap().payload).unwrap() };
+    for step in steps(1) {
+        phone.file(step).await;
+    }
+    let kept = |transfer| FileMessage::Kept { transfer, name: "a.txt".into() };
+    assert_eq!(heard().await, kept(1));
+
+    let item = |transfer, name: &str| DragItem { transfer, name: name.into(), is_folder: false };
+    let theirs = item(HOST_TRANSFERS + 1, "a.txt");
+    phone.send(ControlRequest::CopyFiles { names: vec!["gone".into(), "a.txt".into()] }).await;
+    let ControlResponse::Dragging { items } = phone.control().await else { panic!("the phone hears of the drag") };
+    assert_eq!(items, [item(HOST_TRANSFERS, "gone"), theirs.clone()]);
+    phone.file(FileMessage::Ask { transfer: theirs.transfer }).await;
+    for step in steps(theirs.transfer) {
+        assert_eq!(heard().await, step);
+    }
+    phone.file(kept(theirs.transfer)).await;
+    // One that is gone, one it never told of, and one of the phone's own.
+    for transfer in [HOST_TRANSFERS, HOST_TRANSFERS + 2, 1] {
+        phone.file(FileMessage::Ask { transfer }).await;
+        assert_eq!(heard().await, FileMessage::Cancel { transfer });
+    }
+
+    let enter = |item| ControlRequest::Drag(DragRequest::Enter { x: 0.5, y: 0.5, items: vec![item], frames: vec![] });
+    phone.send(enter(theirs)).await;
+    until(&host.seen, "a.txt is back").await;
+    phone.send(enter(item(4, "a.txt"))).await;
+    assert_eq!(heard().await, FileMessage::Ask { transfer: 4 });
+    for step in steps(4) {
+        phone.file(step).await;
+    }
+    assert_eq!(heard().await, FileMessage::Kept { transfer: 4, name: "dropped 4".into() });
+    assert_eq!(std::fs::read(downloads().join("dropped 4")).unwrap(), b"hello");
+    phone.send(enter(item(5, "a.txt"))).await;
+    assert_eq!(heard().await, FileMessage::Ask { transfer: 5 });
+    phone.file(FileMessage::Cancel { transfer: 5 }).await;
+    until(&host.seen, "5 came: None").await;
+    std::fs::remove_dir_all(downloads()).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

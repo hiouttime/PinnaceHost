@@ -1,7 +1,7 @@
 //! Section 9: the QUIC carrier. The client's bidirectional control stream carries the preambles and every frame
-//! except video, audio, pointer moves and scroll changes; each video packet takes a unidirectional stream from its
-//! sender, the host's screen or the client's camera; audio, pointer moves that hold the same buttons, and scroll
-//! changes go as datagrams.
+//! except video, files, audio, pointer moves and scroll changes; each video packet takes a unidirectional stream from
+//! its sender, the host's screen or the client's camera; the files an end sends share one more, which gets what the
+//! others leave; audio, pointer moves that hold the same buttons, and scroll changes go as datagrams.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -30,6 +30,7 @@ use crate::wire::{
 const PROTOCOL_ERROR: u32 = 1;
 const CONTROL_PRIORITY: i32 = 1;
 const VIDEO_PRIORITY: i32 = 0;
+const FILE_PRIORITY: i32 = -1;
 const NO_BUTTONS: u16 = u16::MAX;
 
 /// The buttons of a pointer event payload (section 8: kind 0x01, x and y as f32, then the buttons), without decoding
@@ -132,9 +133,9 @@ const SEND_WINDOW: u64 = 2 * 1024 * 1024;
 const DATAGRAM_BUFFER: usize = 4 * 1024;
 
 /// The transport of the end that hears from `peer`. It allows the peer no stream the protocol doesn't have: a client
-/// its one control stream and its camera's video streams, a host its video streams and no bidirectional one. It paces with BBR: a relayed path from
-/// mainland China to Cloudflare loses a few percent of packets at 200 ms or more each way, which Cubic takes for
-/// congestion and backs off to well under 1 Mbps.
+/// its one control stream, its camera's video streams and its files' one, a host its video streams, its files' one and
+/// no bidirectional one. It paces with BBR: a relayed path from mainland China to Cloudflare loses a few percent of
+/// packets at 200 ms or more each way, which Cubic takes for congestion and backs off to well under 1 Mbps.
 ///
 /// It also asks the peer to acknowledge every tenth packet, or 10 ms after the last, instead of every other packet.
 /// A phone receiving video otherwise sends an ACK for every two packets it gets. That is about 300 a second at 5 Mbps.
@@ -222,6 +223,7 @@ fn start(
         connection: connection.clone(),
         link: link.clone(),
         control: Mutex::new(control),
+        files: Mutex::new(None),
         pong,
         audio_sequence: AtomicU32::new(0),
         input_sequence: AtomicU32::new(0),
@@ -234,7 +236,7 @@ fn start(
         tokio::spawn(read_control(recv, sender.clone(), frames.clone(), connection.clone())),
         tokio::spawn(write_pongs(sender.clone(), pongs)),
         tokio::spawn(read_datagrams(connection.clone(), frames.clone(), link.clone())),
-        tokio::spawn(read_videos(connection.clone(), frames, link)),
+        tokio::spawn(read_streams(connection.clone(), frames, link)),
     ];
     // The host's end sends the screen, which is what losses hurt.
     if peer == Peer::Client {
@@ -248,6 +250,8 @@ pub(super) struct Route {
     connection: quinn::Connection,
     link: Arc<Link>,
     control: Mutex<SendStream>,
+    /// Opened with the first file.
+    files: Mutex<Option<SendStream>>,
     /// The one pong waiting for the control stream.
     pong: watch::Sender<Option<Frame>>,
     /// Count the datagrams sent on each channel: audio from either end, input from a client.
@@ -263,6 +267,7 @@ impl Route {
     pub(super) async fn send(&self, frame: Frame) -> Result<(), Error> {
         match frame.channel {
             Channel::Video => self.send_video(frame).await,
+            Channel::File => self.send_file(frame).await,
             Channel::Audio => self.send_datagram(frame),
             Channel::Input
                 if (self.holds_buttons(&frame.payload) || is_scroll_change(&frame.payload))
@@ -288,9 +293,20 @@ impl Route {
     }
 
     async fn send_control(&self, frame: Frame) -> Result<(), Error> {
-        let (header, payload) = frame.wire();
-        self.control.lock().await.write_all_chunks(&mut [Bytes::copy_from_slice(&header), payload]).await?;
-        Ok(())
+        write(&mut *self.control.lock().await, frame).await
+    }
+
+    async fn send_file(&self, frame: Frame) -> Result<(), Error> {
+        let mut files = self.files.lock().await;
+        if files.is_none() {
+            let stream = self.connection.open_uni().await?;
+            let _ = stream.set_priority(FILE_PRIORITY);
+            *files = Some(stream);
+        }
+        match &mut *files {
+            Some(stream) => write(stream, frame).await,
+            None => Err(Error::Closed),
+        }
     }
 
     /// Whether `payload` is a pointer event with the same buttons as the pointer event before it. A button press or
@@ -363,6 +379,12 @@ impl Route {
     }
 }
 
+async fn write(stream: &mut SendStream, frame: Frame) -> Result<(), Error> {
+    let (header, payload) = frame.wire();
+    stream.write_all_chunks(&mut [Bytes::copy_from_slice(&header), payload]).await?;
+    Ok(())
+}
+
 async fn read_control(
     recv: RecvStream,
     sender: Sender,
@@ -394,8 +416,8 @@ async fn fail(connection: &quinn::Connection, frames: &mpsc::Sender<Received>, e
     let _ = frames.send(Err(error)).await;
 }
 
-/// Reads the peer's video streams, each as it comes, and passes the packets on in `sequence` order.
-async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Received>, link: Arc<Link>) {
+/// Reads the peer's unidirectional streams, each as it comes. Video packets are passed on in `sequence` order.
+async fn read_streams(connection: quinn::Connection, frames: mpsc::Sender<Received>, link: Arc<Link>) {
     let mut readers = JoinSet::new();
     let mut order = VideoOrder::default();
     loop {
@@ -404,7 +426,7 @@ async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Receive
                 let Ok(stream) = stream else {
                     return;
                 };
-                readers.spawn(read_video(stream, link.clone()));
+                readers.spawn(read_stream(stream, frames.clone(), link.clone()));
                 continue;
             }
             Some(read) = readers.join_next() => read,
@@ -412,7 +434,7 @@ async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Receive
         let ready = match read {
             Ok(Some(Ok((frame, took)))) => order.take(frame, took),
             Ok(Some(Err(error))) => Err(error),
-            // The peer reset a picture it no longer wants delivered, or the connection went away.
+            // The peer reset a picture it no longer wants delivered or sends no more files, or the connection went away.
             Ok(None) | Err(_) => continue,
         };
         let ready = match ready {
@@ -428,16 +450,23 @@ async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Receive
 }
 
 /// One video stream's frame and how long it took from its first chunk to its end, or `None` if the stream was reset
-/// before it ended.
-async fn read_video(mut stream: RecvStream, link: Arc<Link>) -> Option<Result<(Frame, Duration), wire::Error>> {
+/// before it ended. The stream that begins with a file's frame has the peer's files, which are passed on as they come.
+async fn read_stream(
+    mut stream: RecvStream,
+    frames: mpsc::Sender<Received>,
+    link: Arc<Link>,
+) -> Option<Result<(Frame, Duration), wire::Error>> {
     let mut decoder = FrameDecoder::new(link.peer);
     let mut began = None;
     loop {
         match stream.read_chunk(READ_AHEAD, true).await {
             Ok(Some(chunk)) => {
                 link.received.touch();
-                began.get_or_insert_with(Instant::now);
                 decoder.push(&chunk.bytes);
+                if began.is_none() && chunk.bytes.first() == Some(&(Channel::File as u8)) {
+                    return read_files(stream, decoder, frames, link).await.map(Err);
+                }
+                began.get_or_insert_with(Instant::now);
                 if decoder.pending() > HEADER_LEN + MAX_PAYLOAD {
                     return Some(Err(wire::Error::Oversize { channel: Channel::Video, length: decoder.pending() }));
                 }
@@ -451,6 +480,26 @@ async fn read_video(mut stream: RecvStream, link: Arc<Link>) -> Option<Result<(F
         Channel::Video => Ok((frame, took)),
         other => Err(wire::Error::UnexpectedChannel(other)),
     }))
+}
+
+/// Passes on the files' frames, `decoder` holding what came of them so far, until the stream ends or breaks a rule.
+async fn read_files(
+    mut stream: RecvStream,
+    mut decoder: FrameDecoder,
+    frames: mpsc::Sender<Received>,
+    link: Arc<Link>,
+) -> Option<wire::Error> {
+    loop {
+        match decoder.next_wire_frame() {
+            Ok(Some(frame)) if frame.channel == Channel::File => frames.send(Ok((frame, Duration::ZERO, 0))).await.ok()?,
+            Ok(Some(frame)) => return Some(wire::Error::UnexpectedChannel(frame.channel)),
+            Ok(None) => {
+                decoder.push(&stream.read_chunk(READ_AHEAD, true).await.ok()??.bytes);
+                link.received.touch();
+            }
+            Err(error) => return Some(error),
+        }
+    }
 }
 
 /// Puts video packets back in `sequence` order: on QUIC each has its own stream, and a short picture finishes before

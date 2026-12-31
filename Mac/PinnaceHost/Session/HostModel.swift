@@ -25,6 +25,8 @@ final class HostModel {
   /// The Mac's own displays, Dock and keyboard layout while phones use it.
   private let desk = MacDesk()
   private let pointer = StagePointer()
+  /// The files dragged between the operating phone and the stage.
+  @ObservationIgnored private lazy var drags = DragFeed(pointer: pointer)
   /// The pointer's shape, which the operating phone draws: the stream leaves the pointer out.
   @ObservationIgnored private(set) var pointerShape: PointerShape!
   private var keys = KeyInjector()
@@ -262,7 +264,7 @@ final class HostModel {
   private func operate(_ session: MacSession, _ operating: Bool) {
     guard operating || controller === session else { return }
     // Whatever the last one held would stay held, under the new one's fingers.
-    pointer.releaseButtons()
+    drags.leave()
     keys.releaseModifiers()
     touchedDevice?.end()
     controller = operating ? session : nil
@@ -298,6 +300,7 @@ final class HostModel {
     defer { isResizingStage = false }
     while let target = pendingResize, let stage {
       pendingResize = nil
+      drags.stageWillResize()
       windows.stageWillResize()
       await stage.resize(to: target)
       guard pendingResize == nil else { continue }
@@ -328,14 +331,16 @@ final class HostModel {
     let start = ContinuousClock.now
     leavingStage = stage
     self.stage = nil
-    // Left on the stage, kept as the spare, the pointer would keep the Mac's attention on a display nobody sees: the
-    // menu bar, the Dock and the windows of apps brought up next would go there.
-    pointer.goHome(from: stage)
     // Under the privacy cover and before the lock, since a locked Mac lists no windows to Accessibility. The focus watch
     // stops first, so a hung app's tree write doesn't hold the windows up; it is awaited after them.
     let releasing = stopFrontWatch()
     teardown = Task {
       defer { teardown = nil }
+      // Files the phone still held would be dropped where the pointer goes.
+      await drags.settle()
+      // Left on the stage, kept as the spare, the pointer would keep the Mac's attention on a display nobody sees: the
+      // menu bar, the Dock and the windows of apps brought up next would go there.
+      pointer.goHome(from: stage)
       let restored = await windows.restoreAll(offStage: CGDisplayBounds(stage.id))
       // Before the cover comes off, so the Mac a phone unlocked is never left open at the desk.
       if relocks, !ScreenLock.isLocked {
@@ -541,7 +546,7 @@ final class HostModel {
       .stage(.launcher):
       // The core's own.
       break
-    case .requestKeyframe, .setStream, .text:
+    case .requestKeyframe, .setStream, .text, .copyFiles, .drag:
       // The session's own.
       break
     case .stage(.appInfo):
@@ -560,10 +565,12 @@ final class HostModel {
       break
     case .input(.pointer(let x, let y, let buttons)):
       guard let area = stage?.area else { return }
+      guard !drags.takes(pointer.location(x, y, in: area), buttons: buttons) else { break }
       // A click doesn't always move focus in a way Accessibility tells, so each click looks again.
       if let tap = pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons) {
         frontApp?.followFocus(tapped: tap)
       }
+      drags.look(buttons: buttons, files: session.files)
     case .input(.scroll(let x, let y, let dx, let dy, let phase)):
       guard let stage else { return }
       pointer.scroll(x: x, y: y, dx: dx, dy: dy, phase: phase, on: stage)
@@ -571,6 +578,7 @@ final class HostModel {
       guard let area = stage?.area else { return }
       pointer.magnify(x: x, y: y, amount: amount, phase: phase, in: area)
     case .input(.key(let keysym, let down)):
+      if down { drags.acted() }
       keys.key(keysym, down: down)
     case .input(.touch):
       // Comes as `.touch`, with the screen it is on.
@@ -582,6 +590,20 @@ final class HostModel {
       screen.end()
     case .text(let text):
       keys.type(text)
+    case .copyFiles(let names):
+      pasteboard?.write(filesNamed: names)
+    case .drag(.enter(let x, let y, let items, let frames)):
+      guard let area = stage?.area else { return }
+      drags.enter(at: pointer.location(x, y, in: area), items: items, frames: frames.map { frame in
+        CGRect(
+          x: area.minX + frame.minX * area.width, y: area.minY + frame.minY * area.height,
+          width: frame.width * area.width, height: frame.height * area.height)
+      }, files: session.files)
+    case .drag(.drop(let x, let y)):
+      guard let area = stage?.area else { return }
+      drags.drop(at: pointer.location(x, y, in: area))
+    case .drag(.leave):
+      drags.leave()
     }
     // Whatever the pointer is over may set another, scrolled or typed under it as much as moved onto.
     pointerShape.check()

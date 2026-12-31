@@ -27,7 +27,7 @@ use crate::tls::{SERVER_NAME, check_alpn, peer_key};
 use crate::wire::{Channel, Frame, Parts, Peer};
 
 /// The send queues, most urgent first. A host sends control, blob, pong and bottle frames before audio, and audio
-/// before video, so a reply or a picture never waits behind the video backlog.
+/// before video, so a reply or a picture never waits behind the video backlog. Files take what either end has left.
 pub(super) struct Queues {
     link: Arc<Link>,
     /// The one pong waiting to go out, ahead of everything else.
@@ -35,6 +35,7 @@ pub(super) struct Queues {
     urgent: mpsc::Sender<Frame>,
     audio: mpsc::Sender<Frame>,
     bulk: mpsc::Sender<Frame>,
+    files: mpsc::Sender<Frame>,
 }
 
 impl Queues {
@@ -45,6 +46,7 @@ impl Queues {
                 self.link.video_in_flight.fetch_add(frame.payload.len(), Ordering::Relaxed);
                 &self.bulk
             }
+            Channel::File => &self.files,
             _ => &self.urgent,
         };
         queue.send(frame).await.map_err(|_| Error::Closed)
@@ -60,6 +62,7 @@ struct QueueReceivers {
     urgent: mpsc::Receiver<Frame>,
     audio: mpsc::Receiver<Frame>,
     bulk: mpsc::Receiver<Frame>,
+    files: mpsc::Receiver<Frame>,
 }
 
 /// Takes a client in over `io`, any byte stream from it, which came from `address`. How long the handshake may take is
@@ -246,9 +249,16 @@ where
     let (urgent, urgent_receiver) = mpsc::channel(QUEUE);
     let (audio, audio_receiver) = mpsc::channel(QUEUE);
     let (bulk, bulk_receiver) = mpsc::channel(QUEUE);
-    let sender = Sender::new(Route::Stream(Queues { link: link.clone(), pong, urgent, audio, bulk }), link.clone());
-    let queues =
-        QueueReceivers { pong: pong_receiver, urgent: urgent_receiver, audio: audio_receiver, bulk: bulk_receiver };
+    let (files, files_receiver) = mpsc::channel(QUEUE);
+    let queues = Queues { link: link.clone(), pong, urgent, audio, bulk, files };
+    let sender = Sender::new(Route::Stream(queues), link.clone());
+    let queues = QueueReceivers {
+        pong: pong_receiver,
+        urgent: urgent_receiver,
+        audio: audio_receiver,
+        bulk: bulk_receiver,
+        files: files_receiver,
+    };
     let (frames, frames_receiver) = mpsc::channel(QUEUE);
     let task = tokio::spawn(run(reader, writer, queues, sender.clone(), frames, link));
     connection(Carrier::Stream, key, address, sender, frames_receiver, Tasks { handles: vec![task], quic: None })
@@ -286,6 +296,7 @@ async fn write_frames<W: AsyncWrite + Unpin>(mut writer: W, mut queues: QueueRec
             Some(frame) = queues.urgent.recv() => frame,
             Some(frame) = queues.audio.recv() => frame,
             Some(part) = next_part(&mut video, &mut queues.bulk) => part,
+            Some(frame) = queues.files.recv() => frame,
             else => return Error::Closed,
         };
         if let Err(error) = write_frame(&mut writer, &frame).await {
@@ -298,7 +309,8 @@ async fn write_frames<W: AsyncWrite + Unpin>(mut writer: W, mut queues: QueueRec
             && !queues.pong.has_changed().unwrap_or(false)
             && queues.urgent.is_empty()
             && queues.audio.is_empty()
-            && queues.bulk.is_empty();
+            && queues.bulk.is_empty()
+            && queues.files.is_empty();
         if idle && let Err(error) = writer.flush().await {
             return Error::Io(error);
         }

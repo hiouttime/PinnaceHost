@@ -98,6 +98,11 @@ pub enum ControlRequest {
     /// An ICE offer by the connection itself, for a better way to the host than the one it goes by, answered with
     /// `ControlResponse.signal`: the JSON a mailbox carries (`Host/Protocol/v1.md`, section 11).
     Signal(String),
+    /// Puts files the host kept in Downloads on its pasteboard, by the names its `kept`s gave; only the operating
+    /// session's is heard. Done in order with the input, so a paste right after it pastes them.
+    CopyFiles { names: Vec<String> },
+    /// Carries files between the client's drag and the host's.
+    Drag(DragRequest),
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -130,7 +135,9 @@ impl ControlRequest {
             | Self::Unlock { .. }
             | Self::SetPasteboard { .. }
             | Self::CaptureFailed { .. }
-            | Self::Porthole { .. } => vec![Session],
+            | Self::Porthole { .. }
+            | Self::CopyFiles { .. }
+            | Self::Drag(_) => vec![Session],
         }
     }
 
@@ -143,6 +150,8 @@ impl ControlRequest {
             | Self::LeaveTextInput {}
             | Self::Unlock { .. }
             | Self::SetPasteboard { .. }
+            | Self::CopyFiles { .. }
+            | Self::Drag(_)
             | Self::Menu(MenuRequest::Press { .. } | MenuRequest::Fetch { source: MenuSource::Dock { .. } })
             | Self::TouchBar(TouchBarRequest::Press { .. } | TouchBarRequest::SetValue { .. })
             | Self::Agent(AgentCommand::Start { .. }) => true,
@@ -251,6 +260,33 @@ pub enum TouchBarRequest {
     Press { pid: i32, path: Vec<Integer> },
     /// Sets the normalized `0...1` slider at `path` in process `pid`.
     SetValue { pid: i32, path: Vec<Integer>, value: f64 },
+}
+
+/// A drag of files that goes from one end's desktop to the other's (`ControlRequest.drag`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(deny_unknown_fields)]
+pub enum DragRequest {
+    /// A drag on the client comes over the picture at fractions `x`, `y` of it: the host begins one of its own there, of
+    /// the client's `items`, which are still to come, or of its own, as they come back from the client. It goes where the
+    /// pointer events holding files do (bit 3 of `buttons`). `frames` is where the client shows each of them, in fractions
+    /// of the picture too, for the host to show and place it there.
+    Enter { x: f64, y: f64, items: Vec<DragItem>, frames: Vec<CgRect> },
+    /// The person lets go of the drag at `x`, `y`. From here on the host asks for each file that something there takes.
+    Drop { x: f64, y: f64 },
+    /// Ends the drag without dropping it, one that began on the host too, as it leaves the picture.
+    Leave {},
+}
+
+/// A file in a drag, or a folder with all that is in it. The end that doesn't have it gets it with a `FileMessage.ask`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[serde(deny_unknown_fields)]
+pub struct DragItem {
+    /// Its number on the file channel, which also tells whose it is.
+    pub transfer: u32,
+    pub name: String,
+    pub is_folder: bool,
 }
 
 /// Coding-agent commands (`ControlRequest.agent`), answered with `ControlResponse.agent`.
@@ -419,7 +455,8 @@ pub enum ControlResponse {
     },
     /// `unlock` didn't type its password, so the screen or prompt remains as it was.
     UnlockFailed { reason: UnlockFailure },
-    /// Text was copied on the host, sent to the operating session for the client's pasteboard.
+    /// Something was copied on the host, sent to the operating session: its text for the client's pasteboard, empty when
+    /// there is none to send.
     Pasteboard { text: String },
     /// What the host wants from the client's camera and microphone now; sent again whenever it changes.
     CaptureWanted {
@@ -446,6 +483,8 @@ pub enum ControlResponse {
     },
     /// The ICE answer to the offer of a `ControlRequest.signal`, in the same JSON.
     Signal(String),
+    /// The operating session's pointer drags these files on the host, for a client whose own desktop they may go on to.
+    Dragging { items: Vec<DragItem> },
 }
 
 /// A vibration from its beginning, its steps one after another.
@@ -1631,6 +1670,7 @@ pub enum ReviewKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codec::HOST_TRANSFERS;
 
     impl ControlRequest {
         fn decode(bytes: &[u8]) -> Result<Self, cbor::Error> {
@@ -1904,6 +1944,15 @@ mod tests {
             ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Screen },
             ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Prompt },
             ControlRequest::SetPasteboard { text: "从手机复制".into() },
+            ControlRequest::CopyFiles { names: vec!["报告 2.pdf".into(), "Notes.txt".into()] },
+            ControlRequest::Drag(DragRequest::Enter {
+                x: 0.25,
+                y: 0.5,
+                items: vec![DragItem { transfer: 3, name: "照片".into(), is_folder: true }],
+                frames: vec![CgRect(WireRect { x: 0.2, y: 0.45, width: 0.05, height: 0.1 })],
+            }),
+            ControlRequest::Drag(DragRequest::Drop { x: 0.5, y: 0.25 }),
+            ControlRequest::Drag(DragRequest::Leave {}),
             ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason: CaptureFailure::Denied },
             ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason: CaptureFailure::Background },
             ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason: CaptureFailure::Busy },
@@ -2200,6 +2249,9 @@ mod tests {
                 }),
             },
             ControlResponse::Vibration { pattern: None },
+            ControlResponse::Dragging {
+                items: vec![DragItem { transfer: HOST_TRANSFERS, name: "Notes.txt".into(), is_folder: false }],
+            },
         ]
     }
 

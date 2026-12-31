@@ -16,6 +16,9 @@ nonisolated final class MacSession: HostSession, @unchecked Sendable {
     case operate(Bool)
     case input(InputEvent)
     case text(String)
+    /// Files kept in Downloads go on the pasteboard, by name.
+    case copyFiles([String])
+    case drag(DragRequest)
     /// A finger on the simulator screen the stream showed when it came, at fractions of its picture.
     case touch(DeviceScreen, finger: UInt8, phase: TouchPhase, x: Double, y: Double)
     /// The stream no longer shows this screen, so the fingers still on it are lifted.
@@ -37,7 +40,8 @@ nonisolated final class MacSession: HostSession, @unchecked Sendable {
   private var ended = false
   /// Handed on by a single task, so a press never overtakes the move before it; a slow request never holds one up.
   private let acts: AsyncStream<Act>.Continuation
-  private let files: FileInbox
+  /// What crosses the connection as files, either way. What the phone sends is kept in Downloads.
+  let files: HostFiles
 
   @MainActor init(link: SessionLink, model: HostModel, options: SessionOptions, stage: VirtualDisplay) {
     self.link = link
@@ -51,7 +55,7 @@ nonisolated final class MacSession: HostSession, @unchecked Sendable {
       queue: queue, link: link,
       pointerSet: { [weak model] in Task { @MainActor in model?.pointerShape.check() } }
     )
-    files = FileInbox { [link] in link.file(message: $0) }
+    files = HostFiles(link: link, downloads: DownloadsFolder())
     let (stream, acts) = AsyncStream.makeStream(of: Act.self)
     self.acts = acts
     Task { @MainActor [id, weak model] in
@@ -119,6 +123,12 @@ nonisolated final class MacSession: HostSession, @unchecked Sendable {
     case .text(let text):
       acts.yield(.text(text))
       return
+    case .copyFiles(let names):
+      acts.yield(.copyFiles(names))
+      return
+    case .drag(let request):
+      acts.yield(.drag(request))
+      return
     default:
       break
     }
@@ -148,7 +158,7 @@ nonisolated final class MacSession: HostSession, @unchecked Sendable {
   }
 
   func file(message: FileMessage) {
-    files.receive(message)
+    files.receive(message: message)
   }
 
   func end(left: Bool) {
@@ -172,6 +182,12 @@ nonisolated final class MacSession: HostSession, @unchecked Sendable {
     device = screen
     if capturing { streamer.show(screen) }
   }
+}
+
+/// The user's Downloads folder, for the core to keep files in.
+private nonisolated final class DownloadsFolder: HostDownloads {
+  func isOpen() -> Bool { Downloads.isOpen() }
+  func keep(path: String, name: String) -> String? { Downloads.keep(URL(filePath: path), as: name) }
 }
 
 extension SessionOptions {

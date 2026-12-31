@@ -138,7 +138,7 @@ pub trait Session: Send + 'static {
     fn microphone(&mut self, _packet: Vec<u8>, _lost: u32) {}
     /// A packet of the device's camera, which the host asked for.
     fn camera(&mut self, _packet: Vec<u8>) {}
-    /// A step of a file the device sends: never one only a receiver takes.
+    /// A step of a file crossing either way.
     fn file(&mut self, _message: FileMessage) {}
     /// The session is over; `left` when the device left on purpose rather than dropping.
     fn end(self, left: bool);
@@ -502,7 +502,7 @@ impl<H: Host> Driver<H> {
                 session.camera(payload);
             }
             (Channel::File, Stage::Running { session, .. }) => match decode_file(payload) {
-                None | Some(FileMessage::Took { .. } | FileMessage::Kept { .. }) => self.violation("an unreadable file step"),
+                None => self.violation("an unreadable file step"),
                 Some(message) => session.file(message),
             },
             // Only the host opens streams (section 8).
