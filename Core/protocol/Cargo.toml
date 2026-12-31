@@ -1,6 +1,6 @@
 [package]
 name = "pinnace-protocol"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Wire protocol v1 codec, pairing exchange, bitrate control, NAT probe, and Cloudflare remote access state machine"

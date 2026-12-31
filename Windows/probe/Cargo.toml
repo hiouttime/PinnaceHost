@@ -1,6 +1,6 @@
 [package]
 name = "pinnace-probe"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "A stand-in phone that tests a Pinnace host from another machine: pairing, video, input"

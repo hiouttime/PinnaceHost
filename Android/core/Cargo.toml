@@ -1,6 +1,6 @@
 [package]
 name = "pinnace-host-android"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Pinnace Host for Android: the remote desktop server on an Android device, run from adb's shell without root"

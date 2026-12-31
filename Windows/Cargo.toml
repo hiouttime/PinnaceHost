@@ -3,7 +3,7 @@ members = ["camera"]
 
 [package]
 name = "pinnace-host-windows"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Pinnace Host for Windows: the remote desktop server behind Pinnace, on a PC"
@@ -127,6 +127,7 @@ features = [
 pinnace-ffi = { path = "../Core/ffi" }
 
 [build-dependencies]
+png = "0.17"
 serde_json = "1"
 slint-build = "1.19"
 

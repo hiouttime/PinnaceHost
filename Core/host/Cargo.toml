@@ -1,6 +1,6 @@
 [package]
 name = "pinnace-host-common"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "What the Rust hosts do alike: trust, pairing and admission (section 6), the limits on connections, and remote access (section 11)"
