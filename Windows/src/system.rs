@@ -15,7 +15,7 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
 use windows::Win32::Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW};
-use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
 use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
 use windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
@@ -372,6 +372,26 @@ pub fn console_user() -> windows::core::Result<Owned<HANDLE>> {
         let mut token = HANDLE::default();
         WTSQueryUserToken(session, &mut token)?;
         Ok(Owned::new(token))
+    }
+}
+
+/// The registry of the person using the PC, which isn't `HKEY_CURRENT_USER` to the service's host.
+pub fn user_registry() -> windows::core::Result<Owned<HKEY>> {
+    use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
+    use windows::Win32::System::Registry::{KEY_QUERY_VALUE, KEY_SET_VALUE, RegOpenCurrentUser};
+    let user = if is_agent() { Some(console_user()?) } else { None };
+    let mut key = HKEY::default();
+    // SAFETY: the thread is the user only for the call that opens their registry; the key is closed as it drops.
+    unsafe {
+        if let Some(user) = &user {
+            ImpersonateLoggedOnUser(**user)?;
+        }
+        let opened = RegOpenCurrentUser((KEY_QUERY_VALUE | KEY_SET_VALUE).0, &mut key).ok();
+        if user.is_some() {
+            RevertToSelf()?;
+        }
+        opened?;
+        Ok(Owned::new(key))
     }
 }
 

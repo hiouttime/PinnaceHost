@@ -21,12 +21,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_TAB, VK_UP, VkKeyScanW,
 };
 use windows::Win32::Foundation::POINT;
+use windows::Win32::System::Registry::{RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
+use windows::core::w;
 
 use crate::capture::Stage;
-use crate::system::screen_locked;
+use crate::system::{screen_locked, user_registry};
 
 /// Wheel units per point scrolled: a notch is 120, and scrolls about 60 points.
 const WHEEL_PER_POINT: f64 = 2.0;
@@ -92,6 +94,8 @@ struct Pointer {
     buttons: u8,
     /// What scrolling has moved that didn't make a whole wheel unit yet.
     residual: (f64, f64),
+    /// Whether Windows turns the wheel round, looked up as a scroll or pinch begins.
+    wheel_reversed: bool,
     travel: Travel,
     glide: Option<Glide>,
     pinching: bool,
@@ -104,6 +108,7 @@ impl Pointer {
             stage,
             buttons: 0,
             residual: (0.0, 0.0),
+            wheel_reversed: false,
             travel: Travel::default(),
             glide: None,
             pinching: false,
@@ -113,22 +118,15 @@ impl Pointer {
 
     fn run(mut self, commands: mpsc::Receiver<Command>) {
         loop {
-            let command = if self.glide.is_some() {
-                match commands.recv_timeout(Duration::from_millis(8)) {
-                    Ok(command) => Some(command),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
-            } else {
-                match commands.recv() {
-                    Ok(command) => Some(command),
-                    Err(_) => break,
-                }
+            let command = match self.glide {
+                Some(_) => commands.recv_timeout(Duration::from_millis(8)),
+                None => commands.recv().map_err(RecvTimeoutError::from),
             };
             match command {
-                Some(Command::Event(event)) => self.event(event),
-                Some(Command::Text(text)) => self.keys.type_text(&text),
-                None => self.glide_on(),
+                Ok(Command::Event(event)) => self.event(event),
+                Ok(Command::Text(text)) => self.keys.type_text(&text),
+                Err(RecvTimeoutError::Timeout) => self.glide_on(),
+                Err(RecvTimeoutError::Disconnected) => break,
             }
         }
         self.release();
@@ -195,7 +193,10 @@ impl Pointer {
                     ScrollPhase::Momentum => self.scroll(delta),
                     ScrollPhase::Began | ScrollPhase::Changed | ScrollPhase::Ended => {
                         let Some(step) = self.travel.step(delta, phase) else { return };
-                        self.glide = None;
+                        if phase == ScrollPhase::Began {
+                            self.glide = None;
+                            self.wheel_reversed = wheel_reversed();
+                        }
                         send(&[self.move_to(x, y)]);
                         self.scroll(step);
                     }
@@ -204,7 +205,7 @@ impl Pointer {
             InputEvent::Magnify { x, y, amount, phase } => {
                 if !self.pinching {
                     self.pinching = true;
-                    self.residual = (0.0, 0.0);
+                    self.wheel_reversed = wheel_reversed();
                     send(&[self.move_to(x, y), key(VK_LCONTROL, true)]);
                 }
                 self.wheel(amount * WHEEL_PER_MAGNIFICATION, 0.0);
@@ -225,15 +226,14 @@ impl Pointer {
     }
 
     fn wheel(&mut self, vertical: f64, horizontal: f64) {
-        let total = (self.residual.0 + vertical, self.residual.1 + horizontal);
-        let whole = (total.0.trunc(), total.1.trunc());
-        self.residual = (total.0 - whole.0, total.1 - whole.1);
+        let sign = if self.wheel_reversed { -1.0 } else { 1.0 };
+        let total = (self.residual.0 + sign * vertical, self.residual.1 + sign * horizontal);
+        self.residual = (total.0.fract(), total.1.fract());
         let mut inputs = Vec::new();
-        if whole.0 != 0.0 {
-            inputs.push(mouse(MOUSEEVENTF_WHEEL, 0, 0, whole.0 as i32));
-        }
-        if whole.1 != 0.0 {
-            inputs.push(mouse(MOUSEEVENTF_HWHEEL, 0, 0, whole.1 as i32));
+        for (wheel, units) in [(MOUSEEVENTF_WHEEL, total.0 as i32), (MOUSEEVENTF_HWHEEL, total.1 as i32)] {
+            if units != 0 {
+                inputs.push(mouse(wheel, 0, 0, units));
+            }
         }
         send(&inputs);
     }
@@ -241,17 +241,15 @@ impl Pointer {
     /// One step of a flick's glide: UIScrollView's normal deceleration, which the phone also follows, keeping 0.998 of
     /// the velocity every millisecond, until it slows to a stop.
     fn glide_on(&mut self) {
-        let Some(glide) = self.glide.as_mut() else { return };
+        let Some(Glide { velocity, last }) = self.glide.take() else { return };
         let now = Instant::now();
-        let elapsed = now.duration_since(glide.last).as_secs_f64();
-        glide.last = now;
-        let decay = 0.998f64.powf(elapsed * 1000.0);
-        glide.velocity = (glide.velocity.0 * decay, glide.velocity.1 * decay);
-        let velocity = glide.velocity;
+        let elapsed = now.duration_since(last).as_secs_f64();
+        let kept = 0.998f64.powf(elapsed * 1000.0);
+        let velocity = (velocity.0 * kept, velocity.1 * kept);
         if velocity.0.hypot(velocity.1) <= 20.0 {
-            self.glide = None;
             return;
         }
+        self.glide = Some(Glide { velocity, last: now });
         self.scroll((velocity.0 * elapsed, velocity.1 * elapsed));
     }
 
@@ -270,6 +268,19 @@ impl Pointer {
         self.buttons = 0;
         self.keys.release();
     }
+}
+
+/// Whether the person using the PC has the wheel's direction reversed in Windows' settings. Windows then reverses
+/// `SendInput`'s wheel too, and has no public call that tells.
+fn wheel_reversed() -> bool {
+    let Ok(user) = user_registry() else { return false };
+    let mut reversed = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let (key, name) = (w!(r"Control Panel\Mouse"), w!("ReverseMouseWheelDirection"));
+    let into = Some((&raw mut reversed).cast());
+    // SAFETY: at most `size` bytes are written into a value that large.
+    let read = unsafe { RegGetValueW(*user, key, name, RRF_RT_REG_DWORD, None, into, Some(&mut size)) };
+    read.is_ok() && reversed != 0
 }
 
 /// Keys by X11 keysym (section 8), with modifiers held across them.

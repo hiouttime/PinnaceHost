@@ -9,14 +9,13 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
 use windows::Win32::System::Registry::{
-    HKEY, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, REG_VALUE_TYPE, RegDeleteValueW, RegOpenCurrentUser, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW,
+    HKEY, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, REG_VALUE_TYPE, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW,
 };
 use windows::core::{Owned, PCWSTR, w};
 
-use crate::system;
+use crate::system::user_registry;
 
 const SOUNDS: [PCWSTR; 2] = [
     w!(r"AppEvents\Schemes\Apps\.Default\DeviceConnect\.Current"),
@@ -73,24 +72,6 @@ fn put_back_when_due() {
         }
         drop(off_until);
         std::thread::sleep(left);
-    }
-}
-
-/// The registry of the person using the PC, which isn't `HKEY_CURRENT_USER` to the service's host.
-fn user_registry() -> windows::core::Result<Owned<HKEY>> {
-    let user = if system::is_agent() { Some(system::console_user()?) } else { None };
-    let mut key = HKEY::default();
-    // SAFETY: the thread is the user only for the call that opens their registry; the key is closed as it drops.
-    unsafe {
-        if let Some(user) = &user {
-            ImpersonateLoggedOnUser(**user)?;
-        }
-        let opened = RegOpenCurrentUser((KEY_QUERY_VALUE | KEY_SET_VALUE).0, &mut key).ok();
-        if user.is_some() {
-            RevertToSelf()?;
-        }
-        opened?;
-        Ok(Owned::new(key))
     }
 }
 
