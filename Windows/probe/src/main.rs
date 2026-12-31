@@ -25,8 +25,7 @@ use pinnace_ffi::{Connection, Frame, Identity, PathGroup, PinnaceError};
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
-/// ⌘, which a PC takes as Ctrl.
-const COMMAND: u32 = 0xFFEB;
+const CONTROL: u32 = 0xFFE3;
 const RETURN: u32 = 0xFF0D;
 const ESCAPE: u32 = 0xFF1B;
 
@@ -401,18 +400,18 @@ async fn main() -> anyhow::Result<()> {
     } else if args.text_test {
         text_test(&connection, &log, &mut checkpoint).await?;
     } else if args.close_tab {
-        log.line("⌘S: save the test file, so closing it asks nothing");
-        command(&connection, 's' as u32).await?;
+        log.line("Ctrl+S: save the test file, so closing it asks nothing");
+        control(&connection, 's' as u32).await?;
         pause(800).await;
-        log.line("⌘W: close the tab in front");
-        command(&connection, 'w' as u32).await?;
+        log.line("Ctrl+W: close the tab in front");
+        control(&connection, 'w' as u32).await?;
         pause(1000).await;
         checkpoint("closed").await?;
     } else if args.close_window {
-        log.line("⇧⌘W: close the window in front");
+        log.line("Ctrl+Shift+W: close the window in front");
         input(&connection, InputEvent::Key { keysym: 0xFFE1, down: true }).await?;
         pause(30).await;
-        command(&connection, 'w' as u32).await?;
+        control(&connection, 'w' as u32).await?;
         input(&connection, InputEvent::Key { keysym: 0xFFE1, down: false }).await?;
         pause(1000).await;
         checkpoint("window-closed").await?;
@@ -651,11 +650,11 @@ async fn type_keys(connection: &Connection, text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn command(connection: &Connection, keysym: u32) -> anyhow::Result<()> {
-    input(connection, InputEvent::Key { keysym: COMMAND, down: true }).await?;
+async fn control(connection: &Connection, keysym: u32) -> anyhow::Result<()> {
+    input(connection, InputEvent::Key { keysym: CONTROL, down: true }).await?;
     pause(30).await;
     key(connection, keysym).await?;
-    input(connection, InputEvent::Key { keysym: COMMAND, down: false }).await?;
+    input(connection, InputEvent::Key { keysym: CONTROL, down: false }).await?;
     pause(100).await;
     Ok(())
 }
@@ -685,7 +684,7 @@ where
 
     log.line("click in the middle, clear the file, then type");
     click(connection, 0.5, 0.5, 1).await?;
-    command(connection, 'a' as u32).await?;
+    control(connection, 'a' as u32).await?;
     key(connection, 0xFF08).await?;
     pause(300).await;
     type_keys(connection, "Hello Pinnace 123!").await?;
@@ -704,12 +703,12 @@ where
 
     log.line("scroll: a finger dragging down, so the text moves down and the top comes back");
     input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.0, phase: ScrollPhase::Began }).await?;
-    for _ in 0..15 {
-        input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.02, phase: ScrollPhase::Changed })
-            .await?;
+    for step in 1..=15 {
+        let dy = 0.02 * f64::from(step);
+        input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy, phase: ScrollPhase::Changed }).await?;
         pause(16).await;
     }
-    input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.0, phase: ScrollPhase::Ended }).await?;
+    input(connection, InputEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.3, phase: ScrollPhase::Ended }).await?;
     pause(500).await;
     checkpoint("scrolled-up").await?;
 
@@ -728,10 +727,10 @@ where
     input(connection, InputEvent::Magnify { x: 0.5, y: 0.5, amount: 0.0, phase: MagnifyPhase::Ended }).await?;
     pause(600).await;
     checkpoint("zoomed").await?;
-    command(connection, '0' as u32).await?;
+    control(connection, '0' as u32).await?;
 
-    log.line("⌘A: select all");
-    command(connection, 'a' as u32).await?;
+    log.line("Ctrl+A: select all");
+    control(connection, 'a' as u32).await?;
     pause(300).await;
     checkpoint("selected").await?;
 
@@ -749,9 +748,9 @@ where
     send(connection, ControlRequest::SetStream(stream(8_000_000, None, false))).await?;
     send(connection, ControlRequest::ResizeDisplay(display(932, 430))).await?;
 
-    log.line("⌘S: save, so the typing can be read back from the file");
+    log.line("Ctrl+S: save, so the typing can be read back from the file");
     click(connection, 0.5, 0.5, 1).await?;
-    command(connection, 's' as u32).await?;
+    control(connection, 's' as u32).await?;
     pause(800).await;
     checkpoint("saved").await?;
     Ok(())
@@ -776,8 +775,8 @@ where
     input(connection, InputEvent::Key { keysym: ALT, down: false }).await?;
     pause(1000).await;
     checkpoint("saved").await?;
-    log.line("⌘W: close the test file's tab");
-    command(connection, 'w' as u32).await?;
+    log.line("Ctrl+W: close the test file's tab");
+    control(connection, 'w' as u32).await?;
     pause(800).await;
     checkpoint("closed").await?;
     Ok(())
@@ -794,7 +793,7 @@ where
     const CAPS_LOCK: u32 = 0xFFE5;
     const BACKSPACE: u32 = 0xFF08;
     click(connection, 0.5, 0.5, 1).await?;
-    command(connection, 'a' as u32).await?;
+    control(connection, 'a' as u32).await?;
     key(connection, BACKSPACE).await?;
     pause(300).await;
     log.line("text: Chinese and accents");
@@ -819,7 +818,7 @@ where
     type_keys(connection, "back again").await?;
     pause(300).await;
     checkpoint("typed").await?;
-    command(connection, 's' as u32).await?;
+    control(connection, 's' as u32).await?;
     pause(800).await;
     checkpoint("saved").await?;
     Ok(())

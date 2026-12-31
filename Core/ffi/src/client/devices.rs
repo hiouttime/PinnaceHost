@@ -9,6 +9,7 @@ use pinnace_core::transport::PORT;
 use serde::{Deserialize, Serialize};
 
 use super::afar::random_id;
+use super::keys::Shortcut;
 use super::stream::{StreamBudget, StreamLevel};
 use crate::SavedAddress;
 use crate::codec::{DeviceKind, HostInfo, Integer};
@@ -212,70 +213,6 @@ impl StreamMotion {
             StreamMotion::Balanced => 2,
             StreamMotion::Sharp => 4,
         })
-    }
-}
-
-/// A key press that a button beside the camera cutout sends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
-pub enum Shortcut {
-    Copy,
-    Paste,
-    Cut,
-    Undo,
-    Redo,
-    SelectAll,
-    Find,
-    Save,
-    NewTab,
-    CloseWindow,
-    PreviousApp,
-    Escape,
-}
-
-const TAB: u32 = 0xFF09;
-const SHIFT: u32 = 0xFFE1;
-const COMMAND: u32 = 0xFFEB;
-
-#[uniffi::export]
-impl Shortcut {
-    /// The keys as a Mac's menus show them.
-    pub fn symbol(&self) -> String {
-        match self {
-            Shortcut::Copy => "⌘C",
-            Shortcut::Paste => "⌘V",
-            Shortcut::Cut => "⌘X",
-            Shortcut::Undo => "⌘Z",
-            Shortcut::Redo => "⇧⌘Z",
-            Shortcut::SelectAll => "⌘A",
-            Shortcut::Find => "⌘F",
-            Shortcut::Save => "⌘S",
-            Shortcut::NewTab => "⌘T",
-            Shortcut::CloseWindow => "⌘W",
-            Shortcut::PreviousApp => "⌘⇥",
-            Shortcut::Escape => "esc",
-        }
-        .into()
-    }
-}
-
-impl Shortcut {
-    /// The key, and those held down with it, as X11 keysyms.
-    pub(crate) fn keys(self) -> (u32, &'static [u32]) {
-        let letter = |letter: char| (u32::from(letter), &[COMMAND][..]);
-        match self {
-            Shortcut::Copy => letter('c'),
-            Shortcut::Paste => letter('v'),
-            Shortcut::Cut => letter('x'),
-            Shortcut::Undo => letter('z'),
-            Shortcut::Redo => (u32::from('z'), &[SHIFT, COMMAND]),
-            Shortcut::SelectAll => letter('a'),
-            Shortcut::Find => letter('f'),
-            Shortcut::Save => letter('s'),
-            Shortcut::NewTab => letter('t'),
-            Shortcut::CloseWindow => letter('w'),
-            Shortcut::PreviousApp => (TAB, &[COMMAND]),
-            Shortcut::Escape => (super::live::ESCAPE, &[]),
-        }
     }
 }
 

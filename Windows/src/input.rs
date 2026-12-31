@@ -2,7 +2,7 @@
 //! order they came, so a press never overtakes the move before it.
 //!
 //! Like the Mac host's `StagePointer`, it runs a flick's glide here rather than on the phone, so the network's jitter
-//! doesn't make it stutter. And as a Mac's ⌘ is a PC's Ctrl, ⌘C copies and ⌘V pastes.
+//! doesn't make it stutter.
 //!
 //! Windows doesn't let an app's input reach a window that runs as administrator unless the app does too.
 
@@ -17,8 +17,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
     MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME,
-    VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT,
-    VK_RMENU, VK_RSHIFT, VK_TAB, VK_UP, VkKeyScanW,
+    VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT,
+    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_TAB, VK_UP, VkKeyScanW,
 };
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -66,6 +66,21 @@ impl Injector {
     pub fn stop(self) {}
 }
 
+/// How far a scroll has gone since it began, in points; `None` between scrolls.
+#[derive(Default)]
+struct Travel(Option<(f64, f64)>);
+
+impl Travel {
+    /// What a scroll that is now `distance` from where it began adds to what it had gone before. `Changed` and `Ended`
+    /// carry the whole distance, so a `Changed` lost as a datagram is made up by the next, and one that arrives after
+    /// its scroll's `Ended` goes nowhere.
+    fn step(&mut self, distance: (f64, f64), phase: ScrollPhase) -> Option<(f64, f64)> {
+        let gone = if phase == ScrollPhase::Began { (0.0, 0.0) } else { self.0? };
+        self.0 = (phase != ScrollPhase::Ended).then_some(distance);
+        Some((distance.0 - gone.0, distance.1 - gone.1))
+    }
+}
+
 struct Glide {
     /// Points per second.
     velocity: (f64, f64),
@@ -77,6 +92,7 @@ struct Pointer {
     buttons: u8,
     /// What scrolling has moved that didn't make a whole wheel unit yet.
     residual: (f64, f64),
+    travel: Travel,
     glide: Option<Glide>,
     pinching: bool,
     keys: Keys,
@@ -84,7 +100,15 @@ struct Pointer {
 
 impl Pointer {
     fn new(stage: Stage) -> Self {
-        Pointer { stage, buttons: 0, residual: (0.0, 0.0), glide: None, pinching: false, keys: Keys::default() }
+        Pointer {
+            stage,
+            buttons: 0,
+            residual: (0.0, 0.0),
+            travel: Travel::default(),
+            glide: None,
+            pinching: false,
+            keys: Keys::default(),
+        }
     }
 
     fn run(mut self, commands: mpsc::Receiver<Command>) {
@@ -168,10 +192,12 @@ impl Pointer {
                         send(&[self.move_to(x, y)]);
                     }
                     ScrollPhase::MomentumEnded => self.glide = None,
-                    _ => {
+                    ScrollPhase::Momentum => self.scroll(delta),
+                    ScrollPhase::Began | ScrollPhase::Changed | ScrollPhase::Ended => {
+                        let Some(step) = self.travel.step(delta, phase) else { return };
                         self.glide = None;
                         send(&[self.move_to(x, y)]);
-                        self.scroll(delta);
+                        self.scroll(step);
                     }
                 }
             }
@@ -251,7 +277,7 @@ impl Pointer {
 /// The phone's characters go in as the characters themselves (`KEYEVENTF_UNICODE`), not as the PC's keys: the phone
 /// composed them with its own keyboard, so neither the PC's Caps Lock nor its input method may change them, and
 /// Microsoft Pinyin, in Chinese, would take letters typed on keys as pinyin and spaces as picking a word. Only a
-/// shortcut, a character with Ctrl, ⌘ or Alt held, presses the character's own key, which is what shortcuts read.
+/// shortcut, a character with Ctrl, Alt or the Windows key held, presses the character's own key, which is what shortcuts read.
 #[derive(Default)]
 struct Keys {
     /// What each key held down pressed, so its release lets go of the same.
@@ -263,15 +289,17 @@ struct Keys {
 /// The least time between two halves of characters typed as themselves (see `send_paced`).
 const CHARACTER_GAP: Duration = Duration::from_millis(8);
 
-/// The modifier keys. ⌘ is Ctrl, so a Mac's shortcuts do on a PC what they do on a Mac.
+/// The modifier keys.
 fn modifier(keysym: u32) -> Option<VIRTUAL_KEY> {
     Some(match keysym {
         0xFFE1 => VK_LSHIFT,
         0xFFE2 => VK_RSHIFT,
-        0xFFE3 | 0xFFEB => VK_LCONTROL,
-        0xFFE4 | 0xFFEC => VK_RCONTROL,
+        0xFFE3 => VK_LCONTROL,
+        0xFFE4 => VK_RCONTROL,
         0xFFE7 | 0xFFE9 => VK_LMENU,
         0xFFE8 | 0xFFEA => VK_RMENU,
+        0xFFEB => VK_LWIN,
+        0xFFEC => VK_RWIN,
         0xFFE5 => VK_CAPITAL,
         _ => return None,
     })
@@ -356,14 +384,14 @@ impl Keys {
         self.held.contains_key(&0xFFE1) || self.held.contains_key(&0xFFE2)
     }
 
-    /// Ctrl, ⌘, Alt or Meta down: the next key is a shortcut, not typing.
+    /// Ctrl, Alt or the Windows key down: the next key is a shortcut, not typing.
     fn shortcut_held(&self) -> bool {
         [0xFFE3, 0xFFE4, 0xFFE7, 0xFFE8, 0xFFE9, 0xFFEA, 0xFFEB, 0xFFEC].iter().any(|keysym| self.held.contains_key(keysym))
     }
 
-    /// Presses the character's own key, as the shortcut it is part of reads it: ⌘W is Ctrl+W, never Ctrl+Shift+W,
+    /// Presses the character's own key, as the shortcut it is part of reads it: Ctrl+W, never Ctrl+Shift+W,
     /// whatever the letter's case or the PC's Caps Lock. Shift comes only from the phone's own Shift key, or for a sign
-    /// that needs it, as ⌘+ does. A character the layout has no key for goes in as itself.
+    /// that needs it, as Ctrl++ does. A character the layout has no key for goes in as itself.
     fn shortcut_down(&self, character: char) -> Vec<INPUT> {
         let mut units = [0u16; 2];
         let encoded = character.encode_utf16(&mut units);
@@ -489,10 +517,14 @@ fn key(vk: VIRTUAL_KEY, down: bool) -> INPUT {
     // SAFETY: a plain layout query.
     let scan = unsafe { MapVirtualKeyW(u32::from(vk.0), MAPVK_VK_TO_VSC_EX) };
     let mut flags = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
-    // The arrows, Home, End, Page Up and Down, Insert, Delete and the right-hand Ctrl and Alt are extended keys.
+    // The arrows, Home, End, Page Up and Down, Insert, Delete, the right-hand Ctrl and Alt and the Windows keys are
+    // extended keys.
     if scan & 0xFF00 == 0xE000
-        || [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_INSERT, VK_DELETE, VK_RCONTROL, VK_RMENU]
-            .contains(&vk)
+        || [
+            VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_INSERT, VK_DELETE, VK_RCONTROL, VK_RMENU,
+            VK_LWIN, VK_RWIN,
+        ]
+        .contains(&vk)
     {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
@@ -532,7 +564,8 @@ mod tests {
 
     #[test]
     fn keysyms_name_their_keys() {
-        assert_eq!(modifier(0xFFEB), Some(VK_LCONTROL), "⌘ is Ctrl");
+        assert_eq!(modifier(0xFFE3), Some(VK_LCONTROL));
+        assert_eq!(modifier(0xFFEB), Some(VK_LWIN), "Super is the Windows key");
         assert_eq!(modifier(0xFFE7), Some(VK_LMENU), "⌥ is Alt");
         assert_eq!(named(0xFFBE), Some(VK_F1));
         assert_eq!(named(0xFFC9), Some(VIRTUAL_KEY(VK_F1.0 + 11)));
@@ -540,6 +573,26 @@ mod tests {
         assert_eq!(character(0xE9), Some('é'));
         assert_eq!(character(0x0100_4E2D), Some('中'));
         assert_eq!(character(0x1F), None);
+    }
+
+    #[test]
+    fn a_scroll_goes_as_far_as_the_finger() {
+        let mut travel = Travel::default();
+        let mut gone = (0.0, 0.0);
+        // One is lost before the finger's 45 points, and it turns back at the end.
+        for (distance, phase) in [
+            ((0.0, 0.0), ScrollPhase::Began),
+            ((0.0, 10.0), ScrollPhase::Changed),
+            ((2.0, 45.0), ScrollPhase::Changed),
+            ((2.0, 30.0), ScrollPhase::Changed),
+            ((2.0, 30.0), ScrollPhase::Ended),
+        ] {
+            let step = travel.step(distance, phase).expect("a step of the scroll");
+            gone = (gone.0 + step.0, gone.1 + step.1);
+            assert_eq!(gone, distance);
+        }
+        assert_eq!(travel.step((2.0, 45.0), ScrollPhase::Changed), None, "one that comes late goes nowhere");
+        assert_eq!(travel.step((0.0, 0.0), ScrollPhase::Began), Some((0.0, 0.0)), "the next starts anew");
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! their own menu bar (Notepad on Windows 11, WPF and WinUI apps), which UI Automation reaches: a menu is read by opening
 //! it, as a click would at the PC, then closed again.
 //!
-//! Shortcuts are written as a Mac shows them, with the phone's ⌘ for Ctrl, which is what it presses.
+//! Shortcuts are written as a Mac shows them, with ⌘ for Ctrl, which is what a Mac's or an iPhone's ⌘ comes to a PC as.
 //!
 //! The functions here use COM: call them on a thread that initialized it.
 

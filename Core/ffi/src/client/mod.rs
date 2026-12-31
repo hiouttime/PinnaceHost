@@ -10,6 +10,7 @@ pub mod conversations;
 pub mod devices;
 pub mod diagnose;
 pub mod display;
+pub mod keys;
 pub mod live;
 pub mod mailbox;
 pub mod paths;

@@ -21,8 +21,8 @@ use tokio::task::JoinHandle;
 use self::apps::{Apps, AppsState, Stage, WindowSwitch, Windows};
 use self::files::{FileUpload, Files, OutgoingFile};
 use self::unlock::{AuthPrompt, Unlock, UnlockState};
-use super::devices::Shortcut;
 use super::display::{StreamArea, display_request, has_room_for_more};
+use super::keys::{BY_COMMAND, Shortcut, host_key};
 use super::paths::{AfarProgress, HostPaths, HostUpdateOutcome};
 use super::relay::{RelayClient, RelayNews};
 use super::session::{Admitter, PairingAnswer, PairingPrompt, SessionStart};
@@ -488,19 +488,26 @@ impl LiveSession {
 
     // Input
 
+    // The keys are this device's, and become the host's as they come in.
+
     /// Sends an input event, dropped unless this device operates the host.
     pub fn input(&self, event: InputEvent) {
-        self.core.with(|live| live.input(event));
+        self.core.with(|live| match event {
+            InputEvent::Key { keysym, down } => live.key(live.host_key(keysym), down),
+            event => live.input(event),
+        });
     }
 
     /// Taps `keysym` with `modifiers` held.
     pub fn tap_key(&self, keysym: u32, modifiers: Vec<u32>) {
-        self.core.with(|live| live.tap_key(keysym, &modifiers));
+        self.core.with(|live| live.tap_key(keysym, &live.host_keys(&modifiers)));
     }
 
     pub fn tap_shortcut(&self, shortcut: Shortcut) {
-        let (keysym, modifiers) = shortcut.keys();
-        self.core.with(|live| live.tap_key(keysym, modifiers));
+        self.core.with(|live| {
+            let (keysym, modifiers) = shortcut.keys(live.traits.has_command_key);
+            live.tap_key(keysym, modifiers);
+        });
     }
 
     /// Types `text` with `modifiers` held. The text and the input events share one stream, so they stay in order.
@@ -509,6 +516,7 @@ impl LiveSession {
             if !live.is_operating() {
                 return;
             }
+            let modifiers = live.host_keys(&modifiers);
             modifiers.iter().for_each(|keysym| live.key(*keysym, true));
             live.send(ControlRequest::Text(text));
             modifiers.iter().rev().for_each(|keysym| live.key(*keysym, false));
@@ -1124,6 +1132,14 @@ impl Live {
         if let Some(relay) = self.relay.as_ref().filter(|_| self.is_operating()) {
             relay.send_input(event);
         }
+    }
+
+    fn host_key(&self, keysym: u32) -> u32 {
+        host_key(keysym, BY_COMMAND, self.traits.has_command_key)
+    }
+
+    fn host_keys(&self, keysyms: &[u32]) -> Vec<u32> {
+        keysyms.iter().map(|keysym| self.host_key(*keysym)).collect()
     }
 
     fn key(&mut self, keysym: u32, down: bool) {

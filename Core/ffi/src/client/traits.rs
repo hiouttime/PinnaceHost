@@ -18,6 +18,8 @@ pub struct HostTraits {
     pub has_navigation_keys: bool,
     /// The screen takes fingers as they are.
     pub is_touchscreen: bool,
+    /// It gives its shortcuts with ⌘. Without one it does with Ctrl.
+    pub has_command_key: bool,
 }
 
 /// A host that hasn't said what it is counts as a computer.
@@ -31,6 +33,7 @@ pub fn host_traits(kind: Option<DeviceKind>) -> HostTraits {
         has_taskbar: kind == Some(DeviceKind::Pc),
         has_navigation_keys: is_android,
         is_touchscreen: is_android,
+        has_command_key: kind == Some(DeviceKind::Mac),
     }
 }
 
@@ -45,6 +48,7 @@ mod tests {
             assert!(traits.has_desktop && traits.has_menu_bar && traits.has_dock, "{kind:?}");
             assert!(!traits.has_navigation_keys && !traits.is_touchscreen, "{kind:?}");
             assert_eq!(traits.has_taskbar, kind == Some(DeviceKind::Pc), "{kind:?}");
+            assert_eq!(traits.has_command_key, kind == Some(DeviceKind::Mac), "{kind:?}");
         }
     }
 
