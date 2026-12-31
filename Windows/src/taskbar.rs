@@ -6,18 +6,17 @@
 use std::ffi::c_void;
 use std::sync::Mutex;
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowRect, IsWindowVisible, IsZoomed, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNA,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindow,
-    SystemParametersInfoW,
+    GetWindowRect, IsWindowVisible, IsZoomed, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindow, SystemParametersInfoW,
 };
-use windows::core::BOOL;
 
 use crate::capture::Stage;
+use crate::launcher::{class_name, top_windows};
 
 /// Explorer puts a secondary display's bar back now and then, so it is hidden again each look; the room it took is
 /// given back a few times at most, in case Explorer takes it each time.
@@ -179,28 +178,6 @@ fn beside(full: RECT, bar: RECT) -> RECT {
         return RECT { right: bar.left, ..full };
     }
     RECT { left: bar.right, ..full }
-}
-
-fn top_windows() -> Vec<HWND> {
-    unsafe extern "system" fn found(window: HWND, list: LPARAM) -> BOOL {
-        // SAFETY: `list` is the Vec `top_windows` passed, alive for the enumeration.
-        let list = unsafe { &mut *(list.0 as *mut Vec<HWND>) };
-        list.push(window);
-        true.into()
-    }
-    let mut list: Vec<HWND> = Vec::new();
-    // SAFETY: the callback only touches `list`, which outlives the call.
-    unsafe {
-        let _ = EnumWindows(Some(found), LPARAM(&mut list as *mut Vec<HWND> as isize));
-    }
-    list
-}
-
-fn class_name(window: HWND) -> String {
-    let mut buffer = [0u16; 64];
-    // SAFETY: the buffer's length bounds what is written.
-    let length = unsafe { GetClassNameW(window, &mut buffer) };
-    String::from_utf16_lossy(&buffer[..length.max(0) as usize])
 }
 
 #[cfg(test)]

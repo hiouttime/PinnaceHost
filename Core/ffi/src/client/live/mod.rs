@@ -22,7 +22,7 @@ use tokio::task::JoinHandle;
 
 use self::apps::{Apps, AppsState, Stage, WindowSwitch, Windows};
 use self::files::{FileTransfer, Files, OutgoingFile};
-use self::unlock::{AuthPrompt, Unlock, UnlockState};
+use self::unlock::{Unlock, UnlockState};
 use super::display::{StreamArea, display_request, has_room_for_more};
 use super::keys::{BY_COMMAND, COMMAND, Shortcut, host_key};
 use super::paths::{AfarProgress, HostPaths, HostUpdateOutcome};
@@ -638,6 +638,15 @@ impl LiveSession {
         self.core.with(|live| {
             if let Some(password) = live.unlock.answer(typed) {
                 live.send(ControlRequest::Unlock { password, target: UnlockTarget::Prompt });
+            }
+        });
+    }
+
+    /// Says yes to the host's prompt that asks for no more than that.
+    pub fn approve_prompt(&self) {
+        self.core.with(|live| {
+            if live.unlock.approve() {
+                live.send(ControlRequest::ApprovePrompt {});
             }
         });
     }
@@ -1350,9 +1359,7 @@ impl Live {
                     self.tell(SessionChange::PasswordTaken { password });
                 }
             }
-            ControlResponse::AuthPrompt { text, pattern } => {
-                self.unlock.show_prompt(text.map(|text| AuthPrompt { text, pattern }));
-            }
+            ControlResponse::AuthPrompt { prompt } => self.unlock.show_prompt(prompt),
             ControlResponse::UnlockFailed { reason } => self.unlock.fail(reason),
             ControlResponse::TouchBar { .. }
             | ControlResponse::Pasteboard { .. }

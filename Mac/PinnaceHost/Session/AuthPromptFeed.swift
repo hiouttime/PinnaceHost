@@ -41,6 +41,6 @@ final class AuthPromptFeed {
 
   private func tell(_ text: String?) {
     shown = text
-    tellController(.authPrompt(text: text))
+    tellController(.authPrompt(prompt: text.map { AuthPrompt(text: $0, method: .password) }))
   }
 }

@@ -327,7 +327,8 @@ mod tests {
 
     use super::*;
     use crate::codec::{
-        AuthenticationFailure, DeviceKind, HostCodeExchange, HostFeature, HostPlatform, answer_code_exchange,
+        AuthenticationFailure, DeviceKind, HostCodeExchange, HostFeature, HostPlatform, UnlockMethod,
+        answer_code_exchange,
     };
 
     const HOST_KEY: &str = "host-key";
@@ -468,7 +469,7 @@ mod tests {
     }
 
     fn user() -> HostUser {
-        HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), pattern: false }
+        HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method: UnlockMethod::Password }
     }
 
     fn hello() -> ControlResponse {

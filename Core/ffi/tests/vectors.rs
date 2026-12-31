@@ -336,7 +336,12 @@ fn frames() -> Vec<(&'static str, Frame)> {
             features: vec![HostFeature::Launcher, HostFeature::MenuBar],
             agent_providers: vec![],
             controller: None,
-            locked: Some(HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), pattern: false }),
+            locked: Some(HostUser {
+                name: "Ann".into(),
+                picture: None,
+                computer_name: "Studio".into(),
+                method: UnlockMethod::Password,
+            }),
             update: None,
             portholes: vec![],
         },
@@ -497,6 +502,7 @@ fn requests() -> Vec<ControlRequest> {
             }),
             ControlRequest::Drag(DragRequest::Drop { x: 0.5, y: 0.25 }),
             ControlRequest::Drag(DragRequest::Leave {}),
+            ControlRequest::ApprovePrompt {},
         ])
         .collect()
 }
@@ -546,8 +552,17 @@ fn thread_actions() -> Vec<ThreadAction> {
     ]
 }
 
+fn prompt(text: &str, method: Option<UnlockMethod>) -> ControlResponse {
+    ControlResponse::AuthPrompt { prompt: Some(AuthPrompt { text: text.into(), method }) }
+}
+
 fn responses() -> Vec<ControlResponse> {
-    let ann = HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), pattern: false };
+    let ann = HostUser {
+        name: "Ann".into(),
+        picture: None,
+        computer_name: "Studio".into(),
+        method: UnlockMethod::Password,
+    };
     let bar = MenuSource::Bar { pid: 501, index: Integer(2) };
     let dock = MenuSource::Dock { path: "/Applications/Safari.app".into() };
     let rect = |x, y, width, height| WireRect { x, y, width, height };
@@ -560,7 +575,7 @@ fn responses() -> Vec<ControlResponse> {
         AuthenticationFailure::PasswordLocked,
         AuthenticationFailure::PasswordBusy,
     ];
-    let unlock = [UnlockFailure::WrongPassword, UnlockFailure::TooManyAttempts, UnlockFailure::PromptGone];
+    let unlock = [UnlockFailure::WrongPassword, UnlockFailure::TooManyAttempts];
     [
         ControlResponse::Hello {
             host: HostInfo {
@@ -604,11 +619,16 @@ fn responses() -> Vec<ControlResponse> {
                 name: "Ann".into(),
                 picture: Some(vec![0xFF, 0xD8]),
                 computer_name: "Studio".into(),
-                pattern: false,
+                method: UnlockMethod::Password,
             },
         }),
         ControlResponse::Admission(AdmissionResponse::PasswordRequired {
-            user: HostUser { name: "Pixel".into(), picture: None, computer_name: "Pixel".into(), pattern: true },
+            user: HostUser {
+                name: "Pixel".into(),
+                picture: None,
+                computer_name: "Pixel".into(),
+                method: UnlockMethod::Pattern,
+            },
         }),
         ControlResponse::Admission(AdmissionResponse::PasswordRejected {}),
         ControlResponse::Admission(AdmissionResponse::EnterCode {}),
@@ -877,9 +897,10 @@ fn responses() -> Vec<ControlResponse> {
             id: None,
             failure: Failure::RequestGone {},
         }),
-        ControlResponse::AuthPrompt { text: Some("“Safari”正在尝试自动填充密码。".into()), pattern: false },
-        ControlResponse::AuthPrompt { text: Some("Wallet".into()), pattern: true },
-        ControlResponse::AuthPrompt { text: None, pattern: false },
+        prompt("“Safari”正在尝试自动填充密码。", Some(UnlockMethod::Password)),
+        prompt("Wallet", Some(UnlockMethod::Pattern)),
+        prompt("字符映射表\n已验证的发布者: Microsoft Windows", None),
+        ControlResponse::AuthPrompt { prompt: None },
         ControlResponse::Pasteboard { text: "Copied on the Mac".into() },
         ControlResponse::Pasteboard { text: String::new() },
         ControlResponse::Porthole {

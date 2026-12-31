@@ -517,7 +517,9 @@ final class HostModel {
         link.control(response: .screenLock(user: nil))
       case .prompt:
         // Typed in, the prompt going away is the answer: `AuthPromptFeed` tells the phone when it does.
-        guard await AuthPromptDialog.enterPassword(password) else { return link.control(response: .unlockFailed(reason: .promptGone)) }
+        guard await AuthPromptDialog.enterPassword(password) else {
+          return link.control(response: .authPrompt(prompt: nil))
+        }
       }
     case .menu(.fetch(source: .dock(let path))):
       let source = MenuSource.dock(path: path)
@@ -551,6 +553,9 @@ final class HostModel {
       break
     case .stage(.appInfo):
       // An Android device's page about an app, which a Mac has none of.
+      break
+    case .approvePrompt:
+      // Every prompt a phone is told of here takes the password.
       break
     }
   }

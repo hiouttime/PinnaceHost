@@ -44,6 +44,7 @@ mod stream;
 mod system;
 mod remote;
 mod taskbar;
+mod uac;
 mod ui;
 mod units;
 mod updater;

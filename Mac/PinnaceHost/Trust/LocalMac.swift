@@ -38,7 +38,9 @@ nonisolated enum LocalMac {
     }
     let fullName = NSFullUserName()
     return HostUser(
-      name: fullName.isEmpty ? NSUserName() : fullName, picture: thumbnail?.encoded(as: .jpeg, quality: 0.8), computerName: name
+      name: fullName.isEmpty ? NSUserName() : fullName, picture: thumbnail?.encoded(as: .jpeg, quality: 0.8),
+      computerName: name,
+      method: .password
     )
   }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use pinnace_protocol::codec::{
     AgentCapability, AgentCommand, AgentConfigOption, AgentEvent, AgentItem, AgentModel, AgentStatus, AgentThread, Blob,
-    ClientInfo, ControlRequest, ControlResponse, Failure, HostInfo, HostUser, ThreadAction,
+    ClientInfo, ControlRequest, ControlResponse, Failure, HostInfo, HostUser, ThreadAction, UnlockMethod,
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
@@ -365,7 +365,7 @@ impl Core {
                             self.app.forget_password(id.into(), password.clone()).await;
                         }
                         // Only an Android device takes a pattern, and it has no conversations to ask for one over.
-                        (!user.pattern).then_some(AgentLink::NeedsPassword { user })
+                        (user.method == UnlockMethod::Password).then_some(AgentLink::NeedsPassword { user })
                     }
                     (None, ClientError::PairingUnverified) => Some(AgentLink::NotPaired),
                     (None, error) => Some(AgentLink::Offline { error }),

@@ -286,12 +286,12 @@ fn children(automation: &IUIAutomation, element: &IUIAutomationElement) -> Vec<I
     }
 }
 
-fn control_type(element: &IUIAutomationElement) -> UIA_CONTROLTYPE_ID {
+pub fn control_type(element: &IUIAutomationElement) -> UIA_CONTROLTYPE_ID {
     // SAFETY: a COM call on this thread's apartment.
     unsafe { element.CurrentControlType() }.unwrap_or_default()
 }
 
-fn name(element: &IUIAutomationElement) -> String {
+pub fn name(element: &IUIAutomationElement) -> String {
     // SAFETY: a COM call on this thread's apartment.
     unsafe { element.CurrentName() }.map(|name| name.to_string()).unwrap_or_default()
 }

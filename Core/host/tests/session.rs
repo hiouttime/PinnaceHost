@@ -12,7 +12,7 @@ use pinnace_host_common::{Approved, Common, Host, Link, Reply, Session, Start, T
 use pinnace_protocol::codec::{
     AgentEvent, AudioCodec, ControlRequest, ControlResponse, Controller, DeviceKind, DisplayMode, DisplayRequest,
     DisplaySize, Failure, HostInfo, HostPlatform, HostUser, InputEvent, Integer, ReceiverReport, SessionOptions,
-    SessionRole, StreamOptions, VideoCodec, decode_response,
+    SessionRole, StreamOptions, UnlockMethod, VideoCodec, decode_response,
 };
 use pinnace_protocol::trust::LoginPassword;
 use tokio::sync::mpsc;
@@ -89,7 +89,12 @@ impl Host for Busy {
         }
     }
     async fn user(&self) -> HostUser {
-        HostUser { name: "tester".into(), picture: None, computer_name: "Test host".into(), pattern: false }
+        HostUser {
+            name: "tester".into(),
+            picture: None,
+            computer_name: "Test host".into(),
+            method: UnlockMethod::Password,
+        }
     }
     async fn locked(&self) -> Option<HostUser> {
         None

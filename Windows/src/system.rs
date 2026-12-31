@@ -15,6 +15,7 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
 use windows::Win32::Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
 use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
@@ -57,14 +58,18 @@ pub fn windows_folder() -> PathBuf {
 
 /// A folder Windows knows by `id`, as Program Files: `user`'s, or this process's own user's.
 pub fn known_folder(id: &windows::core::GUID, user: Option<HANDLE>) -> Option<PathBuf> {
-    use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-    // SAFETY: the path the call allocates is read, then freed.
+    // SAFETY: a plain call; `user` lives for it.
+    unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, user) }.ok().and_then(taken).map(PathBuf::from)
+}
+
+/// A text the shell allocated for its caller, freed once copied.
+pub fn taken(text: PWSTR) -> Option<String> {
+    // SAFETY: only given what the shell just allocated, NUL-terminated.
     unsafe {
-        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, user).ok()?;
-        let read = path.to_string().ok();
-        CoTaskMemFree(Some(path.0.cast()));
-        read.map(PathBuf::from)
+        let copy = text.to_string().ok();
+        CoTaskMemFree(Some(text.0.cast()));
+        copy
     }
 }
 

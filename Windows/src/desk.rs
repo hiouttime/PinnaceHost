@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use pinnace_host_common::{Link, Reply};
 use pinnace_host_common::agents::AgentReplySink;
 use pinnace_protocol::codec::{
-    CgRect, ControlResponse, DisplayMode, Failure, HostUser, Integer, MenuBar, MenuSource, StageWindow,
+    AuthPrompt, CgRect, ControlResponse, DisplayMode, Failure, HostUser, Integer, MenuBar, MenuSource, StageWindow,
     TextInputState, WireRect,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -44,15 +44,22 @@ use windows::core::BOOL;
 use crate::apps;
 use crate::capture::Stage;
 use crate::hardware::Com;
-use crate::launcher;
+use crate::launcher::{self, AppIdentity};
 use crate::menus;
 use crate::session::Event;
+use crate::uac::Prompt;
 use crate::vdisplay;
 
 /// How often the desktop is looked at: the front app, focus, the window on the phone.
 const POLL: Duration = Duration::from_millis(150);
-/// How long an app gets to open a window after `openApp`.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an app gets to open a window after `openApp`, as on the Mac: a heavy one takes over ten seconds to start.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a running app gets to open a new window before one it had already is shown instead.
+const NEW_WINDOW: Duration = Duration::from_secs(1);
+/// How long an opened app that runs has to do nothing, without a window, to count as at rest.
+const REST: Duration = Duration::from_secs(2);
+/// The processor time an app may use within `REST` and still be at rest: one in the tray wakes up now and then.
+const REST_TIME: Duration = Duration::from_millis(50);
 /// How long a window gets to close after `closeWindow`, as on the Mac.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long after the phone's own touch or key another window coming forward is taken to be the phone's doing, and
@@ -66,6 +73,8 @@ pub enum Request {
     OpenApp(String),
     ShowWindow(u32),
     CloseWindow(Option<u32>),
+    /// The phone says yes to the UAC prompt it was told of.
+    ApprovePrompt,
     /// The phone pressed a button: a press into an input the phone left takes it back in.
     Clicked,
     /// The phone touched, pressed a key or typed: a window coming forward soon after is its doing.
@@ -93,9 +102,7 @@ impl Desk {
             .spawn(move || {
                 // Before the worker, so it goes after the worker's COM objects.
                 let _com = Com::single_threaded();
-                let mut worker = Worker::new(stage, mode, user, reply);
-                worker.shows_window = shows_window;
-                worker.run(&received);
+                Worker::new(stage, mode, user, reply, shows_window).run(&received);
             })
             .expect("a thread for the desktop");
         Desk { requests }
@@ -104,6 +111,94 @@ impl Desk {
     pub fn request(&self, request: Request) {
         let _ = self.requests.send(request);
     }
+}
+
+/// An app the phone opened, whose windows are shown on the phone as they come.
+struct Opening {
+    app: AppIdentity,
+    name: String,
+    /// What opens it, until it was opened once more.
+    path: Option<String>,
+    since: Instant,
+    /// The processor time it had used at the last look, and when that was.
+    used: (Instant, Option<Duration>),
+    /// The windows open before it, and those of its own shown since.
+    known: Vec<isize>,
+    /// The window in front before it.
+    front_before: Option<isize>,
+    /// The phone still waits for the first window.
+    awaited: bool,
+}
+
+/// An open window, as `Opening::pick` sees it.
+struct Candidate {
+    window: isize,
+    /// It is the opened app's.
+    is_apps: bool,
+}
+
+impl Opening {
+    fn candidates(&self) -> Vec<Candidate> {
+        launcher::app_windows()
+            .into_iter()
+            .filter_map(|window| {
+                let (pid, program) = launcher::window_app(window);
+                let program = program?;
+                // A Store app's frame, before the app's own window is in it.
+                if launcher::is_app_frame(&program) {
+                    return None;
+                }
+                let is_apps = self.app.is_same_app(&AppIdentity::of_window(window, pid, program));
+                Some(Candidate { window: window.0 as isize, is_apps })
+            })
+            .collect()
+    }
+
+    /// Which of `windows`, front to back, the phone is shown now, `waited` after the app was opened. `front` is the one
+    /// in front and `placed` the one on the phone.
+    fn pick(
+        &self,
+        windows: &[Candidate],
+        front: Option<isize>,
+        placed: Option<isize>,
+        waited: Duration,
+    ) -> Option<isize> {
+        let find = |wanted: &dyn Fn(&Candidate) -> bool| windows.iter().find(|one| wanted(one)).map(|one| one.window);
+        let is_front = |one: &Candidate| Some(one.window) == front;
+        let is_apps_new = |one: &Candidate| one.is_apps && !self.known.contains(&one.window);
+        if !self.awaited {
+            // One more, as the main window after the one to sign in with: in front, or with nothing else on the phone.
+            let shows_one = windows.iter().any(|one| Some(one.window) == placed);
+            return find(&|one| is_apps_new(one) && (is_front(one) || !shows_one));
+        }
+        let came_forward = |one: &Candidate| is_front(one) && front != self.front_before;
+        let own = find(&is_apps_new).or_else(|| find(&|one| one.is_apps && came_forward(one)));
+        if own.is_some() || waited < NEW_WINDOW {
+            return own;
+        }
+        // One it had already, in front all along or not. Else what came forward, as an app may start another program
+        // whose window it is.
+        find(&|one| one.is_apps).or_else(|| find(&came_forward))
+    }
+
+    /// Opens the app the phone waits for once more when it runs but is at rest: one may start into the tray, and shows
+    /// its window only when opened while it runs.
+    fn open_again(&mut self) {
+        if !self.awaited || self.path.is_none() || self.used.0.elapsed() < REST {
+            return;
+        }
+        let before = std::mem::replace(&mut self.used, (Instant::now(), self.app.processor_time())).1;
+        if let Some(path) = self.path.take_if(|_| is_at_rest(before, self.used.1)) {
+            let opened = crate::system::open_for_user(&path);
+            log::info!("{} runs without a window; opened it once more: {opened:?}", self.name);
+        }
+    }
+}
+
+/// Whether an app that had used the processor time `before` and has used `now`, `REST` later, is at rest: it runs, and
+/// did next to nothing. A sum that shrank is of processes that come and go.
+fn is_at_rest(before: Option<Duration>, now: Option<Duration>) -> bool {
+    before.zip(now).and_then(|(before, now)| now.checked_sub(before)).is_some_and(|used| used < REST_TIME)
 }
 
 struct Worker {
@@ -123,6 +218,10 @@ struct Worker {
     dismissed: bool,
     /// The window the phone opened or brought forward, which it hears of when it closes.
     placed: Option<isize>,
+    /// The app the phone opened last, while it may still open windows.
+    opening: Option<Opening>,
+    /// The UAC prompt on the PC, as the phone was told.
+    prompt: Option<Prompt>,
     /// The windows brought onto the stage from another monitor, with where they were, to put back at the end: from the
     /// PC's own primary monitor, as the desktop's origin is the stage's in full screen.
     moved: Vec<(isize, WINDOWPLACEMENT)>,
@@ -138,7 +237,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(stage: Stage, mode: DisplayMode, user: HostUser, reply: Reply) -> Self {
+    fn new(stage: Stage, mode: DisplayMode, user: HostUser, reply: Reply, shows_window: Arc<AtomicBool>) -> Self {
         // SAFETY: a COM call on this thread's apartment.
         let automation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
             .map_err(|error| log::error!("UI Automation won't start, so no menus or text focus: {error}"))
@@ -155,11 +254,13 @@ impl Worker {
             told: None,
             dismissed: false,
             placed: None,
+            opening: None,
+            prompt: None,
             moved: Vec::new(),
             kept: Vec::new(),
             acted: None,
             buttons: None,
-            shows_window: Arc::default(),
+            shows_window,
             locked: crate::system::screen_locked(),
             last_lock_check: Instant::now(),
         }
@@ -191,6 +292,7 @@ impl Worker {
                 | Request::OpenApp(_)
                 | Request::ShowWindow(_)
                 | Request::CloseWindow(_)
+                | Request::ApprovePrompt
         );
         if operates && !self.controlling {
             return;
@@ -234,8 +336,17 @@ impl Worker {
                 self.acted = Some(Instant::now());
             }
             Request::Acted => self.acted = Some(Instant::now()),
+            Request::ApprovePrompt => {
+                self.acted = Some(Instant::now());
+                // The prompt going away is the answer, which `follow_prompt` tells.
+                if let Some(prompt) = &self.prompt {
+                    prompt.approve();
+                }
+            }
             Request::Controlling(controlling) => {
                 self.controlling = controlling;
+                // One up as the phone takes control is told of at the next look.
+                self.set_prompt(None);
                 self.told = None;
                 self.input = None;
                 self.buttons = None;
@@ -243,11 +354,8 @@ impl Worker {
             Request::OpenApp(path) => self.open(&path),
             Request::Restage(stage, mode) => self.restage(stage, mode),
             Request::ShowWindow(id) => {
-                let event = match self.show(HWND(id as usize as *mut _)) {
-                    Ok(()) => StageWindow::Shown {},
-                    Err(failure) => StageWindow::LaunchFailed { failure },
-                };
-                self.reply.control(ControlResponse::StageWindow(event));
+                self.opening = None;
+                self.show_and_tell(HWND(id as usize as *mut _));
             }
             Request::CloseWindow(Some(id)) => {
                 let window = HWND(id as usize as *mut _);
@@ -279,6 +387,10 @@ impl Worker {
     fn poll(&mut self) {
         self.follow_front_app();
         if self.controlling {
+            self.follow_prompt();
+            if self.prompt.is_none() {
+                self.follow_opening();
+            }
             self.follow_front_window();
             self.follow_focus();
             self.follow_placed();
@@ -404,6 +516,10 @@ impl Worker {
             DisplayMode::FullScreen => false,
             DisplayMode::Extended => return,
         };
+        // The phone waits for the window of the app it opened.
+        if self.opening.as_ref().is_some_and(|opening| opening.awaited) {
+            return;
+        }
         if windowed && (self.placed.is_none() || !self.acted.is_some_and(|acted| acted.elapsed() < FOLLOWS_INPUT)) {
             return;
         }
@@ -423,13 +539,9 @@ impl Worker {
         if self.placed.is_some_and(|placed| pid != launcher::window_app(HWND(placed as *mut _)).0) {
             let name = path.as_deref().map(launcher::program_name).unwrap_or_default();
             log::info!("{name} came forward at the phone's touch; showing it there");
-            self.reply.control(ControlResponse::StageWindow(StageWindow::Awaiting { app_name: name }));
+            self.tell_window(StageWindow::Awaiting { app_name: name });
         }
-        let event = match self.show(front) {
-            Ok(()) => StageWindow::Shown {},
-            Err(failure) => StageWindow::LaunchFailed { failure },
-        };
-        self.reply.control(ControlResponse::StageWindow(event));
+        self.show_and_tell(front);
     }
 
     /// Tells the phone when the window it showed is gone: the window shown before it comes forward when it is still on
@@ -452,10 +564,10 @@ impl Worker {
             };
             if showing && self.is_on_stage(window) && self.show(window).is_ok() {
                 log::info!("The window under it comes forward");
-                return self.reply.control(ControlResponse::StageWindow(StageWindow::Shown {}));
+                return self.tell_window(StageWindow::Shown {});
             }
         }
-        self.reply.control(ControlResponse::StageWindow(StageWindow::Closed {}));
+        self.tell_window(StageWindow::Closed {});
     }
 
     /// Tells the phone where the shown window's caption buttons are, for its close control, when that changes. None on
@@ -469,7 +581,7 @@ impl Worker {
             return;
         }
         self.buttons = Some(buttons);
-        self.reply.control(ControlResponse::StageWindow(StageWindow::CloseButton { rect: buttons.map(|rect| rect.0) }));
+        self.tell_window(StageWindow::CloseButton { rect: buttons.map(|rect| rect.0) });
     }
 
     /// The minimize, maximize and close buttons of `window`, in fractions of the stage.
@@ -526,44 +638,104 @@ impl Worker {
         }
     }
 
-
     // MARK: Windows
 
-    /// Opens the app at `path` and shows the window it opens, as `openApp` asks.
+    /// Opens the app at `path`, as `openApp` asks: `follow_opening` shows its window.
     fn open(&mut self, path: &str) {
-        let before: Vec<isize> = launcher::app_windows().iter().map(|window| window.0 as isize).collect();
+        self.opening = None;
+        let known = launcher::app_windows().iter().map(|window| window.0 as isize).collect();
         let front_before = front_window().map(|window| window.0 as isize);
         if let Err(error) = crate::system::open_for_user(path) {
             log::info!("Couldn't open {path}: {error}");
-            return self.reply.control(ControlResponse::StageWindow(StageWindow::LaunchFailed {
-                failure: Failure::OpenFailed { detail: error },
-            }));
+            return self.tell_window(StageWindow::LaunchFailed { failure: Failure::OpenFailed { detail: error } });
         }
-        let listed = apps::listed().into_iter().find(|app| app.path == path).map(|app| app.name);
-        let name = listed.or_else(|| launcher::shell_name(path)).unwrap_or_else(|| {
-            std::path::Path::new(path).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
-        });
+        let (name, program) = match apps::find(path) {
+            Some((app, program)) => (app.name, program),
+            None => (launcher::shell_name(path).unwrap_or_else(|| launcher::program_name(path)), None),
+        };
         log::info!("Opened {name}; waiting for its window");
-        self.reply.control(ControlResponse::StageWindow(StageWindow::Awaiting { app_name: name }));
-        let deadline = Instant::now() + OPEN_TIMEOUT;
-        while Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(100));
-            // A new window, or one brought forward, as an app already running does with its own.
-            let windows = launcher::app_windows();
-            let new = windows.iter().find(|window| !before.contains(&(window.0 as isize))).copied().or_else(|| {
-                front_window()
-                    .filter(|front| Some(front.0 as isize) != front_before && launcher::is_app_window(*front))
-            });
-            if let Some(window) = new {
-                let event = match self.show(window) {
-                    Ok(()) => StageWindow::Shown {},
-                    Err(failure) => StageWindow::LaunchFailed { failure },
-                };
-                return self.reply.control(ControlResponse::StageWindow(event));
+        let app = AppIdentity::of_app(path, program);
+        self.opening = Some(Opening {
+            used: (Instant::now(), app.processor_time()),
+            app,
+            name: name.clone(),
+            path: Some(path.into()),
+            since: Instant::now(),
+            known,
+            front_before,
+            awaited: true,
+        });
+        self.tell_window(StageWindow::Awaiting { app_name: name });
+    }
+
+    /// Tells the phone of a UAC prompt on the PC, and once it is answered, there or from the phone. Allowed, the phone
+    /// waits on for the app it opened; declined, no longer.
+    fn follow_prompt(&mut self) {
+        let Some(prompt) = &self.prompt else {
+            if let Some(prompt) = Prompt::on_screen() {
+                log::info!("Telling the phone of a UAC prompt");
+                self.set_prompt(Some(prompt));
             }
+            return;
+        };
+        let Some(allowed) = prompt.answer() else { return };
+        log::info!("The UAC prompt was {}", if allowed { "allowed" } else { "declined" });
+        self.set_prompt(None);
+        let Some(opening) = self.opening.as_mut().filter(|opening| opening.awaited) else { return };
+        if !allowed {
+            self.opening = None;
+            return self.tell_window(StageWindow::NoWindow {});
         }
-        log::info!("{path} opened no window in time");
-        self.reply.control(ControlResponse::StageWindow(StageWindow::NoWindow {}));
+        opening.since = Instant::now();
+        let app_name = opening.name.clone();
+        self.tell_window(StageWindow::Awaiting { app_name });
+    }
+
+    /// The UAC prompt on the PC is `prompt` now, which the phone hears.
+    fn set_prompt(&mut self, prompt: Option<Prompt>) {
+        self.prompt = prompt;
+        let prompt = self.prompt.as_ref().map(|prompt| AuthPrompt { text: prompt.text.clone(), method: None });
+        self.reply.control(ControlResponse::AuthPrompt { prompt });
+    }
+
+    /// Shows the phone the window of the app it opened, and those the app opens soon after.
+    fn follow_opening(&mut self) {
+        let Some(mut opening) = self.opening.take() else { return };
+        let waited = opening.since.elapsed();
+        if waited >= OPEN_TIMEOUT {
+            if opening.awaited {
+                log::info!("The app opened no window in time");
+                self.tell_window(StageWindow::NoWindow {});
+            }
+            return;
+        }
+        let front = front_window().map(|window| window.0 as isize);
+        match opening.pick(&opening.candidates(), front, self.placed, waited) {
+            None => opening.open_again(),
+            Some(picked) if self.show(HWND(picked as *mut _)).is_ok() => {
+                let program = launcher::window_app(HWND(picked as *mut _)).1.as_deref().map(launcher::program_name);
+                log::info!("Showing a window of {} after {waited:?}", program.unwrap_or_default());
+                opening.awaited = false;
+                opening.known.push(picked);
+                self.tell_window(StageWindow::Shown {});
+            }
+            // Gone again already, as a splash screen, so not what the phone waits for.
+            Some(_) => {}
+        }
+        self.opening = Some(opening);
+    }
+
+    fn tell_window(&self, event: StageWindow) {
+        self.reply.control(ControlResponse::StageWindow(event));
+    }
+
+    /// Shows `window`, and tells the phone whether it is there.
+    fn show_and_tell(&mut self, window: HWND) {
+        let event = match self.show(window) {
+            Ok(()) => StageWindow::Shown {},
+            Err(failure) => StageWindow::LaunchFailed { failure },
+        };
+        self.tell_window(event);
     }
 
     /// Brings `window` forward on the stage, maximized when it can be, as `showWindow` asks.
@@ -827,31 +999,15 @@ fn gui_caret() -> Option<WireRect> {
 
 #[cfg(test)]
 mod tests {
+    use pinnace_protocol::codec::UnlockMethod;
+
     use super::*;
 
     fn worker() -> Worker {
         let stage = Stage { left: -1920, top: 0, width: 1920, height: 1080, scale: 1.0 };
-        let user = HostUser { name: "me".into(), picture: None, computer_name: "PC".into(), pattern: false };
-        Worker {
-            stage,
-            mode: DisplayMode::Windowed,
-            controlling: true,
-            user,
-            reply: Reply::channel().0,
-            automation: None,
-            front_pid: None,
-            input: None,
-            told: None,
-            dismissed: false,
-            placed: None,
-            moved: Vec::new(),
-            kept: Vec::new(),
-            acted: None,
-            buttons: None,
-            shows_window: Arc::default(),
-            locked: false,
-            last_lock_check: Instant::now(),
-        }
+        let method = UnlockMethod::Password;
+        let user = HostUser { name: "me".into(), picture: None, computer_name: "PC".into(), method };
+        Worker::new(stage, DisplayMode::Windowed, user, Reply::channel().0, Arc::default())
     }
 
     #[test]
@@ -860,5 +1016,98 @@ mod tests {
         let frame = worker.on_stage(WireRect { x: -1920.0 + 192.0, y: 108.0, width: 960.0, height: 54.0 }).unwrap();
         assert_eq!(frame.0, WireRect { x: 0.1, y: 0.1, width: 0.5, height: 0.05 });
         assert!(worker.on_stage(WireRect { x: 100.0, y: 100.0, width: 50.0, height: 20.0 }).is_none(), "on another monitor");
+    }
+
+    fn opening(awaited: bool) -> Opening {
+        let app = AppIdentity::of_app("C:\\app.exe", None);
+        Opening {
+            app,
+            name: "App".into(),
+            path: None,
+            since: Instant::now(),
+            used: (Instant::now(), None),
+            known: vec![1, 2],
+            front_before: Some(1),
+            awaited,
+        }
+    }
+
+    fn own(window: isize) -> Candidate {
+        Candidate { window, is_apps: true }
+    }
+
+    fn others(window: isize) -> Candidate {
+        Candidate { window, is_apps: false }
+    }
+
+    #[test]
+    fn an_opened_apps_new_window_is_shown_at_once() {
+        let windows = [others(4), own(3), own(1)];
+        assert_eq!(opening(true).pick(&windows, Some(4), None, Duration::ZERO), Some(3), "another app's came forward");
+    }
+
+    #[test]
+    fn an_opened_app_shows_the_window_it_had_already() {
+        let windows = [own(1), own(2)];
+        assert_eq!(opening(true).pick(&windows, Some(1), None, Duration::ZERO), None, "a new one may come");
+        assert_eq!(opening(true).pick(&windows, Some(1), None, NEW_WINDOW), Some(1), "in front all along");
+        assert_eq!(opening(true).pick(&windows, Some(2), None, Duration::ZERO), Some(2), "it came forward");
+    }
+
+    #[test]
+    fn a_window_of_another_program_is_shown_only_once_the_app_had_its_time() {
+        let windows = [others(3), others(1)];
+        assert_eq!(opening(true).pick(&windows, Some(3), None, Duration::ZERO), None);
+        assert_eq!(opening(true).pick(&windows, Some(3), None, NEW_WINDOW), Some(3));
+        assert_eq!(opening(true).pick(&windows, Some(1), None, NEW_WINDOW), None, "in front before the app was opened");
+    }
+
+    #[test]
+    fn the_window_after_the_one_to_sign_in_with_is_shown_too() {
+        let main = [own(4), others(1)];
+        assert_eq!(opening(false).pick(&main, Some(1), Some(3), Duration::ZERO), Some(4), "the first one is gone");
+        let both = [own(2), own(4)];
+        assert_eq!(opening(false).pick(&both, Some(2), Some(2), Duration::ZERO), None, "one more behind it");
+        assert_eq!(opening(false).pick(&both, Some(4), Some(2), Duration::ZERO), Some(4), "one more in front");
+        assert_eq!(opening(false).pick(&[others(4)], Some(4), None, Duration::ZERO), None, "another app's");
+    }
+
+    #[test]
+    fn an_app_that_runs_and_does_nothing_is_at_rest() {
+        let used = |millis| Some(Duration::from_millis(millis));
+        assert!(is_at_rest(used(900), used(915)));
+        assert!(!is_at_rest(used(900), used(1400)), "still starting");
+        assert!(!is_at_rest(None, used(15)), "it just started");
+        assert!(!is_at_rest(used(900), used(200)), "one of its processes ended");
+        assert!(!is_at_rest(None, None), "it doesn't run");
+    }
+
+    /// Opens apps on the PC's desktop, so it runs only when asked: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn an_app_is_shown_again_while_in_front() {
+        let _com = Com::single_threaded();
+        let settings = "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+        for path in [settings, "shell:AppsFolder\\Microsoft.Windows.Explorer"] {
+            let before = launcher::app_windows();
+            let mut worker = worker();
+            worker.stage = crate::capture::primary_stage().expect("a monitor");
+            worker.mode = DisplayMode::Extended;
+            for time in ["first", "again"] {
+                worker.placed = None;
+                worker.open(path);
+                while worker.opening.as_ref().is_some_and(|opening| opening.awaited) {
+                    std::thread::sleep(POLL);
+                    worker.follow_opening();
+                }
+                let waited = worker.opening.as_ref().map(|opening| opening.since.elapsed());
+                println!("{path} {time}: {waited:?}");
+                assert!(worker.placed.is_some(), "{path} {time}: no window");
+            }
+            let shown = HWND(worker.placed.unwrap() as *mut _);
+            if !before.contains(&shown) {
+                assert!(close(shown, true));
+            }
+        }
     }
 }

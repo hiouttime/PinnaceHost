@@ -1,6 +1,6 @@
 //! Unlocking the host from this device: its lock screen, its authentication prompts, and the password kept for both.
 
-use crate::codec::{HostUser, UnlockFailure};
+use crate::codec::{AuthPrompt, HostUser, UnlockFailure};
 
 /// Where typing a password into the host's lock screen stands.
 #[derive(Debug, Clone, PartialEq, Eq, Default, uniffi::Enum)]
@@ -12,19 +12,12 @@ pub enum UnlockStep {
     Failed { failure: UnlockFailure },
 }
 
-/// The host's authentication prompt: what it asks, and whether a pattern answers it.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthPrompt {
-    pub text: String,
-    pub pattern: bool,
-}
-
 /// Where answering the authentication prompt stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Enum)]
 pub enum PromptStep {
     #[default]
     Ready,
-    /// The host is checking the password and typing it.
+    /// The host is checking the password and typing it, or approving the prompt.
     Answering,
     /// The host turned the password down.
     WrongPassword,
@@ -87,16 +80,29 @@ impl Unlock {
         Some(password)
     }
 
-    /// The password to answer the prompt with, as `unlock`.
+    /// The password to answer the prompt with, as `unlock`. `None` for a prompt that only asks for a yes, so that it is
+    /// never given one.
     pub fn answer(&mut self, typed: Option<String>) -> Option<String> {
-        if self.state.prompt.is_none() || self.state.prompt_step == PromptStep::Answering {
-            return None;
-        }
+        self.asked()?.method?;
         let kept = typed.is_none();
         let password = typed.or_else(|| self.password.clone())?;
         self.answers_kept = kept;
         self.state.prompt_step = PromptStep::Answering;
         Some(password)
+    }
+
+    /// Whether the prompt is one to say yes to, which it then takes as said.
+    pub fn approve(&mut self) -> bool {
+        let approves = self.asked().is_some_and(|prompt| prompt.method.is_none());
+        if approves {
+            self.state.prompt_step = PromptStep::Answering;
+        }
+        approves
+    }
+
+    /// The prompt while it waits for an answer.
+    fn asked(&self) -> Option<&AuthPrompt> {
+        self.state.prompt.as_ref().filter(|_| self.state.prompt_step != PromptStep::Answering)
     }
 
     /// The host's screen locked, or unlocked without a `user`. Returns the typed password that unlocked it, to keep.
@@ -125,11 +131,10 @@ impl Unlock {
     pub fn fail(&mut self, failure: UnlockFailure) {
         let wrong = failure == UnlockFailure::WrongPassword;
         if self.state.prompt_step == PromptStep::Answering {
-            match failure {
-                UnlockFailure::WrongPassword => self.state.prompt_step = PromptStep::WrongPassword,
-                UnlockFailure::TooManyAttempts => self.state.prompt_step = PromptStep::TooManyAttempts,
-                UnlockFailure::PromptGone => self.show_prompt(None),
-            }
+            self.state.prompt_step = match failure {
+                UnlockFailure::WrongPassword => PromptStep::WrongPassword,
+                UnlockFailure::TooManyAttempts => PromptStep::TooManyAttempts,
+            };
             if wrong && self.answers_kept {
                 self.set_password(None);
             }
@@ -146,11 +151,17 @@ impl Unlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codec::UnlockMethod;
 
     fn locked(password: Option<&str>) -> Unlock {
         let mut unlock = Unlock::default();
         unlock.set_password(password.map(String::from));
-        let user = HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), pattern: false };
+        let user = HostUser {
+            name: "Ann".into(),
+            picture: None,
+            computer_name: "Studio".into(),
+            method: UnlockMethod::Password,
+        };
         assert_eq!(unlock.screen_lock(Some(user)), None);
         unlock
     }
@@ -181,13 +192,26 @@ mod tests {
     #[test]
     fn a_prompt_takes_the_failure_while_it_is_answered() {
         let mut unlock = locked(Some("old"));
-        unlock.show_prompt(Some(AuthPrompt { text: "Install?".into(), pattern: false }));
+        unlock.show_prompt(Some(AuthPrompt { text: "Install?".into(), method: Some(UnlockMethod::Password) }));
+        assert!(!unlock.approve(), "a yes is not what it asks for");
         assert_eq!(unlock.answer(Some("typo".into())).as_deref(), Some("typo"));
         unlock.fail(UnlockFailure::WrongPassword);
         assert_eq!(unlock.state.prompt_step, PromptStep::WrongPassword);
         assert_eq!(unlock.answer(None).as_deref(), Some("old"));
-        unlock.fail(UnlockFailure::PromptGone);
+        unlock.show_prompt(None);
         assert_eq!((unlock.state.prompt.as_ref(), unlock.state.prompt_step), (None, PromptStep::Ready));
         assert_eq!((unlock.state.rejections, &unlock.state.step), (0, &UnlockStep::Ready));
+    }
+
+    #[test]
+    fn a_prompt_that_asks_for_a_yes_is_given_no_password() {
+        let mut unlock = locked(Some("kept"));
+        assert!(!unlock.approve(), "nothing to approve");
+        unlock.show_prompt(Some(AuthPrompt { text: "Allow?".into(), method: None }));
+        assert_eq!((unlock.answer(None), unlock.answer(Some("typed".into()))), (None, None));
+        assert!(unlock.approve());
+        assert!(!unlock.approve(), "once");
+        unlock.show_prompt(None);
+        assert_eq!(unlock.state.prompt_step, PromptStep::Ready);
     }
 }

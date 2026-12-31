@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use pinnace_protocol::codec::{CgRect, Failure, LauncherContents, MenuBar, MenuSource, TextInputState, VideoCodec, WireRect};
+use pinnace_protocol::codec::{
+    AuthPrompt, CgRect, Failure, LauncherContents, MenuBar, MenuSource, TextInputState, UnlockMethod, VideoCodec,
+    WireRect,
+};
 use pinnace_protocol::trust::LoginPassword;
 use pinnace_protocol::video;
 use pinnace_host_common::{Cover, Packets};
@@ -121,24 +124,19 @@ pub struct TextInput {
 pub struct Owner {
     /// The name in the device's settings, or the system's own word for the owner where none is set.
     pub name: String,
-    /// Whether the credential is a pattern.
-    pub pattern: bool,
+    pub method: UnlockMethod,
 }
 
 impl Owner {
     fn read(body: &[u8]) -> Option<Self> {
         let [pattern, name @ ..] = body else { return None };
-        Some(Self { name: String::from_utf8_lossy(name).into_owned(), pattern: *pattern != 0 })
+        Some(Self { name: String::from_utf8_lossy(name).into_owned(), method: method(*pattern) })
     }
 }
 
-/// The prompt an app has up for the device's owner, while it is one the screen-lock credential answers.
-#[derive(Clone)]
-pub struct Prompt {
-    /// What it says.
-    pub text: String,
-    /// Whether that credential is a pattern.
-    pub pattern: bool,
+/// How the screen-lock credential is given, from whether it is a pattern.
+fn method(pattern: u8) -> UnlockMethod {
+    if pattern != 0 { UnlockMethod::Pattern } else { UnlockMethod::Password }
 }
 
 /// A shortcut of an app, such as a camera's selfie, as the device's launcher shows it when the app's icon is held.
@@ -173,7 +171,7 @@ pub struct Platform {
     text_input: watch::Sender<TextInput>,
     /// The app in front, by its number and name, neither with the home screen there.
     front: watch::Sender<MenuBar>,
-    prompt: watch::Sender<Option<Prompt>>,
+    prompt: watch::Sender<Option<AuthPrompt>>,
     /// Whether the device's motor runs.
     vibrating: watch::Sender<bool>,
     pictures: broadcast::Sender<Arc<Picture>>,
@@ -267,11 +265,12 @@ impl Platform {
         self.front.subscribe()
     }
 
-    pub fn prompt(&self) -> Option<Prompt> {
+    /// The prompt an app has up for the device's owner, while it is one the screen-lock credential answers.
+    pub fn prompt(&self) -> Option<AuthPrompt> {
         self.prompt.borrow().clone()
     }
 
-    pub fn subscribe_prompt(&self) -> watch::Receiver<Option<Prompt>> {
+    pub fn subscribe_prompt(&self) -> watch::Receiver<Option<AuthPrompt>> {
         self.prompt.subscribe()
     }
 
@@ -572,9 +571,9 @@ impl Platform {
             }
             PROMPT => {
                 let [up, pattern, text @ ..] = body else { return None };
-                self.prompt.send_replace((*up != 0).then(|| Prompt {
+                self.prompt.send_replace((*up != 0).then(|| AuthPrompt {
                     text: String::from_utf8_lossy(text).into_owned(),
-                    pattern: *pattern != 0,
+                    method: Some(method(*pattern)),
                 }));
             }
             VIBRATING => {

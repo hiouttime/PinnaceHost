@@ -45,7 +45,7 @@ impl Host {
     }
 
     fn host_user(&self, owner: Owner) -> HostUser {
-        HostUser { name: owner.name, picture: None, computer_name: self.computer_name.clone(), pattern: owner.pattern }
+        HostUser { name: owner.name, picture: None, computer_name: self.computer_name.clone(), method: owner.method }
     }
 }
 

@@ -7,7 +7,7 @@ use pinnace_host_common::agents::AgentReplySink;
 use pinnace_host_common::{Link, Start};
 use pinnace_protocol::codec::{
     AudioCodec, Blob, CaptureSource, ControlRequest, ControlResponse, DisplayMode, Failure, InputEvent, MenuRequest,
-    MenuSource, ReceiverReport, SessionOptions, SessionRole, StageRequest, StreamOptions, UnlockFailure, UnlockTarget,
+    MenuSource, ReceiverReport, SessionOptions, SessionRole, StageRequest, StreamOptions, UnlockTarget,
     VideoCodec,
 };
 
@@ -157,15 +157,13 @@ impl Session {
     }
 
     /// The lock screen takes the password only from the system service's process (`service`), which `hello` offers
-    /// `unlock` from; the screen unlocking is the answer, which the desktop tells. A UAC prompt shows as the rest of the
-    /// screen does, to be answered there.
+    /// `unlock` from; the screen unlocking is the answer, which the desktop tells. No prompt the phone is told of takes
+    /// a password: UAC's asks for a yes.
     fn unlock(&self, target: UnlockTarget, password: String) {
         let reply = self.link.reply.clone();
         let user = self.pc.locked_user();
         match target {
-            UnlockTarget::Prompt => {
-                reply.control(ControlResponse::UnlockFailed { reason: UnlockFailure::PromptGone });
-            }
+            UnlockTarget::Prompt => reply.control(ControlResponse::AuthPrompt { prompt: None }),
             UnlockTarget::Screen if user.is_some() && crate::system::is_agent() => {
                 let (trust, key) = (Arc::clone(&self.pc.common.trust), self.link.key.clone());
                 tokio::spawn(async move {
@@ -258,6 +256,7 @@ impl pinnace_host_common::Session for Session {
                 });
             }
             ControlRequest::Unlock { target, password } => self.unlock(target, password),
+            ControlRequest::ApprovePrompt {} => self.tell_desk(desk::Request::ApprovePrompt),
             request => self.link.reply.unserved(request),
         }
     }

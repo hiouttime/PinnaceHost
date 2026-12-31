@@ -23,8 +23,8 @@ use pinnace_protocol::codec::{
     AdmissionRequest, AdmissionResponse, AudioCodec, AuthenticationFailure, Blob, ClientCodeExchange, ClientInfo,
     CodeEnd, ControlRequest, ControlResponse, Controller, DeviceKind, DisplayMode, DisplayRequest, DisplaySize,
     DragItem, DragRequest, FileMessage, HOST_TRANSFERS, HostInfo, HostPlatform as Platform, HostUser, InputEvent,
-    Integer, LauncherContents, PairingAdvert, ReceiverReport, SessionOptions, SessionRole, StageRequest, StreamOptions, TunnelMessage, VideoCodec,
-    decode_blob, decode_file, decode_response, decode_video_header,
+    Integer, LauncherContents, PairingAdvert, ReceiverReport, SessionOptions, SessionRole, StageRequest, StreamOptions,
+    TunnelMessage, UnlockMethod, VideoCodec, decode_blob, decode_file, decode_response, decode_video_header,
 };
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -104,7 +104,7 @@ fn downloads() -> PathBuf {
 }
 
 fn user() -> HostUser {
-    HostUser { name: "tester".into(), picture: None, computer_name: "Test host".into(), pattern: false }
+    HostUser { name: "tester".into(), picture: None, computer_name: "Test host".into(), method: UnlockMethod::Password }
 }
 
 #[async_trait::async_trait]

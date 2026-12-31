@@ -103,6 +103,8 @@ pub enum ControlRequest {
     CopyFiles { names: Vec<String> },
     /// Carries files between the client's drag and the host's.
     Drag(DragRequest),
+    /// Answers the host's prompt that asks for no more than a yes, one without a method, with that.
+    ApprovePrompt {},
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -137,7 +139,8 @@ impl ControlRequest {
             | Self::CaptureFailed { .. }
             | Self::Porthole { .. }
             | Self::CopyFiles { .. }
-            | Self::Drag(_) => vec![Session],
+            | Self::Drag(_)
+            | Self::ApprovePrompt {} => vec![Session],
         }
     }
 
@@ -152,6 +155,7 @@ impl ControlRequest {
             | Self::SetPasteboard { .. }
             | Self::CopyFiles { .. }
             | Self::Drag(_)
+            | Self::ApprovePrompt {}
             | Self::Menu(MenuRequest::Press { .. } | MenuRequest::Fetch { source: MenuSource::Dock { .. } })
             | Self::TouchBar(TouchBarRequest::Press { .. } | TouchBarRequest::SetValue { .. })
             | Self::Agent(AgentCommand::Start { .. }) => true,
@@ -443,15 +447,12 @@ pub enum ControlResponse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         user: Option<HostUser>,
     },
-    /// The host's system authentication prompt the client can answer, or nil once it is gone.
+    /// The host's system authentication prompt the client can answer, or nil once it is gone, also when an answer to it
+    /// came too late.
     AuthPrompt {
         #[cfg_attr(feature = "uniffi", uniffi(default = None))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        text: Option<String>,
-        /// Whether the password that answers it is a pattern, as `HostUser.pattern` says.
-        #[cfg_attr(feature = "uniffi", uniffi(default = false))]
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        pattern: bool,
+        prompt: Option<AuthPrompt>,
     },
     /// `unlock` didn't type its password, so the screen or prompt remains as it was.
     UnlockFailed { reason: UnlockFailure },
@@ -655,6 +656,21 @@ pub enum AuthenticationFailure {
     PasswordBusy,
 }
 
+/// The host's system authentication prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[serde(deny_unknown_fields)]
+pub struct AuthPrompt {
+    /// What it says, in the host's own words, its lines joined by newlines. One that asks for a yes asks in the first.
+    pub text: String,
+    /// How the login password it asks for is given, with `ControlRequest.unlock`. One without asks for no more than a
+    /// yes, given with `ControlRequest.approvePrompt`, as a Windows administrator is asked. Escape closes either, as
+    /// its own Cancel does.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<UnlockMethod>,
+}
+
 /// What `ControlRequest.unlock` types its password into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -673,8 +689,6 @@ pub enum UnlockFailure {
     WrongPassword,
     /// Too many wrong passwords from this phone: this one wasn't checked, and the phone has to wait before the next.
     TooManyAttempts,
-    /// The target is the prompt, which is gone or shows no password field to type into; nothing was typed.
-    PromptGone,
 }
 
 /// Why the host couldn't do what a request asked, for the `…Failed` responses and `LauncherContents.notice`. It says
@@ -1048,11 +1062,19 @@ pub struct HostUser {
     pub picture: Option<Vec<u8>>,
     /// The host's name, as `HostInfo.computerName`, so the client can say whose password it asks for before `hello`.
     pub computer_name: String,
-    /// Whether the password is a pattern drawn over three rows of three dots. It is sent as the dots' digits in the
-    /// order they are drawn, 1 to 9 from the top left, row by row.
-    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub pattern: bool,
+    pub method: UnlockMethod,
+}
+
+/// How a host's login password is given.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum UnlockMethod {
+    /// It is typed.
+    #[default]
+    Password,
+    /// It is drawn over three rows of three dots, as on an Android device, and sent as the dots' digits in the order
+    /// they are drawn, 1 to 9 from the top left, row by row.
+    Pattern,
 }
 
 /// The frontmost app's menu bar: only the top-level titles. A menu's items are fetched when the phone opens it, so
@@ -1723,8 +1745,17 @@ mod tests {
         }
     }
 
+    fn prompt(text: &str, method: Option<UnlockMethod>) -> ControlResponse {
+        ControlResponse::AuthPrompt { prompt: Some(AuthPrompt { text: text.into(), method }) }
+    }
+
     fn user() -> HostUser {
-        HostUser { name: "Ada".into(), picture: Some(vec![0xFF, 0xD8, 0xFF]), computer_name: "Studio".into(), pattern: false }
+        HostUser {
+            name: "Ada".into(),
+            picture: Some(vec![0xFF, 0xD8, 0xFF]),
+            computer_name: "Studio".into(),
+            method: UnlockMethod::Password,
+        }
     }
 
     fn agent_item() -> AgentItem {
@@ -1953,6 +1984,7 @@ mod tests {
             }),
             ControlRequest::Drag(DragRequest::Drop { x: 0.5, y: 0.25 }),
             ControlRequest::Drag(DragRequest::Leave {}),
+            ControlRequest::ApprovePrompt {},
             ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason: CaptureFailure::Denied },
             ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason: CaptureFailure::Background },
             ControlRequest::CaptureFailed { source: CaptureSource::Camera, reason: CaptureFailure::Busy },
@@ -2160,14 +2192,14 @@ mod tests {
             },
             ControlResponse::TextInput { state: None, focused: false },
             ControlResponse::ScreenLock { user: Some(HostUser { picture: None, ..user() }) },
-            ControlResponse::ScreenLock { user: Some(HostUser { pattern: true, ..user() }) },
+            ControlResponse::ScreenLock { user: Some(HostUser { method: UnlockMethod::Pattern, ..user() }) },
             ControlResponse::ScreenLock { user: None },
-            ControlResponse::AuthPrompt { text: Some("“Safari”正在尝试自动填充密码。".into()), pattern: false },
-            ControlResponse::AuthPrompt { text: Some("Wallet".into()), pattern: true },
-            ControlResponse::AuthPrompt { text: None, pattern: false },
+            prompt("“Safari”正在尝试自动填充密码。", Some(UnlockMethod::Password)),
+            prompt("Wallet", Some(UnlockMethod::Pattern)),
+            prompt("字符映射表\n已验证的发布者: Microsoft Windows", None),
+            ControlResponse::AuthPrompt { prompt: None },
             ControlResponse::UnlockFailed { reason: UnlockFailure::WrongPassword },
             ControlResponse::UnlockFailed { reason: UnlockFailure::TooManyAttempts },
-            ControlResponse::UnlockFailed { reason: UnlockFailure::PromptGone },
             ControlResponse::Pasteboard { text: "Copied on the Mac".into() },
             ControlResponse::CaptureWanted {
                 camera: Some(CameraWant {

@@ -12,22 +12,22 @@ use windows::Security::Credentials::UI::{
     UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
 };
 use windows::Win32::Devices::BiometricFramework::{WinBioEnumBiometricUnits, WinBioFree};
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, PROCESS_CREATION_FLAGS, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DispatchMessageW, EnumWindows, GetForegroundWindow, GetSystemMetrics, IsWindowVisible, MSG,
+    CreateWindowExW, DispatchMessageW, GetForegroundWindow, GetSystemMetrics, IsWindowVisible, MSG,
     MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN, TranslateMessage,
     WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
-use windows::core::{BOOL, HSTRING, RuntimeType, factory, w};
+use windows::core::{HSTRING, RuntimeType, factory, w};
 use windows_future::{AsyncStatus, IAsyncOperation};
 
 use crate::i18n::{T, t};
-use crate::launcher::{class_name, is_cloaked, process_path, window_pid};
+use crate::launcher::{class_name, is_cloaked, process_path, top_windows, window_pid};
 use crate::{desk, input, system};
 
 /// The argument that makes a run of this program the one that asks (`ask`).
@@ -118,26 +118,13 @@ pub fn verify(pin: &str) -> Option<bool> {
 
 /// Windows Hello's prompt, if it shows.
 fn prompt() -> Option<HWND> {
-    unsafe extern "system" fn found(window: HWND, prompt: LPARAM) -> BOOL {
-        // SAFETY: `prompt` is the Option `prompt` passed, alive for the enumeration; the rest are plain queries.
-        unsafe {
-            if IsWindowVisible(window).as_bool()
-                && !is_cloaked(window)
-                && process_path(window_pid(window))
-                    .is_some_and(|path| path.to_lowercase().ends_with("\\system32\\credentialuibroker.exe"))
-            {
-                *(prompt.0 as *mut Option<HWND>) = Some(window);
-                return false.into();
-            }
-        }
-        true.into()
-    }
-    let mut prompt: Option<HWND> = None;
-    // SAFETY: the callback only touches `prompt`, which outlives the call.
-    unsafe {
-        let _ = EnumWindows(Some(found), LPARAM(&mut prompt as *mut Option<HWND> as isize));
-    }
-    prompt
+    top_windows().into_iter().find(|window| {
+        // SAFETY: a plain query.
+        unsafe { IsWindowVisible(*window) }.as_bool()
+            && !is_cloaked(*window)
+            && process_path(window_pid(*window))
+                .is_some_and(|path| path.to_lowercase().ends_with("\\system32\\credentialuibroker.exe"))
+    })
 }
 
 /// A window's class and program, for the log.

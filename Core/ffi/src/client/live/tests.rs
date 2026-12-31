@@ -1,6 +1,6 @@
 use std::task::{Context, Poll, Waker};
 
-use pinnace_protocol::codec::{CgRect, DeviceKind, HostPlatform, HostUser, LauncherContents, WireRect};
+use pinnace_protocol::codec::{CgRect, DeviceKind, HostPlatform, HostUser, LauncherContents, UnlockMethod, WireRect};
 
 use super::files::FileStage;
 use super::script::{HostScript, ScriptedHost};
@@ -52,7 +52,7 @@ impl HostScript for Ear {
 }
 
 fn user() -> HostUser {
-    HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), pattern: false }
+    HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method: UnlockMethod::Password }
 }
 
 #[async_trait::async_trait]

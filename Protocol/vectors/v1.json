@@ -57,7 +57,7 @@
   "frames": [
     {
       "channel": "control",
-      "frame": "010000002da100a100a7006653747564696f01000265302e312e3703820001048006a20063416e6e026653747564696f0880"
+      "frame": "010000002fa100a100a7006653747564696f01000265302e312e3703820001048006a30063416e6e026653747564696f03000880"
     },
     {
       "channel": "video",
@@ -435,6 +435,10 @@
       "direction": "request"
     },
     {
+      "cbor": "a116a0",
+      "direction": "request"
+    },
+    {
       "cbor": "a100a100a6006653747564696f01000265302e312e37038100048165636f6465780881a2006a73696d756c61746f72730101",
       "direction": "response"
     },
@@ -447,11 +451,11 @@
       "direction": "response"
     },
     {
-      "cbor": "a101a100a105a100a30063416e6e0142ffd8026653747564696f",
+      "cbor": "a101a100a105a100a40063416e6e0142ffd8026653747564696f0300",
       "direction": "response"
     },
     {
-      "cbor": "a101a100a105a100a30065506978656c0265506978656c03f5",
+      "cbor": "a101a100a105a100a30065506978656c0265506978656c0301",
       "direction": "response"
     },
     {
@@ -715,7 +719,7 @@
       "direction": "response"
     },
     {
-      "cbor": "a10ea100a20063416e6e026653747564696f",
+      "cbor": "a10ea100a30063416e6e026653747564696f0300",
       "direction": "response"
     },
     {
@@ -728,10 +732,6 @@
     },
     {
       "cbor": "a110a10001",
-      "direction": "response"
-    },
-    {
-      "cbor": "a110a10002",
       "direction": "response"
     },
     {
@@ -783,11 +783,15 @@
       "direction": "response"
     },
     {
-      "cbor": "a10fa100782de2809c536166617269e2809de6ada3e59ca8e5b09de8af95e887aae58aa8e5a1abe58585e5af86e7a081e38082",
+      "cbor": "a10fa100a200782de2809c536166617269e2809de6ada3e59ca8e5b09de8af95e887aae58aa8e5a1abe58585e5af86e7a081e380820100",
       "direction": "response"
     },
     {
-      "cbor": "a10fa2006657616c6c657401f5",
+      "cbor": "a10fa100a2006657616c6c65740101",
+      "direction": "response"
+    },
+    {
+      "cbor": "a10fa100a1007838e5ad97e7aca6e698a0e5b084e8a1a80ae5b7b2e9aa8ce8af81e79a84e58f91e5b883e880853a204d6963726f736f66742057696e646f7773",
       "direction": "response"
     },
     {

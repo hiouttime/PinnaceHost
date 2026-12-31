@@ -9,6 +9,7 @@ use pinnace_host_common::agents::{AgentReplySink, DefaultAgentPlatform};
 use pinnace_host_common::{Common, Link, Reply, Start, Surroundings, Trust, missing_icons};
 use pinnace_protocol::codec::{
     Blob, ControlResponse, Failure, HostFeature, HostInfo, HostPlatform, HostUser, SessionOptions, SessionRole,
+    UnlockMethod,
 };
 use tokio::sync::mpsc;
 use tokio::task::spawn_blocking;
@@ -44,7 +45,7 @@ impl Pc {
     /// changes as people sign in and out.
     pub fn signed_in_user(&self) -> HostUser {
         let name = if system::is_agent() { system::user_name() } else { self.user_name.clone() };
-        HostUser { name, picture: None, computer_name: self.computer_name.clone(), pattern: false }
+        HostUser { name, picture: None, computer_name: self.computer_name.clone(), method: UnlockMethod::Password }
     }
 
     pub fn locked_user(&self) -> Option<HostUser> {

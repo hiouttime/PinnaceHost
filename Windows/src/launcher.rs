@@ -9,27 +9,30 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use jpeg_encoder::{ColorType, Encoder};
 use pinnace_protocol::codec::{DockApp, LauncherApp, LauncherContents, LauncherWindow};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, SIZE};
+use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, RECT, SIZE};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
     DeleteDC, DeleteObject, GetDC, GetDIBits, GetObjectW, HALFTONE, HBITMAP, HDC, ReleaseDC, SRCCOPY, SelectObject,
     SetStretchBltMode, StretchBlt,
 };
-use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_Link_TargetParsingPath};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ};
+use windows::Win32::System::RemoteDesktop::{WTS_PROCESS_INFOW, WTSEnumerateProcessesW, WTSFreeMemory};
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentProcessId, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItemImageFactory, IShellLinkW,
+    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2, IShellItemImageFactory, IShellLinkW,
     KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY,
     SIGDN_PARENTRELATIVEPARSING, SIIGBF_ICONONLY, ShellLink,
 };
@@ -38,12 +41,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
     IsIconic, IsWindowVisible, WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, HSTRING, Interface, PWSTR};
+use windows::core::{BOOL, HSTRING, Interface, Owned, PWSTR};
+
+use crate::system::taken;
 
 /// An app's icon goes out at 160 × 160, as the Mac's.
 const ICON: i32 = 160;
 /// A window's preview is at most this wide or tall.
 const THUMBNAIL: i32 = 600;
+/// What the path of an entry of Start begins with; its AppUserModelID follows.
+const APPS_FOLDER: &str = "shell:AppsFolder\\";
 
 /// The launcher's lists, with `apps` as Start's (`crate::apps`). `scale` is the stage's, to give the windows' sizes in
 /// points.
@@ -55,12 +62,14 @@ pub fn contents(scale: f64, apps: Vec<LauncherApp>) -> LauncherContents {
 
 /// The windows a person switches between with Alt+Tab, front to back.
 pub fn app_windows() -> Vec<HWND> {
+    top_windows().into_iter().filter(|window| is_app_window(*window)).collect()
+}
+
+/// Every top-level window on the desktop this thread is attached to, front to back.
+pub fn top_windows() -> Vec<HWND> {
     unsafe extern "system" fn found(window: HWND, list: LPARAM) -> BOOL {
-        // SAFETY: `list` is the Vec `app_windows` passed, alive for the enumeration.
-        let list = unsafe { &mut *(list.0 as *mut Vec<HWND>) };
-        if is_app_window(window) {
-            list.push(window);
-        }
+        // SAFETY: `list` is the Vec `top_windows` passed, alive for the enumeration.
+        unsafe { (*(list.0 as *mut Vec<HWND>)).push(window) };
         true.into()
     }
     let mut list: Vec<HWND> = Vec::new();
@@ -143,18 +152,20 @@ fn normal_size(window: HWND) -> (i32, i32) {
     }
 }
 
+/// Process `pid`, to ask Windows about; closed as it drops.
+pub fn open_process(pid: u32) -> Option<Owned<HANDLE>> {
+    // SAFETY: nothing else closes the handle.
+    unsafe { Some(Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?)) }
+}
+
 /// The program a process runs.
 pub fn process_path(pid: u32) -> Option<String> {
-    // SAFETY: the handle is closed below; the buffer's length is passed in `size`.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buffer = [0u16; 1024];
-        let mut size = buffer.len() as u32;
-        let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size);
-        let _ = CloseHandle(process);
-        named.ok()?;
-        Some(String::from_utf16_lossy(&buffer[..size as usize]))
-    }
+    let process = open_process(pid)?;
+    let mut buffer = [0u16; 1024];
+    let mut size = buffer.len() as u32;
+    // SAFETY: the process is open; the buffer's length is passed in `size`.
+    unsafe { QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size) }.ok()?;
+    Some(String::from_utf16_lossy(&buffer[..size as usize]))
 }
 
 /// Whether `path` is ApplicationFrameHost, which frames Store apps' windows: the app's own process is another.
@@ -252,28 +263,95 @@ fn windows(scale: f64) -> Vec<LauncherWindow> {
         .collect()
 }
 
-/// An app as the taskbar knows it: a pin, or what an open window belongs to.
-struct TaskbarApp {
-    /// What opens it.
-    path: String,
-    name: String,
+/// What tells an app's windows from another's.
+pub struct AppIdentity {
     /// Its AppUserModelID, by which Windows gathers an app's windows under its button. Not every app has one.
     id: Option<String>,
     program: Option<String>,
 }
 
+impl AppIdentity {
+    /// The app `path` opens. `program` is what Start says it starts, for one of Start's.
+    pub fn of_app(path: &str, program: Option<String>) -> AppIdentity {
+        if let Some(entry) = path.strip_prefix(APPS_FOLDER) {
+            return AppIdentity { id: Some(entry.into()), program };
+        }
+        if path.to_lowercase().ends_with(".lnk") {
+            return AppIdentity::of_link(Path::new(path));
+        }
+        AppIdentity { id: None, program: Some(path.into()) }
+    }
+
+    fn of_link(path: &Path) -> AppIdentity {
+        let link = load_link(path);
+        AppIdentity {
+            id: link.as_ref().and_then(|link| app_id(&link.cast().ok()?)),
+            program: link.as_ref().and_then(link_target),
+        }
+    }
+
+    /// The app `window` belongs to, whose process `pid` runs `program` (`window_app`).
+    pub fn of_window(window: HWND, pid: u32, program: String) -> AppIdentity {
+        AppIdentity { id: window_app_id(window, pid, &program), program: Some(program) }
+    }
+
+    pub fn is_same_app(&self, other: &AppIdentity) -> bool {
+        same(&self.id, &other.id) || same(&self.program, &other.program)
+    }
+
+    /// The processor time the processes running its program have used, which tells an app still starting from one at
+    /// rest; `None` when none runs.
+    pub fn processor_time(&self) -> Option<Duration> {
+        self.program.as_ref()?;
+        let mut list: *mut WTS_PROCESS_INFOW = std::ptr::null_mut();
+        let mut count = 0u32;
+        // SAFETY: the call allocates `count` entries, copied before they are freed.
+        let pids: Vec<u32> = unsafe {
+            WTSEnumerateProcessesW(None, 0, 1, &mut list, &mut count).ok()?;
+            let processes = std::slice::from_raw_parts(list, count as usize);
+            let pids = processes.iter().map(|process| process.ProcessId).collect();
+            WTSFreeMemory(list.cast());
+            pids
+        };
+        let own = pids.into_iter().filter(|pid| same(&process_path(*pid), &self.program));
+        own.filter_map(process_time).reduce(|a, b| a + b)
+    }
+}
+
+/// The processor time process `pid` has used, in programs and in Windows itself.
+fn process_time(pid: u32) -> Option<Duration> {
+    let process = open_process(pid)?;
+    let (mut created, mut ended, mut kernel, mut user) = Default::default();
+    // SAFETY: the process is open; each time is written into one of its own.
+    unsafe { GetProcessTimes(*process, &mut created, &mut ended, &mut kernel, &mut user) }.ok()?;
+    // In units of 100 ns.
+    let time = |time: FILETIME| {
+        Duration::from_nanos(((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)) * 100)
+    };
+    Some(time(kernel) + time(user))
+}
+
+fn same(one: &Option<String>, other: &Option<String>) -> bool {
+    matches!((one, other), (Some(one), Some(other)) if one.to_lowercase() == other.to_lowercase())
+}
+
+/// An app as the taskbar knows it: a pin, or what an open window belongs to.
+struct TaskbarApp {
+    /// What opens it.
+    path: String,
+    name: String,
+    identity: AppIdentity,
+}
+
 /// The taskbar's apps: the pins, running or not, then those only running, by name.
 fn taskbar(pins: Vec<TaskbarApp>, mut open: Vec<TaskbarApp>) -> Vec<DockApp> {
-    fn same(one: &Option<String>, other: &Option<String>) -> bool {
-        matches!((one, other), (Some(one), Some(other)) if one.to_lowercase() == other.to_lowercase())
-    }
     open.sort_by_key(|app| app.name.to_lowercase());
     let mut bar: Vec<(TaskbarApp, bool)> = pins.into_iter().map(|pin| (pin, false)).collect();
     for app in open {
         let place = bar
             .iter()
-            .position(|(shown, _)| same(&shown.id, &app.id))
-            .or_else(|| bar.iter().position(|(shown, _)| same(&shown.program, &app.program)));
+            .position(|(shown, _)| same(&shown.identity.id, &app.identity.id))
+            .or_else(|| bar.iter().position(|(shown, _)| same(&shown.identity.program, &app.identity.program)));
         match place {
             Some(place) => bar[place].1 = true,
             None => bar.push((app, true)),
@@ -288,21 +366,20 @@ fn taskbar(pins: Vec<TaskbarApp>, mut open: Vec<TaskbarApp>) -> Vec<DockApp> {
 /// can't be started by its path.
 fn window_taskbar_app(window: &LauncherWindow, apps: &[LauncherApp]) -> Option<TaskbarApp> {
     let program = window.app_path.clone()?;
-    let id = window_app_id(HWND(window.id as usize as *mut _), window.pid as u32, &program);
-    let entry = id.as_ref().map(|id| format!("shell:appsfolder\\{}", id.to_lowercase()));
+    let identity = AppIdentity::of_window(HWND(window.id as usize as *mut _), window.pid as u32, program.clone());
+    let entry = identity.id.as_ref().map(|id| format!("{APPS_FOLDER}{id}").to_lowercase());
     let listed = apps.iter().find(|app| Some(app.path.to_lowercase()) == entry);
     Some(TaskbarApp {
-        path: listed.map_or_else(|| program.clone(), |app| app.path.clone()),
+        path: listed.map_or(program, |app| app.path.clone()),
         name: listed.map_or_else(|| window.app_name.clone(), |app| app.name.clone()),
-        id,
-        program: Some(program),
+        identity,
     })
 }
 
 /// The AppUserModelID of `window`: the one set on it, else its process's, which every Store app has.
 fn window_app_id(window: HWND, pid: u32, program: &str) -> Option<String> {
-    // SAFETY: queries on a window and a process that may be gone, which then answer nothing; the handle is closed here,
-    // and the buffer's length is passed in `length`.
+    // SAFETY: queries on a window that may be gone, which then answers nothing, and on an open process; the buffer's
+    // length is passed in `length`.
     unsafe {
         let set = SHGetPropertyStoreForWindow::<IPropertyStore>(window).ok().and_then(|store| app_id(&store));
         if set.is_some() {
@@ -312,11 +389,10 @@ fn window_app_id(window: HWND, pid: u32, program: &str) -> Option<String> {
         if program.to_lowercase().ends_with("\\explorer.exe") {
             return Some("Microsoft.Windows.Explorer".into());
         }
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let process = open_process(pid)?;
         let mut buffer = [0u16; 256];
         let mut length = buffer.len() as u32;
-        let answer = GetApplicationUserModelId(process, &mut length, Some(PWSTR(buffer.as_mut_ptr())));
-        let _ = CloseHandle(process);
+        let answer = GetApplicationUserModelId(*process, &mut length, Some(PWSTR(buffer.as_mut_ptr())));
         // The length counts the null at the end.
         answer.is_ok().then(|| String::from_utf16_lossy(&buffer[..(length as usize).saturating_sub(1)]))
     }
@@ -339,14 +415,10 @@ fn pins() -> Vec<TaskbarApp> {
         .collect();
     pins.sort();
     pins.into_iter()
-        .map(|path| {
-            let link = load_link(&path);
-            TaskbarApp {
-                name: path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default(),
-                id: link.as_ref().and_then(|link| app_id(&link.cast().ok()?)),
-                program: link.as_ref().and_then(link_target),
-                path: path.to_string_lossy().into_owned(),
-            }
+        .map(|path| TaskbarApp {
+            name: path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default(),
+            identity: AppIdentity::of_link(&path),
+            path: path.to_string_lossy().into_owned(),
         })
         .collect()
 }
@@ -370,13 +442,14 @@ fn link_target(link: &IShellLinkW) -> Option<String> {
 }
 
 fn display_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
-    // SAFETY: the shell allocates the name, freed here after it is copied.
-    unsafe {
-        let name = item.GetDisplayName(kind).ok()?;
-        let text = name.to_string().ok();
-        CoTaskMemFree(Some(name.0 as *const _));
-        text
-    }
+    // SAFETY: a COM call on an interface that lives for it.
+    unsafe { item.GetDisplayName(kind) }.ok().and_then(taken)
+}
+
+/// The program an entry of Start starts, which a Store app has none of.
+fn start_program(item: &IShellItem) -> Option<String> {
+    // SAFETY: a COM call on an interface that lives for it.
+    unsafe { item.cast::<IShellItem2>().ok()?.GetString(&PKEY_Link_TargetParsingPath) }.ok().and_then(taken)
 }
 
 /// What the shell calls whatever `path` opens, such as an app in Start or a shortcut.
@@ -386,9 +459,12 @@ pub fn shell_name(path: &str) -> Option<String> {
     display_name(&item, SIGDN_NORMALDISPLAY)
 }
 
+/// An app in Start, with the program it starts when it isn't a Store app.
+pub type StartApp = (LauncherApp, Option<String>);
+
 /// Every app in Start, sorted by name: what the Apps folder holds, Store apps included, without its documents and
 /// uninstallers. `SYSTEM` gets none: `crate::apps` asks as the person signed in.
-pub fn apps() -> windows::core::Result<Vec<LauncherApp>> {
+pub fn apps() -> windows::core::Result<Vec<StartApp>> {
     let mut apps = Vec::new();
     // SAFETY: COM calls on this thread's apartment; each item is released when dropped.
     unsafe {
@@ -418,10 +494,11 @@ pub fn apps() -> windows::core::Result<Vec<LauncherApp>> {
             } else {
                 name.clone()
             };
-            apps.push(LauncherApp { path: format!("shell:AppsFolder\\{parsing}"), name, file_name });
+            let program = start_program(&item);
+            apps.push((LauncherApp { path: format!("{APPS_FOLDER}{parsing}"), name, file_name }, program));
         }
     }
-    apps.sort_by_key(|app| app.name.to_lowercase());
+    apps.sort_by_key(|(app, _)| app.name.to_lowercase());
     Ok(apps)
 }
 
@@ -575,8 +652,7 @@ mod tests {
         let app = |name: &str, id: Option<&str>, program: Option<&str>| TaskbarApp {
             path: name.into(),
             name: name.into(),
-            id: id.map(Into::into),
-            program: program.map(Into::into),
+            identity: AppIdentity { id: id.map(Into::into), program: program.map(Into::into) },
         };
         let pins = vec![
             app("Edge", Some("MSEdge"), Some("C:\\Edge\\msedge.exe")),
@@ -596,6 +672,22 @@ mod tests {
     }
 
     #[test]
+    fn an_apps_windows_are_told_by_its_id_or_its_program() {
+        let window = |id: Option<&str>, program: &str| AppIdentity {
+            id: id.map(Into::into),
+            program: Some(program.into()),
+        };
+        let settings = AppIdentity::of_app("shell:AppsFolder\\Settings!App", None);
+        assert!(settings.is_same_app(&window(Some("settings!app"), "C:\\SystemSettings.exe")));
+        assert!(!settings.is_same_app(&window(None, "C:\\SearchHost.exe")));
+        let cursor = AppIdentity::of_app("shell:AppsFolder\\Anysphere.Cursor", Some("C:\\Cursor\\Cursor.exe".into()));
+        assert!(cursor.is_same_app(&window(None, "c:\\cursor\\cursor.exe")), "its windows don't say its ID");
+        let program = AppIdentity::of_app("C:\\paint.exe", None);
+        assert!(program.is_same_app(&window(Some("Paint"), "C:\\Paint.exe")));
+        assert!(!program.is_same_app(&settings), "neither says anything the other does");
+    }
+
+    #[test]
     fn premultiplied_pixels_come_out_straight() {
         let png = png(1, 1, &[64, 32, 16, 128]).unwrap();
         let decoder = png::Decoder::new(std::io::Cursor::new(png));
@@ -611,7 +703,9 @@ mod tests {
     fn the_launcher_lists_this_pc() {
         // SAFETY: COM for this test's thread.
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
-        let contents = contents(1.0, apps().expect("Start's apps"));
+        let (apps, programs): (Vec<_>, Vec<_>) = apps().expect("Start's apps").into_iter().unzip();
+        println!("{} of {} apps say their program", programs.iter().flatten().count(), programs.len());
+        let contents = contents(1.0, apps);
         println!("{} windows, {} on the taskbar, {} apps", contents.windows.len(), contents.dock.len(), contents.apps.len());
         for window in &contents.windows {
             println!("window {} {:?} {:?} {:?}", window.id, window.title, window.app_name, window.app_path);

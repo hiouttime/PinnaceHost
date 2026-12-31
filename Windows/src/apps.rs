@@ -9,18 +9,23 @@ use pinnace_protocol::codec::LauncherApp;
 use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
 
 use crate::hardware::Com;
+use crate::launcher::StartApp;
 use crate::{launcher, system};
 
 /// The argument that makes a run of this program the one that is asked (`serve`).
 pub const APPS: &str = "--apps";
 
 /// The apps as last listed.
-static LISTED: Mutex<Vec<LauncherApp>> = Mutex::new(Vec::new());
+static LISTED: Mutex<Vec<StartApp>> = Mutex::new(Vec::new());
 
-/// The apps as last listed, for what needs no new list: the launcher after a window closed, and the name of an app
-/// being opened.
+/// The apps as last listed, for the launcher after a window closed, which needs no new list.
 pub fn listed() -> Vec<LauncherApp> {
-    LISTED.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    LISTED.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(app, _)| app.clone()).collect()
+}
+
+/// The app `path` opens, when it was among those last listed.
+pub fn find(path: &str) -> Option<StartApp> {
+    LISTED.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(app, _)| app.path == path).cloned()
 }
 
 /// Who draws the icons: the run of this program as the person signed in, by its pipes, or this process itself.
@@ -28,20 +33,20 @@ pub struct Icons(Option<(PipeWriter, BufReader<PipeReader>)>);
 
 /// Every app in Start, sorted by name, and who draws their icons. Call on a thread with COM.
 pub fn list() -> (Vec<LauncherApp>, Icons) {
-    let listed = match system::is_agent() {
+    let answer = match system::is_agent() {
         true => ask_person(),
         false => launcher::apps().map(|apps| (apps, Icons(None))).map_err(Into::into),
     };
-    let (apps, icons) = listed.unwrap_or_else(|error| {
+    let (apps, icons) = answer.unwrap_or_else(|error| {
         log::warn!("Start's apps can't be listed: {error}");
         (vec![], Icons(None))
     });
-    *LISTED.lock().unwrap_or_else(PoisonError::into_inner) = apps.clone();
-    (apps, icons)
+    *LISTED.lock().unwrap_or_else(PoisonError::into_inner) = apps;
+    (listed(), icons)
 }
 
 /// Starts this program as the person signed in and takes its list.
-fn ask_person() -> anyhow::Result<(Vec<LauncherApp>, Icons)> {
+fn ask_person() -> anyhow::Result<(Vec<StartApp>, Icons)> {
     let (their_paths, paths) = pipe()?;
     let (answers, their_answers) = pipe()?;
     let program = std::env::current_exe()?;

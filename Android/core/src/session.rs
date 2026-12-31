@@ -10,9 +10,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use pinnace_host_common::agents::AgentReplySink;
 use pinnace_host_common::{Link, Media, Reply, Start, Tell};
 use pinnace_protocol::codec::{
-    AudioCodec, Blob, ControlRequest, ControlResponse, DisplayMode, DisplayRequest, DisplaySize, Failure, InputEvent,
-    Integer, MenuItem, MenuRequest, MenuSource, ReceiverReport, SessionOptions, SessionRole, StageRequest,
-    StageWindow, UnlockFailure, UnlockTarget, fits_pasteboard,
+    AudioCodec, Blob, ControlRequest, ControlResponse, DisplayMode, DisplayRequest, DisplaySize, Failure,
+    InputEvent, Integer, MenuItem, MenuRequest, MenuSource, ReceiverReport, SessionOptions, SessionRole, StageRequest,
+    StageWindow, UnlockTarget, fits_pasteboard,
 };
 use pinnace_protocol::rate::RateControl;
 use tokio::sync::broadcast;
@@ -395,7 +395,7 @@ impl Session {
     fn unlock(&self, password: String, target: UnlockTarget) {
         match target {
             UnlockTarget::Prompt if self.host.platform.prompt().is_none() => {
-                return self.link.reply.control(ControlResponse::UnlockFailed { reason: UnlockFailure::PromptGone });
+                return self.link.reply.control(ControlResponse::AuthPrompt { prompt: None });
             }
             UnlockTarget::Screen if !self.host.platform.locked() => {
                 return self.link.reply.control(ControlResponse::ScreenLock { user: None });
@@ -404,8 +404,8 @@ impl Session {
         }
         let (trust, platform, key) = (Arc::clone(&self.host.common.trust), self.platform(), self.link.key.clone());
         self.reply_later(async move {
-            let reason = match (trust.check_unlock(&key, password).await, target) {
-                (Err(reason), _) => reason,
+            Some(match (trust.check_unlock(&key, password).await, target) {
+                (Err(reason), _) => ControlResponse::UnlockFailed { reason },
                 (Ok(password), UnlockTarget::Screen) => {
                     platform.unlock(&password);
                     return None;
@@ -414,20 +414,16 @@ impl Session {
                     if platform.answer_prompt(&password).await {
                         return None;
                     }
-                    UnlockFailure::PromptGone
+                    ControlResponse::AuthPrompt { prompt: None }
                 }
-            };
-            Some(ControlResponse::UnlockFailed { reason })
+            })
         });
     }
 
     /// Tells the operating phone of the prompt it can answer, or that it is gone.
     fn tell_prompt(&self) {
         if self.operating {
-            let prompt = self.host.platform.prompt();
-            let pattern = prompt.as_ref().is_some_and(|prompt| prompt.pattern);
-            let text = prompt.map(|prompt| prompt.text);
-            self.link.reply.control(ControlResponse::AuthPrompt { text, pattern });
+            self.link.reply.control(ControlResponse::AuthPrompt { prompt: self.host.platform.prompt() });
         }
     }
 
