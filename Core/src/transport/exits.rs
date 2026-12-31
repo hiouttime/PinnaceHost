@@ -22,8 +22,8 @@ use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 use tokio::sync::watch;
 
 use super::link::{
-    AsSocket, bind_interface, changes, links, mark_screen_sharing, network_changed, reach_neighbour, routed_addresses,
-    routed_link,
+    AsSocket, bind_interface, changes, links, mark_screen_sharing, network_changed, network_of, reach_neighbour,
+    routed_addresses, routed_link,
 };
 use crate::interfaces::{self, Interface, index_of};
 
@@ -73,6 +73,8 @@ struct Known {
     /// Tells that the network changed since `read`, when it was last looked at.
     changes: watch::Receiver<()>,
     read: Option<Instant>,
+    /// What tells the network in use from another (`network_of`).
+    network: [Option<IpAddr>; 2],
     /// The addresses the system sends from, which change as a tunnel comes or goes.
     routed: [Option<IpAddr>; 2],
     /// The physical links the system's route leaves by, for IPv4 and IPv6.
@@ -89,6 +91,7 @@ impl Known {
         Self {
             changes,
             read: None,
+            network: Default::default(),
             routed: Default::default(),
             routed_links: Default::default(),
             physical: Default::default(),
@@ -106,6 +109,7 @@ fn known() -> MutexGuard<'static, Known> {
     if known.is_current() {
         return known;
     }
+    let told = !matches!(known.changes.has_changed(), Ok(false));
     // Before the reading, so that a change in the middle of it has the next caller read again.
     known.changes.mark_unchanged();
     let (all, routed) = (interfaces::all(), routed_addresses());
@@ -117,6 +121,13 @@ fn known() -> MutexGuard<'static, Known> {
     }
     known.routed = routed;
     known.routed_links = routed.map(|ip| routed_link(&all, ip?));
+    let network = network_of(links(&all, routed, false), routed[0]);
+    let before = std::mem::replace(&mut known.network, network);
+    // Nobody tells a Mac or Windows host, but Tailscale's sockets have the network read every 10 s anyway.
+    if known.read.is_some() && !told && before != network {
+        log::info!("The network in use changed from {before:?} to {network:?}; connecting afresh");
+        network_changed();
+    }
     known.read = Some(Instant::now());
     known
 }

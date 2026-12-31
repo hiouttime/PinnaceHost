@@ -33,6 +33,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::transport::link::{changes, watch_sleep};
 use crate::transport::{self, Answerer, Port, Reply, Sink};
 
 use control::{ControlSession, EndpointType, PeerInfo};
@@ -88,6 +89,13 @@ pub enum Error {
 /// `serde(default)` alone takes only the latter. Not for the lists where `null` means unchanged: those are `Option`s.
 fn null_as_empty<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(deserializer: D) -> Result<T, D::Error> {
     Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// What a control or DERP server answers, or an error when it takes too long, as one that went away never does.
+async fn answered<T>(answer: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    tokio::time::timeout(Duration::from_secs(30), answer)
+        .await
+        .unwrap_or_else(|_| Err(Error::Protocol("the server didn't answer in time".into())))
 }
 
 impl From<rustls::Error> for Error {
@@ -243,7 +251,10 @@ impl TailnetNode {
         let node = Self::new(persisted, udp)?;
         node.refresh_lan();
         let control = Arc::clone(&node);
-        node.lock_tasks().push(tokio::spawn(async move { control.run_control_loop().await }));
+        node.lock_tasks().extend([
+            tokio::spawn(async move { control.run_control_loop(changes()).await }),
+            tokio::spawn(watch_sleep()),
+        ]);
         Ok(node)
     }
 

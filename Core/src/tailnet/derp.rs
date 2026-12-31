@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::{Error, null_as_empty};
+use super::{Error, answered, null_as_empty};
 use super::keys::{PrivateKey, nacl_box_open, nacl_box_seal};
 use super::tls_http::{CertVerify, dial_stream, http1_upgrade};
 use crate::transport::link::changes;
@@ -177,7 +177,7 @@ async fn run_region(
             let (stream, preread) = dial_node(node).await?;
             handshake(stream, preread, node_key).await
         };
-        match connected.await {
+        match answered(connected).await {
             Ok((stream, rx_buf)) => {
                 let as_home = if *home.borrow() == region.region_id { " as home" } else { "" };
                 log::info!("Tailnet DERP {name}: connected to {host}{as_home}");

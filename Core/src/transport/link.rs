@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::LazyLock;
+use std::time::{Duration, SystemTime};
 
 /// A socket `bind_interface` can scope: a file descriptor on Unix, a `SOCKET` on Windows.
 #[cfg(unix)]
@@ -21,17 +22,44 @@ const ROUTE_PROBE_V4: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::ne
 const ROUTE_PROBE_V6: SocketAddr =
     SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::new(0x2400, 0x3200, 0, 0, 0, 0, 0, 1), 53, 0, 0));
 
-/// Poked when the platform says the network changed.
+/// Poked when the network changed: as the platform says, or else as `exits` reads it, or after a sleep.
 static CHANGED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
 
-/// Has everything that watches the network start anew on the one there is now, as the platform says it changed.
+/// Has everything that watches the network start anew on the one there is now.
 pub fn network_changed() {
     CHANGED.send_replace(());
 }
 
-/// Tells each time the platform says the network changed.
+/// Tells each time the network changed.
 pub(crate) fn changes() -> watch::Receiver<()> {
     CHANGED.subscribe()
+}
+
+/// Says that the network changed after the device slept or the app was suspended, which no platform tells. The network may
+/// look the same then, but the servers have hung up and the routers have forgotten our sockets.
+pub(crate) async fn watch_sleep() {
+    const BEAT: Duration = Duration::from_secs(1);
+    /// A shorter sleep leaves the connections be, as they mostly outlive it.
+    const SLEPT: Duration = Duration::from_secs(60);
+    loop {
+        // By the wall clock, which goes on through a sleep.
+        let seen = SystemTime::now();
+        tokio::time::sleep(BEAT).await;
+        let away = seen.elapsed().unwrap_or_default();
+        if away >= SLEPT {
+            log::info!("the core was suspended for {} s; connecting afresh", away.as_secs());
+            network_changed();
+        }
+    }
+}
+
+/// What tells the network in use from another: the address the system sends from, `routed`, and that of the link under
+/// it, as a tunnel's own is the same on any network. Behind a tunnel that link is taken to be a cable before Wi-Fi. The
+/// other `links` come and go without a change, such as Wi-Fi beside a cable. Only IPv4 counts, as IPv6 addresses are
+/// replaced every day on a network that stays.
+pub(super) fn network_of(links: Vec<Interface>, routed: Option<IpAddr>) -> [Option<IpAddr>; 2] {
+    let link = links.into_iter().min_by_key(|link| (Some(link.ip) != routed, link.medium, link.name.clone()));
+    [routed, link.map(|link| link.ip)]
 }
 
 /// Every address a peer can reach on the physical links in use (plus loopback when `include_loopback`), each once.
@@ -304,6 +332,22 @@ mod tests {
         assert_eq!(names(&links_of(mac.clone(), true)), ["en0"]);
         mac.iter_mut().filter(|link| link.name == "en1").for_each(|link| link.rate = 4000);
         assert_eq!(names(&links_of(mac, false)), ["en1", "en0"]);
+    }
+
+    #[test]
+    fn only_the_network_in_use_makes_a_change() {
+        let network = |gone: &str, routed: &str| {
+            let routed = [routed.parse().ok(), None];
+            let mut all = interfaces_of_a_mac();
+            all.retain(|link| link.name != gone);
+            network_of(links_of(in_use(all, routed), false), routed[0])
+        };
+        let (cable, wifi, tunnel) = ("192.168.31.254", "192.168.31.103", "198.18.0.1");
+        assert_eq!(network("en1", cable), network("", cable), "Wi-Fi goes beside a cable");
+        assert_eq!(network("en1", tunnel), network("", tunnel), "and behind a tunnel");
+        assert_ne!(network("en0", wifi), network("", cable), "the cable goes");
+        assert_ne!(network("en0", tunnel), network("", tunnel), "and behind a tunnel");
+        assert_ne!(network("", tunnel), network("", cable), "a tunnel comes");
     }
 
     #[test]

@@ -729,8 +729,9 @@ async fn a_dial_ends_the_pause_between_tries_at_the_control_server() {
     let control = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let url = format!("http://{}", control.local_addr().unwrap());
     let node = TailnetNode::new(TailnetState::new(Some(&url), "phone", ""), [vec![None], vec![None]]).unwrap();
-    let looping = Arc::clone(&node);
-    node.lock_tasks().push(tokio::spawn(async move { looping.run_control_loop().await }));
+    let network = watch::Sender::new(());
+    let (looping, changes) = (Arc::clone(&node), network.subscribe());
+    node.lock_tasks().push(tokio::spawn(async move { looping.run_control_loop(changes).await }));
     for _ in 0..2 {
         drop(control.accept().await.unwrap());
     }
@@ -741,6 +742,21 @@ async fn a_dial_ends_the_pause_between_tries_at_the_control_server() {
     let dial = tokio::spawn(async move { dialing.join(&paths, None, None, "tailnet").await });
     tokio::time::timeout(Duration::from_secs(1), control.accept()).await.expect("it tries at once").unwrap();
     dial.abort();
+    node.close();
+}
+
+#[tokio::test]
+async fn a_change_of_network_ends_a_wait_for_the_control_server() {
+    // A control server that takes the connection and never answers, as over a network that is gone.
+    let control = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let url = format!("http://{}", control.local_addr().unwrap());
+    let node = TailnetNode::new(TailnetState::new(Some(&url), "mac", ""), [vec![None], vec![None]]).unwrap();
+    let network = watch::Sender::new(());
+    let (looping, changes) = (Arc::clone(&node), network.subscribe());
+    node.lock_tasks().push(tokio::spawn(async move { looping.run_control_loop(changes).await }));
+    let _silent = control.accept().await.unwrap();
+    network.send_replace(());
+    tokio::time::timeout(Duration::from_secs(5), control.accept()).await.expect("it connects at once").unwrap();
     node.close();
 }
 
