@@ -7,6 +7,7 @@ import PinnaceHostKit
 final class HostAppDelegate: NSObject, NSApplicationDelegate {
   static var beforeQuit: (() -> Task<Void, Never>?)?
   static let remoteControlKey = "remoteControlEnabled"
+  static let hidesIconKey = "hidesMenuBarIcon"
 
   /// Schedules `terminate:` on the run loop so a caller inside a `@MainActor` `Task` or dispatch block doesn't wedge
   /// the main queue while `applicationShouldTerminate` waits for `beforeQuit`.
@@ -27,7 +28,10 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    statusBar = StatusBarController(model: model, permissions: permissions, updater: updater)
+    statusBar = StatusBarController(
+      model: model, permissions: permissions, updater: updater,
+      hidesItem: UserDefaults.standard.bool(forKey: Self.hidesIconKey)
+    )
     updater.start()
     // An update puts back a bundle without the flag, so an enabled app sets it again at each launch.
     if UserDefaults.standard.bool(forKey: Self.remoteControlKey) { hideFromApplications(true) }
@@ -48,15 +52,17 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     return true
   }
 
-  /// `pinnace-host://enable` and `pinnace-host://disable`, from another app's switch for remote control. Enabling opens
-  /// the app at login and hides it from Applications; disabling undoes both and quits.
+  /// `pinnace-host://enable`, `disable` and `open`, from another app's settings for remote control. Enabling opens the
+  /// app at login and hides it from Applications, and with `?icon=hidden` from the menu bar too; disabling undoes all of
+  /// it and quits. `open` shows the panel, the way to it while the icon is hidden.
   func application(_ application: NSApplication, open urls: [URL]) {
-    urls.compactMap { $0.host() }.forEach { command in
-      switch command {
-      case "enable": setRemoteControl(true)
+    urls.forEach { url in
+      switch url.host() {
+      case "enable": setRemoteControl(true, hidesIcon: url.query() == "icon=hidden")
       case "disable":
-        setRemoteControl(false)
+        setRemoteControl(false, hidesIcon: false)
         HostAppDelegate.quit()
+      case "open": statusBar?.showPanel()
       default: break
       }
     }
@@ -80,8 +86,10 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     return .terminateLater
   }
 
-  private func setRemoteControl(_ on: Bool) {
+  private func setRemoteControl(_ on: Bool, hidesIcon: Bool) {
     UserDefaults.standard.set(on, forKey: Self.remoteControlKey)
+    UserDefaults.standard.set(hidesIcon, forKey: Self.hidesIconKey)
+    statusBar?.hidesItem = hidesIcon
     permissions.setLaunchesAtLogin(on)
     hideFromApplications(on)
   }

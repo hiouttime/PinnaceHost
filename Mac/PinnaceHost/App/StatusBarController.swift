@@ -30,11 +30,17 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
   private let popover = NSPopover()
   private var outsideClickMonitor: Any?
   private var pollTask: Task<Void, Never>?
+  /// Keeps the status item out of the menu bar, except while its panel is open.
+  var hidesItem: Bool {
+    didSet { statusItem.isVisible = !hidesItem || popover.isShown }
+  }
 
-  init(model: HostModel, permissions: HostPermissions, updater: HostUpdater) {
+  init(model: HostModel, permissions: HostPermissions, updater: HostUpdater, hidesItem: Bool) {
     self.model = model
     self.permissions = permissions
+    self.hidesItem = hidesItem
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    statusItem.isVisible = !hidesItem
     super.init()
 
     let hosting = NSHostingController(
@@ -63,14 +69,22 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     }
   }
 
-  /// Opens the panel under the status item, as a click on it does.
+  /// Opens the panel under the status item, as a click on it does. A hidden item shows for as long as its panel does.
   func showPanel() {
     guard !popover.isShown, let button = statusItem.button else { return }
-    popover.animates = true
-    NSApp.activate()
-    popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-    popover.contentViewController?.view.window?.makeKey()
-    installOutsideClickMonitor()
+    Task {
+      if !statusItem.isVisible {
+        statusItem.isVisible = true
+        // It reaches its place in the menu bar in several steps, done within 60 ms, and a popover opened earlier fails or
+        // stays where the item was.
+        try? await Task.sleep(for: .milliseconds(200))
+      }
+      popover.animates = true
+      NSApp.activate()
+      popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+      popover.contentViewController?.view.window?.makeKey()
+      installOutsideClickMonitor()
+    }
   }
 
   func popoverWillShow(_ notification: Notification) {
@@ -104,6 +118,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     pollTask = nil
     panelState.isShown = false
     popover.animates = true
+    statusItem.isVisible = !hidesItem
     removeOutsideClickMonitor()
   }
 

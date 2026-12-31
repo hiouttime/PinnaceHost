@@ -49,6 +49,10 @@ struct PinnaceHostApp: App {
     .windowResizability(.contentSize)
     .windowStyle(.hiddenTitleBar)
     .restorationBehavior(.disabled)
-    .defaultLaunchBehavior(setupFinished && !setupResumes ? .suppressed : .presented)
+    .defaultLaunchBehavior(needsSetup ? .presented : .suppressed)
+    // SwiftUI opens a window for each `pinnace-host://` URL, which only the first launch wants.
+    .handlesExternalEvents(matching: needsSetup ? ["*"] : [])
   }
+
+  private var needsSetup: Bool { !setupFinished || setupResumes }
 }
