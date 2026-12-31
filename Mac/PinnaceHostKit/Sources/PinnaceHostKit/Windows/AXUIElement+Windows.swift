@@ -73,10 +73,18 @@ extension AXUIElement {
     ([element(kAXFocusedWindowAttribute)].compactMap { $0 } + (listed ?? windows)).first { $0.windowID == id }
   }
 
-  /// The focused or main window, or else any window, as long as it is a regular titled window rather than a panel.
-  var standardWindow: AXUIElement? {
-    let preferred = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].compactMap(element)
-    return (preferred + windows).first { $0.value(kAXSubroleAttribute) as? String == kAXStandardWindowSubrole }
+  /// The window an app shows for itself: the focused or main window, or else any window, as long as it is a regular
+  /// titled window rather than a panel. Without one it is the app's modal window, as the one Messages asks to sign in
+  /// with while it keeps its own hidden: the app shows nothing else until that is answered.
+  var ownWindow: AXUIElement? {
+    let candidates = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].compactMap(element) + windows
+    return candidates.first { $0.value(kAXSubroleAttribute) as? String == kAXStandardWindowSubrole }
+      ?? candidates.first(where: \.isModal)
+  }
+
+  /// Whether the window keeps its app's other windows from being used until it is answered.
+  var isModal: Bool {
+    value(kAXModalAttribute) as? Bool == true
   }
 
   func setFrame(_ frame: CGRect) {

@@ -8,8 +8,10 @@ public struct WindowPlacement: Sendable {
   public let windowID: CGWindowID
   /// Its frame outside full screen before it came; nil when it was there already.
   public let frame: CGRect?
-  let wasFullScreen: Bool
-  let wasMinimized: Bool
+  var wasFullScreen = false
+  var wasMinimized = false
+  /// Its app goes on, and shows a window of its own, only once this one is answered, as one asking to sign in.
+  public internal(set) var isModal = false
 }
 
 public enum LaunchError: Error, CustomStringConvertible {

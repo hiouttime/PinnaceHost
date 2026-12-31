@@ -218,16 +218,22 @@ final class StageWindows {
   }
 
   /// Tells the operating session when the shown window closes and nothing remains on the stage, for the phone to open
-  /// its launcher; when an earlier window is still on the stage underneath, it takes over instead.
+  /// its launcher; when an earlier window is still on the stage underneath, it takes over instead. After a modal window,
+  /// which its app may only order out once answered, the window its app goes on to show comes first.
   private func watchPlacements() {
     placementWatch?.cancel()
-    guard let windowID = placement?.windowID else { return placementWatch = nil }
+    guard let shown = placement else { return placementWatch = nil }
+    let id = shown.windowID
     placementWatch = Task {
-      for await event in WindowServer.events(watching: [windowID]) where event == .closed(windowID) {
-        guard placement?.windowID == windowID else { return }
+      for await event in WindowServer.events(watching: [id])
+      where event == .closed(id) || shown.isModal && event == .orderedOut(id) {
+        guard placement?.windowID == id else { return }
         placement = nil
         windowsAtPlacement = nil
         clearControls()
+        if shown.isModal, let next = await launcher.window(after: shown), placement == nil, launching == 0 {
+          await resume(window: next)
+        }
         await resumeUnderlyingWindow()
         return
       }
@@ -236,13 +242,18 @@ final class StageWindows {
 
   private func resumeUnderlyingWindow() async {
     while placement == nil, launching == 0, let underlying = kept.last(where: isOnStage) {
-      await show(window: underlying.windowID) { [self] response in
-        if case .stageWindow(.shown) = response { tellController(.stageWindow(.shown)) }
-      }
+      await resume(window: underlying.windowID)
       if placement == nil { kept.removeAll { $0.windowID == underlying.windowID } }
     }
     if placement == nil, launching == 0 {
       tellController(.stageWindow(.closed))
+    }
+  }
+
+  /// Puts window `id` on the stage in place of one that closed, telling the operating session only when it is shown.
+  private func resume(window id: CGWindowID) async {
+    await show(window: id) { [self] response in
+      if case .stageWindow(.shown) = response { tellController(.stageWindow(.shown)) }
     }
   }
 

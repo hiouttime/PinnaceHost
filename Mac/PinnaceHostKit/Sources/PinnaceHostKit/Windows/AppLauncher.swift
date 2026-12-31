@@ -45,33 +45,43 @@ public struct AppLauncher: Sendable {
     guard let app = AXUIElement.guestApplication(pid) else { throw .noWindow }
     let wasRunning = running.contains(pid)
     step(wasRunning ? "reopened" : "launched")
-    // An app can show its windows from a helper app it starts, as Steam shows all of them from Steam Helper, its Chromium
-    // browser process, and keeps a single 1×1 window itself.
-    let find = {
-      app.standardWindow ?? NSWorkspace.shared.runningApplications.lazy
-        .filter { $0.processIdentifier != pid && TargetApp.dockApp(of: $0)?.processIdentifier == pid }
-        .firstNonNil { AXUIElementCreateApplication($0.processIdentifier).standardWindow }
-    }
-    // Only events about every window come, as none is watched. A running app reopened brings back its windows, or opens
-    // one, within 0.4 s as logged, so 2 s is all one that does neither is waited for, as Parallels Desktop with its
-    // virtual machine suspended. The wait starts once the app runs: Steam updating itself took 30 s to open.
+    // A running app reopened brings back its windows, or opens one, within 0.4 s as logged, so 2 s is all one that does
+    // neither is waited for, as Parallels Desktop with its virtual machine suspended. The wait starts once the app runs:
+    // Steam updating itself took 30 s to open.
     let wait: Double = wasRunning ? 2 : 30
     // A cold launch can take many seconds before its first window, and a running app without windows opens one when
-    // reopened. Accessibility lists the window by the time the window server puts it on a Space, so it is looked for
-    // then, or when a Space changes, as reopening an app on another Space does, or when the app itself says a window
-    // came forward. An app without a Dock icon, as one in the status bar or in the background, opens no window by being
+    // reopened. An app without a Dock icon, as one in the status bar or in the background, opens no window by being
     // opened, so only one it already has open is shown.
     let hasDockIcon = opened.activationPolicy == .regular
-    let found = hasDockIcon
-      ? await check(find, on: WindowServer.events(for: wait).merged(withWindowNotificationsOf: pid))
-      : find()
-    guard let window = found else {
+    guard let window = hasDockIcon ? await ownWindow(ofApp: pid, within: wait) : ownWindow(ofApp: pid) else {
       let why = hasDockIcon ? "in \(Int(wait)) s" : "having no Dock icon"
-      log.error("\(path, privacy: .public) showed no standard window, \(why, privacy: .public); AX lists \(app.windows.count) windows")
+      let listed = app.windows.map { $0.value(kAXSubroleAttribute) as? String ?? "no subrole" }.joined(separator: ", ")
+      log.error("\(path, privacy: .public) showed no window of its own, \(why, privacy: .public); AX lists [\(listed, privacy: .public)]")
       throw .noWindow
     }
-    step("standard window of pid \(window.processIdentifier) found")
+    step("\(window.isModal ? "modal" : "standard") window of pid \(window.processIdentifier) found")
     return try await place(window, in: room, fills: fills, step: step)
+  }
+
+  /// The window the app of `modal` shows within 2 s of that one closing, as its main window once signed in.
+  @concurrent
+  public func window(after modal: WindowPlacement) async -> CGWindowID? {
+    await ownWindow(ofApp: modal.processIdentifier, within: 2)?.windowID
+  }
+
+  /// The window app `pid` shows for itself, waited for up to `seconds`. Accessibility lists it by the time the window
+  /// server puts it on a Space, so it is looked for then, or when a Space changes, as reopening an app on another Space
+  /// does, or when the app itself says a window came forward. Only events about every window come, as none is watched.
+  private func ownWindow(ofApp pid: pid_t, within seconds: Double) async -> AXUIElement? {
+    await check({ ownWindow(ofApp: pid) }, on: WindowServer.events(for: seconds).merged(withWindowNotificationsOf: pid))
+  }
+
+  /// The window app `pid` shows for itself now. An app can show its windows from a helper app it starts, as Steam shows
+  /// all of them from Steam Helper, its Chromium browser process, and keeps a single 1×1 window itself.
+  private func ownWindow(ofApp pid: pid_t) -> AXUIElement? {
+    AXUIElementCreateApplication(pid).ownWindow ?? NSWorkspace.shared.runningApplications.lazy
+      .filter { $0.processIdentifier != pid && TargetApp.dockApp(of: $0)?.processIdentifier == pid }
+      .firstNonNil { AXUIElementCreateApplication($0.processIdentifier).ownWindow }
   }
 
   /// Puts window `id` in the area `room` gives for it, like `open(appAt:in:fills:)`.
@@ -166,7 +176,7 @@ public struct AppLauncher: Sendable {
     let subrole = window.value(kAXSubroleAttribute) as? String ?? ""
     let identifier = window.value(kAXIdentifierAttribute) as? String
     // Modeless open/save panels (`NSOpenPanel.begin`) report `AXStandardWindow`, though they are transient dialogs.
-    let isDialogPanel = window.value(kAXModalAttribute) as? Bool == true
+    let isDialogPanel = window.isModal
       || identifier == "open-panel" || identifier == "save-panel"
       || (window.element(kAXCancelButtonAttribute) != nil && window.element(kAXFullScreenButtonAttribute) == nil)
     let kind: FocusedWindow.Kind = if role == kAXSheetRole || subrole.isEmpty || subrole == "AXSheet" || subrole == kAXUnknownSubrole {
@@ -223,7 +233,7 @@ public struct AppLauncher: Sendable {
       AXUIElementSetMessagingTimeout(app, 1)
       let listed = Set((app.answeringWindows ?? []).compactMap(\.windowID))
       return windows.filter { listed.contains($0.id) }.map {
-        WindowPlacement(processIdentifier: owner, windowID: $0.id, frame: nil, wasFullScreen: false, wasMinimized: false)
+        WindowPlacement(processIdentifier: owner, windowID: $0.id, frame: nil)
       }
     }
   }
@@ -286,7 +296,7 @@ public struct AppLauncher: Sendable {
       app.set(kAXFrontmostAttribute, true as CFBoolean)
       step("window \(windowID) already here, raised")
       return WindowPlacement(
-        processIdentifier: processIdentifier, windowID: windowID, frame: nil, wasFullScreen: false, wasMinimized: false
+        processIdentifier: processIdentifier, windowID: windowID, frame: nil, isModal: window.isModal
       )
     }
 
@@ -304,7 +314,7 @@ public struct AppLauncher: Sendable {
     }
     let placement = WindowPlacement(
       processIdentifier: processIdentifier, windowID: windowID, frame: window.frame, wasFullScreen: wasFullScreen,
-      wasMinimized: wasMinimized
+      wasMinimized: wasMinimized, isModal: window.isModal
     )
 
     // Size, position, then size again: a window larger than its old display is clamped on the way over.
