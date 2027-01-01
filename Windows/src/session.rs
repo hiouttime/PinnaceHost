@@ -82,7 +82,7 @@ impl Session {
         log::info!("Client {} gets {:?} from {}", link.id, video.codec, video.encoder);
         let rate = fps(&stream).clamp(30, 240) as u32;
         let Joined { stage, fixed, mode, controller } = Arc::clone(&pc.hub)
-            .join(&link, display, rate, role == SessionRole::Control)
+            .join(&link, display, video.most_pixels(), rate, role == SessionRole::Control)
             .await
             .map_err(|detail| Failure::Other { detail })?;
         let start = Start {
@@ -220,7 +220,7 @@ impl pinnace_host_common::Session for Session {
             // Every device hears the new stage; the PC's own monitor keeps its size, and the one asking hears it as it is.
             ControlRequest::ResizeDisplay(request) => {
                 let rate = fps(&self.options).clamp(30, 240) as u32;
-                if let Some(stage) = self.pc.hub.resize(self.link.id, request, rate) {
+                if let Some(stage) = self.pc.hub.resize(self.link.id, request, self.video.most_pixels(), rate) {
                     self.link.reply.control(ControlResponse::Display(stage.points()));
                 }
             }

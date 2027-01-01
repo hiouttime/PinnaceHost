@@ -2,10 +2,10 @@
 //! (an Indirect Display Driver; Windows has no API of its own for one). The operating session's stage is this display:
 //! its pictures are streamed, windows shown from the launcher are moved onto it, and it goes away with the session.
 //!
-//! The display is the phone's points in pixels, twice over where the phone shows more than 1.25 pixels a point
-//! (`pixels_per_point`), and Windows scales it as near 200 % or 100 % to match as it lets a display of that size be
-//! scaled, so the phone gets a display of its own shape with text as large as Windows allows, drawn no finer than the
-//! phone shows it.
+//! The display is the phone's points in pixels, twice over where the phone shows more than 1.25 pixels a point, or
+//! once and a half or once where the encoder takes no more (`scaling`), and Windows scales it as near that as it lets a
+//! display of that size be scaled, so the phone gets a display of its own shape with text as large as Windows allows,
+//! drawn no finer than the phone shows it.
 //!
 //! Mirrored (`DisplayMode::FullScreen`), it is the PC's primary monitor, the only one Windows gives the desktop's icons
 //! and the taskbar's clock and tray (`set_primary`); otherwise the PC's own is.
@@ -371,7 +371,7 @@ pub struct VirtualDisplay {
     /// of them comes or goes, which `settle` undoes.
     source: (LUID, u32),
     mode: (u32, u32, u32),
-    /// The place in `SCALES` of the scaling it is made at: 100 % or 200 %, as many pixels a point as it has.
+    /// The place in `SCALES` of the scaling it is made at, as many pixels a point as it has.
     scale: i32,
     /// Windows wouldn't change the primary monitor, which is tried again each look and logged once.
     refused: bool,
@@ -381,12 +381,12 @@ pub struct VirtualDisplay {
 }
 
 impl VirtualDisplay {
-    /// Makes a display for a phone of `points`, `pixels_per_point` (1 or 2) of them, at `fps`, as monitor `slot` (0 or
-    /// 1) of the two this host has, the PC's primary one when `primary`. Slow: Windows takes a second or two to show it.
-    /// Call off the async threads.
+    /// Makes a display for a phone of `points`, scaled at `scaling` percent, one of `SCALES`, at `fps`, as monitor `slot`
+    /// (0 or 1) of the two this host has, the PC's primary one when `primary`. Slow: Windows takes a second or two to
+    /// show it. Call off the async threads.
     pub fn create(
         points: DisplaySize,
-        pixels_per_point: u32,
+        scaling: u32,
         fps: u32,
         slot: usize,
         primary: bool,
@@ -400,10 +400,7 @@ impl VirtualDisplay {
         let claim = Claim::take()?;
         let driver = Arc::new(Driver::open()?);
         let monitor = MONITORS[slot % MONITORS.len()];
-        // As even numbers, which every encoder takes. A phone says how big it is; a size past any phone's or tablet's
-        // is cut down, not asked of the driver.
-        let width = ((points.width.0.clamp(320, MAX_POINTS) as u32) * pixels_per_point + 1) & !1;
-        let height = ((points.height.0.clamp(320, MAX_POINTS) as u32) * pixels_per_point + 1) & !1;
+        let (width, height) = pixels(points, scaling);
         let mut params = AddParams {
             width,
             height,
@@ -436,8 +433,7 @@ impl VirtualDisplay {
             name: String::new(),
             source: (LUID::default(), 0),
             mode: (width, height, params.refresh_rate),
-            // 200 % is the fifth step.
-            scale: if pixels_per_point == 2 { 4 } else { 0 },
+            scale: SCALES.iter().position(|scale| *scale == scaling).unwrap_or(0) as i32,
             refused: false,
             pinging,
             _claim: claim,
@@ -575,10 +571,21 @@ fn start_pinging(driver: Arc<Driver>, pinging: Arc<AtomicBool>) {
         .expect("a thread for the display's pings");
 }
 
-/// The pixels a point of the display for a phone that shows `scale` pixels a point of it: finer pixels than the phone
-/// shows would only be scaled away there.
-pub fn pixels_per_point(scale: f64) -> u32 {
-    if scale >= 1.25 { 2 } else { 1 }
+/// The size of a display of `points` at `scaling` percent, in even numbers, which every encoder takes. A phone says how
+/// big it is; a size past any phone's or tablet's is cut down, not asked of the driver.
+fn pixels(points: DisplaySize, scaling: u32) -> (u32, u32) {
+    let side = |points: i64| ((points.clamp(320, MAX_POINTS) as u32) * scaling / 100 + 1) & !1;
+    (side(points.width.0), side(points.height.0))
+}
+
+/// The percent a display is scaled at for a phone of `points` that shows `scale` pixels a point of it, and an encoder
+/// that takes at most `most_pixels`: finer pixels than either shows would only be drawn to be scaled away.
+pub fn scaling(points: DisplaySize, scale: f64, most_pixels: u64) -> u32 {
+    let fits = |scaling: &u32| {
+        let (width, height) = pixels(points, *scaling);
+        u64::from(width) * u64::from(height) <= most_pixels
+    };
+    if scale < 1.25 { 100 } else { [200, 150].into_iter().find(fits).unwrap_or(100) }
 }
 
 /// The displays on the desktop: which source each shows, and the modes and places of both.
@@ -754,6 +761,22 @@ mod tests {
     const WIDE: DisplaySize = DisplaySize { width: Integer(1180), height: Integer(820) };
     const TALL: DisplaySize = DisplaySize { width: Integer(393), height: Integer(852) };
 
+    #[test]
+    fn a_display_has_no_more_pixels_than_the_phone_shows_and_the_encoder_takes() {
+        const SOFTWARE: u64 = crate::software::MAX_PIXELS;
+        let laptop = DisplaySize { width: Integer(1600), height: Integer(1000) };
+        for (points, scale, most_pixels, expected, size) in [
+            (TALL, 3.0, SOFTWARE, 200, (786, 1704)),
+            (WIDE, 2.0, SOFTWARE, 150, (1770, 1230)),
+            (laptop, 2.0, SOFTWARE, 100, (1600, 1000)),
+            (laptop, 2.0, u64::MAX, 200, (3200, 2000)),
+            (TALL, 1.0, u64::MAX, 100, (394, 852)),
+        ] {
+            assert_eq!(scaling(points, scale, most_pixels), expected, "{points:?} at {scale}");
+            assert_eq!(pixels(points, expected), size);
+        }
+    }
+
     /// In physical pixels, with the log on.
     fn run_as_the_host() {
         // SAFETY: before any window or monitor query of the test.
@@ -775,10 +798,10 @@ mod tests {
     #[ignore]
     fn a_display_of_the_phones_shape_comes_and_goes() {
         run_as_the_host();
-        let display = VirtualDisplay::create(WIDE, 2, 60, 0, false).expect("a display");
+        let display = VirtualDisplay::create(WIDE, 200, 60, 0, false).expect("a display");
         assert_eq!((display.stage().width, display.stage().height), (2360, 1640));
         // The phone turns: the other slot's display, in the other shape, comes before this one goes.
-        let turned = VirtualDisplay::create(TALL, 2, 60, 1, false).expect("a turned display");
+        let turned = VirtualDisplay::create(TALL, 200, 60, 1, false).expect("a turned display");
         println!("{:?} then {:?}", display.stage(), turned.stage());
         assert_eq!((turned.stage().width, turned.stage().height), (786, 1704));
         let wide_left = display.stage().left;
@@ -814,7 +837,7 @@ mod tests {
         // Another test's display may still be going.
         std::thread::sleep(Duration::from_secs(2));
         let before = capture::stages();
-        let mut display = VirtualDisplay::create(WIDE, 2, 60, 0, true).expect("a display");
+        let mut display = VirtualDisplay::create(WIDE, 200, 60, 0, true).expect("a display");
         assert_eq!((display.stage().left, display.stage().top), (0, 0), "at once");
         assert_eq!(place(&display, "mirrored"), (0, 0));
         assert_ne!(own_origin(), (0, 0));
@@ -824,7 +847,7 @@ mod tests {
         display.settle(true);
         assert_eq!(place(&display, "mirrored again"), (0, 0));
         // The phone turns: the display that takes over is the primary one, and stays it once this one goes.
-        let mut turned = VirtualDisplay::create(TALL, 2, 60, 1, true).expect("a turned display");
+        let mut turned = VirtualDisplay::create(TALL, 200, 60, 1, true).expect("a turned display");
         assert_eq!(place(&turned, "turned"), (0, 0));
         drop(display);
         std::thread::sleep(Duration::from_secs(1));

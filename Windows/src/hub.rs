@@ -32,7 +32,7 @@ use windows::core::PWSTR;
 use crate::capture::{self, Stage};
 use crate::session::Event;
 use crate::system::{last_input, screen_locked};
-use crate::vdisplay::{VirtualDisplay, pixels_per_point};
+use crate::vdisplay::{VirtualDisplay, scaling};
 
 /// How long the stage of the last session to end is kept for its phone to come back to.
 const SPARE_TIME: Duration = Duration::from_secs(5);
@@ -60,8 +60,8 @@ struct Spare {
 #[derive(Default)]
 struct Inner {
     viewers: Viewers<Event>,
-    /// The phone's own display the stage is, and the points and pixels a point it was made for. None when the stage is
-    /// the PC's own monitor.
+    /// The phone's own display the stage is, and the points and scaling it was made for. None when the stage is the PC's
+    /// own monitor.
     display: Option<VirtualDisplay>,
     shape: Option<(DisplaySize, u32)>,
     /// Which of the two displays (`VirtualDisplay::create`) it is.
@@ -69,9 +69,9 @@ struct Inner {
     stage: Option<Stage>,
     /// How the phones show the stage, as the operating one asked: there whenever the stage is.
     mode: Option<DisplayMode>,
-    /// A display being made anew in another shape, and the display asked for since.
+    /// A display being made anew in another shape, and the display asked for since (`Hub::resize`).
     resizing: bool,
-    next: Option<DisplayRequest>,
+    next: Option<(DisplayRequest, u64)>,
     spare: Option<Spare>,
     /// Counts the stages put by as spares, so a spare's release timer knows its own.
     generation: u64,
@@ -141,12 +141,14 @@ impl Hub {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Shows the session of `link` the stage, making it first, or taking back the spare. With `operate`, the session operates
-    /// the PC from now on, and the one that did watches. `Err` when there is no screen to show.
+    /// Shows the session of `link` the stage, making it first, with at most `most_pixels` where the phone's shape allows,
+    /// or taking back the spare. With `operate`, the session operates the PC from now on, and the one that did watches.
+    /// `Err` when there is no screen to show.
     pub async fn join(
         self: &Arc<Self>,
         link: &Link<Event>,
         request: DisplayRequest,
+        most_pixels: u64,
         fps: u32,
         operate: bool,
     ) -> Result<Joined, String> {
@@ -173,7 +175,7 @@ impl Hub {
         if self.inner().stage.is_none() {
             let spare = self.inner().spare.take();
             let hub = Arc::clone(self);
-            let shape = (request.size, pixels_per_point(request.scale));
+            let shape = (request.size, scaling(request.size, request.scale, most_pixels));
             let made = tokio::task::spawn_blocking(move || hub.make_stage(spare, shape, request.mode, fps))
                 .await
                 .map_err(|error| error.to_string())?;
@@ -202,7 +204,7 @@ impl Hub {
         Ok(Joined { stage, fixed: inner.display.is_none(), mode, controller })
     }
 
-    /// The stage for a phone of `shape`, its points and pixels a point: the spare when it has that shape, else a display
+    /// The stage for a phone of `shape`, its points and scaling: the spare when it has that shape, else a display
     /// made for it, else the PC's own monitor. Slow: off the async threads.
     fn make_stage(
         &self,
@@ -368,13 +370,13 @@ impl Hub {
     /// Shows the stage as `request` asks, as the operating phone does when it turns or changes how it shows the PC; the
     /// PC's own monitor stays as it is. Every session hears the new stage; the asking one hears `display` even when
     /// nothing changes.
-    pub fn resize(self: &Arc<Self>, id: u64, request: DisplayRequest, fps: u32) -> Option<Stage> {
+    pub fn resize(self: &Arc<Self>, id: u64, request: DisplayRequest, most_pixels: u64, fps: u32) -> Option<Stage> {
         let mut inner = self.inner();
         if inner.viewers.operating_id() != Some(id) || inner.display.is_none() {
             return inner.stage;
         }
         if inner.resizing {
-            inner.next = Some(request);
+            inner.next = Some((request, most_pixels));
             return None;
         }
         if let (Some(stage), false) = (inner.stage, inner.mode == Some(request.mode)) {
@@ -384,7 +386,7 @@ impl Hub {
                 viewer.tell.event(Event::Stage { stage, mode: request.mode, resized: false });
             }
         }
-        let shape = (request.size, pixels_per_point(request.scale));
+        let shape = (request.size, scaling(request.size, request.scale, most_pixels));
         if inner.shape == Some(shape) {
             // Another mode may make another monitor the primary one, which moves the stage.
             let hub = Arc::clone(self);
@@ -441,9 +443,9 @@ impl Hub {
             // The phones went while it was made.
             _ => {}
         }
-        if let (Some(next), Some(controller)) = (inner.next.take(), inner.viewers.operating_id()) {
+        if let (Some((next, most_pixels)), Some(controller)) = (inner.next.take(), inner.viewers.operating_id()) {
             drop(inner);
-            let _ = self.resize(controller, next, fps);
+            let _ = self.resize(controller, next, most_pixels, fps);
         }
     }
 

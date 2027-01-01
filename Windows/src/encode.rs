@@ -208,6 +208,14 @@ pub struct Chosen {
     pub encoder: String,
 }
 
+impl Chosen {
+    /// The most pixels a display made for the session is to have: all that OpenH264 takes, as more would be drawn and
+    /// copied only to be scaled away. The GPU scales more down in no time.
+    pub fn most_pixels(&self) -> u64 {
+        if self.software { software::MAX_PIXELS } else { u64::MAX }
+    }
+}
+
 /// The codec a session's video goes out in: the first the phone offers that this PC encodes. HEVC only through the GPU;
 /// H.264 through the GPU or else OpenH264, which `PINNACE_ENCODER=software` keeps to, as on a PC whose GPU has no
 /// encoder. Opens each GPU encoder it tries, briefly, so it takes a moment; call it off the session's own task.
