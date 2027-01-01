@@ -17,6 +17,7 @@ let package = Package(
   products: [
     .library(name: "PinnaceProtocol", targets: ["PinnaceProtocol"]),
     .library(name: "PinnaceCloudflare", targets: ["PinnaceCloudflare"]),
+    .library(name: "PinnaceSigning", targets: ["PinnaceSigning"]),
   ],
   dependencies: [
     .package(path: "../PinnaceCore"),
@@ -24,7 +25,7 @@ let package = Package(
   targets: [
     .target(
       name: "PinnaceProtocol",
-      dependencies: [.product(name: "PinnaceCore", package: "PinnaceCore")],
+      dependencies: ["PinnaceSigning", .product(name: "PinnaceCore", package: "PinnaceCore")],
       resources: [.process("Resources")],
       swiftSettings: swiftSettings
     ),
@@ -37,5 +38,7 @@ let package = Package(
       resources: [.process("Resources")],
       swiftSettings: swiftSettings
     ),
+    // What the app is signed for. On its own, so an app extension can read it without the core.
+    .target(name: "PinnaceSigning", swiftSettings: swiftSettings),
   ]
 )

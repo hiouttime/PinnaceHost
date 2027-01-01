@@ -4,7 +4,6 @@ import os
 import PinnaceCore
 import PinnaceHostKit
 import PinnaceProtocol
-import Security
 
 private let log = Logger.host("DeviceTrust")
 
@@ -31,10 +30,7 @@ final class DeviceTrust {
     self.identity = identity
     core = HostTrust.load(vault: SealedVault(), login: LoginWindow())
     // Read from the signature rather than written here, so the open-source host names no one's container.
-    let containers = SecTaskCreateFromSelf(nil).flatMap {
-      SecTaskCopyValueForEntitlement($0, "com.apple.developer.icloud-container-identifiers" as CFString, nil)
-    } as? [String]
-    account = containers?.first.map { container in
+    account = ICloudAccount.containers.first.map { container in
       ICloudAccount(container: container) {
         ICloudAccount.Device(
           key: identity.key(), role: .host, name: LocalMac.name, addresses: LocalMac.addresses, kind: .mac,

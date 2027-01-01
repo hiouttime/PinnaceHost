@@ -4,6 +4,7 @@ import Network
 import Observation
 import os
 import PinnaceCore
+import PinnaceSigning
 #if os(macOS)
   import IOKit
 #endif
@@ -68,6 +69,8 @@ public final class ICloudAccount {
   }
 
   public enum State: Equatable, Sendable {
+    /// The app isn't signed for the container, as when someone signed it again to install it themselves.
+    case unavailable
     /// Not read yet.
     case looking
     case listed
@@ -106,7 +109,8 @@ public final class ICloudAccount {
   private static let gap = Duration.seconds(2)
   private static let cacheKey = "cachedAccountDevices"
 
-  private let zone: CloudKitZone
+  /// Nil while `unavailable`.
+  private let zone: CloudKitZone?
   private let cache: UserDefaults?
   /// This device as it is to be listed.
   private let own: () throws -> Device
@@ -120,12 +124,20 @@ public final class ICloudAccount {
   @ObservationIgnored private var nextLook: Task<Void, Never>?
   @ObservationIgnored private var isStarted = false
 
-  /// `container` has to be among the app's entitlements, or CloudKit ends the app. `cache` keeps the list for the next
-  /// launch; a host has none, as the list says whom it trusts.
+  /// The containers the app is signed for.
+  public static var containers: [String] { SignedEntitlements.current.cloudContainers }
+
+  /// `cache` keeps the list for the next launch; a host has none, as the list says whom it trusts.
   public init(container: String, cache: UserDefaults? = nil, own: @escaping () throws -> Device) {
-    zone = CloudKitZone("Devices", in: container)
     self.cache = cache
     self.own = own
+    guard Self.containers.contains(container) else {
+      zone = nil
+      devices = []
+      state = .unavailable
+      return
+    }
+    zone = CloudKitZone("Devices", in: container)
     let cached = cache?.data(forKey: Self.cacheKey).flatMap { try? JSONDecoder().decode([Device].self, from: $0) }
     devices = cached ?? []
     state = cached == nil ? .looking : .listed
@@ -135,7 +147,7 @@ public final class ICloudAccount {
   /// another network has new addresses to list) and, on an iPhone or iPad, asks for a push whenever a device changes.
   /// macOS holds an app's CloudKit pushes back for up to half an hour, so a Mac asks for none.
   public func start() async {
-    guard !isStarted else { return }
+    guard let zone, !isStarted else { return }
     isStarted = true
     Task {
       for await _ in NotificationCenter.default.notifications(named: .CKAccountChanged) {
@@ -169,6 +181,7 @@ public final class ICloudAccount {
   }
 
   private func look() async {
+    guard let zone else { return }
     do {
       let own = try own()
       let changes = try await zone.changes(since: token)
@@ -240,7 +253,7 @@ public extension ICloudAccount {
     switch state {
     case .looking: .connecting
     case .listed: .connected(devices: online)
-    case .signedOut: .off
+    case .unavailable, .signedOut: .off
     case .failed: .failed
     }
   }
