@@ -8,13 +8,13 @@ use pinnace_host_common::{Link, Start};
 use pinnace_protocol::codec::{
     AudioCodec, Blob, CaptureSource, ControlRequest, ControlResponse, DisplayMode, Failure, InputEvent, MenuRequest,
     MenuSource, ReceiverReport, SessionOptions, SessionRole, StageRequest, StreamOptions, UnlockTarget,
-    VideoCodec,
 };
 
 use crate::audio::Audio;
 use crate::camera::Camera;
 use crate::capture::Stage;
 use crate::desk::{self, Desk};
+use crate::encode::Chosen;
 use crate::host::Pc;
 use crate::hub::Joined;
 use crate::input::Injector;
@@ -38,7 +38,7 @@ pub struct Session {
     stage: Stage,
     mode: DisplayMode,
     options: StreamOptions,
-    video_codec: VideoCodec,
+    video: Chosen,
     /// Whether the device decodes 4:4:4.
     full_chroma: bool,
     /// Whether the device takes Opus, the only sound this host sends: AAC-ELD has no encoder on Windows.
@@ -78,8 +78,8 @@ impl Session {
         }
         // Tries the GPU's encoders, which takes a moment.
         let chosen = tokio::task::spawn_blocking(move || crate::encode::choose_codec(&video_codecs)).await;
-        let (video_codec, encoder) = chosen.ok().flatten().ok_or(Failure::UnsupportedCodecs {})?;
-        log::info!("Client {} gets {video_codec:?} from {encoder}", link.id);
+        let video = chosen.ok().flatten().ok_or(Failure::UnsupportedCodecs {})?;
+        log::info!("Client {} gets {:?} from {}", link.id, video.codec, video.encoder);
         let rate = fps(&stream).clamp(30, 240) as u32;
         let Joined { stage, fixed, mode, controller } = Arc::clone(&pc.hub)
             .join(&link, display, rate, role == SessionRole::Control)
@@ -87,7 +87,7 @@ impl Session {
             .map_err(|detail| Failure::Other { detail })?;
         let start = Start {
             display: stage.points(),
-            video_codec,
+            video_codec: video.codec,
             audio_codec: if opus { AudioCodec::Opus } else { AudioCodec::AacEld },
             fixed_display: fixed,
             controller,
@@ -98,7 +98,7 @@ impl Session {
             stage,
             mode,
             options: stream,
-            video_codec,
+            video,
             full_chroma,
             opus,
             gives_microphone: captures.contains(&CaptureSource::Microphone) && crate::microphone::is_installed(),
@@ -123,7 +123,8 @@ impl Session {
         }
         self.streamer = Some(stream::start(stream::Config {
             stage: self.stage,
-            codec: self.video_codec,
+            codec: self.video.codec,
+            software: self.video.software,
             full_chroma: self.full_chroma,
             max_bitrate: self.options.max_bitrate.0,
             max_fps: fps(&self.options),

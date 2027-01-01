@@ -1,8 +1,7 @@
-//! A stream's pictures without leaving the GPU: the screen's own texture, scaled and converted to YUV, and handed to an
-//! encoder of the same GPU as a texture. The GPU's video processor makes NV12, for Media Foundation's encoders
-//! (`hardware`); a shader makes AYUV, whose every pixel keeps its colour, for the vendors' own (`onevpl`, `nvenc`). The
-//! way through memory (`encode`) reads each picture back and converts it on the CPU, which a 4K monitor is too large
-//! for.
+//! A stream's pictures on the GPU that draws the screen: its own texture, scaled and converted to YUV, and handed to an
+//! encoder of the same GPU as a texture, or read back to memory for another encoder, which is far less than the screen's
+//! own picture. The GPU's video processor makes NV12, for Media Foundation's encoders (`hardware`) and OpenH264
+//! (`software`); a shader makes AYUV, whose every pixel keeps its colour, for the vendors' own (`onevpl`, `nvenc`).
 
 use std::mem::ManuallyDrop;
 
@@ -27,7 +26,19 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Media::MediaFoundation::{IMFDXGIDeviceManager, MFCreateDXGIDeviceManager};
 use windows::core::{Interface, PCSTR, s};
 
-use crate::capture::{self, Captured, Stage};
+use crate::capture::{self, Captured, Readback, Stage};
+use crate::encode::Yuv420;
+
+/// What the pictures come out as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    /// AYUV, for an encoder on the GPU.
+    Ayuv,
+    /// NV12, for an encoder on the GPU.
+    Nv12,
+    /// NV12 to be read back, on a GPU that may have no encoder.
+    Memory,
+}
 
 /// Turns the screen's pictures into textures of one size for the encoder. The screen's duplication and the encoder must
 /// be on its device.
@@ -44,7 +55,8 @@ pub struct Converter {
     /// Of the pictures that come out, and how many of them a second it was made for.
     pub size: (u32, u32),
     pub fps: u32,
-    pub full_chroma: bool,
+    pub output: Output,
+    readback: Readback,
     /// Made for the size of the pictures that come in, so made again when that changes.
     pipe: Option<Pipe>,
 }
@@ -86,8 +98,8 @@ uint4 ayuv(float4 at : SV_Position) : SV_Target {
 ";
 
 impl Converter {
-    /// On the GPU that drives the monitor at `stage`, for `size` pictures: AYUV with `full_chroma`, else NV12.
-    pub fn new(stage: Stage, size: (usize, usize), fps: u32, full_chroma: bool) -> anyhow::Result<Self> {
+    /// On the GPU that drives the monitor at `stage`, for `size` pictures.
+    pub fn new(stage: Stage, size: (usize, usize), fps: u32, output: Output) -> anyhow::Result<Self> {
         crate::hardware::start_media_foundation()?;
         let (adapter, _) = capture::output_at(stage)?;
         let device = capture::device_on(&adapter, D3D11_CREATE_DEVICE_VIDEO_SUPPORT)?;
@@ -111,7 +123,8 @@ impl Converter {
                 vendor: described.VendorId,
                 size: (size.0 as u32, size.1 as u32),
                 fps,
-                full_chroma,
+                output,
+                readback: Readback::default(),
                 pipe: None,
             })
         }
@@ -146,6 +159,12 @@ impl Converter {
     /// The newest picture. `None` before the first.
     pub fn newest(&self) -> Option<&ID3D11Texture2D> {
         self.pipe.as_ref().map(|pipe| &pipe.outputs[pipe.newest])
+    }
+
+    /// Brings the newest picture to memory, into `picture`, which is of its size.
+    pub fn read(&mut self, picture: &mut Yuv420) -> anyhow::Result<()> {
+        let pipe = self.pipe.as_ref().ok_or_else(|| anyhow::anyhow!("no picture yet"))?;
+        self.readback.read(&self.context, &pipe.outputs[pipe.newest], |rows, pitch| picture.copy_nv12(rows, pitch))
     }
 
     fn convert(&mut self, copy: impl FnOnce(&ID3D11DeviceContext, &ID3D11Texture2D)) -> anyhow::Result<()> {
@@ -199,14 +218,16 @@ impl Converter {
         }
         let read = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
         let screen = self.texture(size, DXGI_FORMAT_B8G8R8A8_UNORM, read)?;
-        let (format, output) =
-            if self.full_chroma { (DXGI_FORMAT_AYUV, whole_blocks(self.size)) } else { (DXGI_FORMAT_NV12, self.size) };
-        let output = || self.texture(output, format, D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_VIDEO_ENCODER.0);
+        let (format, output, bind) = match self.output {
+            Output::Ayuv => (DXGI_FORMAT_AYUV, whole_blocks(self.size), D3D11_BIND_VIDEO_ENCODER.0),
+            Output::Nv12 => (DXGI_FORMAT_NV12, self.size, D3D11_BIND_VIDEO_ENCODER.0),
+            Output::Memory => (DXGI_FORMAT_NV12, self.size, 0),
+        };
+        let output = || self.texture(output, format, D3D11_BIND_RENDER_TARGET.0 | bind);
         let outputs = [output()?, output()?];
-        let way = if self.full_chroma {
-            self.shader(&screen, &outputs)?
-        } else {
-            self.processor(size, &screen, &outputs)?
+        let way = match self.output {
+            Output::Ayuv => self.shader(&screen, &outputs)?,
+            Output::Nv12 | Output::Memory => self.processor(size, &screen, &outputs)?,
         };
         self.pipe = Some(Pipe { size, screen, outputs, newest: 0, way });
         Ok(())
@@ -321,45 +342,27 @@ pub fn whole_blocks(size: (u32, u32)) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::Graphics::Direct3D11::{
-        D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING,
-    };
-
     use super::*;
     use crate::capture::Picture;
-    use crate::encode::Yuv420;
 
     /// The luma and the chroma pair of the newest picture's middle, read back.
-    fn middle(converter: &Converter) -> [u8; 3] {
-        let newest = converter.newest().expect("a picture");
-        let mut description = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: the mapped memory is read only between Map and Unmap: AYUV's rows, or NV12's luma rows and then its
-        // chroma rows.
-        unsafe {
-            newest.GetDesc(&mut description);
-            description.Usage = D3D11_USAGE_STAGING;
-            description.BindFlags = 0;
-            description.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            let mut staging = None;
-            converter.device.CreateTexture2D(&description, None, Some(&mut staging)).unwrap();
-            let staging = staging.unwrap();
-            converter.context.CopyResource(&staging, newest);
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            converter.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).unwrap();
-            let (pitch, width, height) =
-                (mapped.RowPitch as usize, description.Width as usize, description.Height as usize);
-            let (x, y) = (width / 4 * 2, height / 4 * 2);
-            let bytes = mapped.pData as *const u8;
-            let found = if converter.full_chroma {
-                let [v, u, luma, _] = *bytes.add(y * pitch + x * 4).cast::<[u8; 4]>();
-                [luma, u, v]
-            } else {
-                let [u, v] = *bytes.add(pitch * height + y / 2 * pitch + x).cast::<[u8; 2]>();
-                [*bytes.add(y * pitch + x), u, v]
-            };
-            converter.context.Unmap(&staging, 0);
-            found
+    fn middle(converter: &mut Converter) -> [u8; 3] {
+        let (x, y) = (converter.size.0 as usize / 4 * 2, converter.size.1 as usize / 4 * 2);
+        if converter.output == Output::Ayuv {
+            let newest = converter.newest().expect("a picture").clone();
+            return converter
+                .readback
+                .read(&converter.context, &newest, |rows, pitch| {
+                    let pixel = &rows[y * pitch + x * 4..];
+                    [pixel[2], pixel[1], pixel[0]]
+                })
+                .unwrap();
         }
+        let (width, height) = (converter.size.0 as usize, converter.size.1 as usize);
+        let mut picture = Yuv420::nv12(width, height);
+        converter.read(&mut picture).unwrap();
+        let chroma = width * height + y / 2 * width + x;
+        [picture.bytes()[y * width + x], picture.bytes()[chroma], picture.bytes()[chroma + 1]]
     }
 
     /// Needs a monitor and a GPU, so it runs only when asked: `cargo test -- --ignored`.
@@ -367,8 +370,8 @@ mod tests {
     #[ignore]
     fn the_gpu_converts_colours_as_the_cpu_does() {
         let stage = capture::primary_stage().unwrap();
-        for full_chroma in [false, true] {
-            let mut converter = Converter::new(stage, (1280, 720), 60, full_chroma).unwrap();
+        for output in [Output::Nv12, Output::Memory, Output::Ayuv] {
+            let mut converter = Converter::new(stage, (1280, 720), 60, output).unwrap();
             for bgr in [[255, 255, 255], [0, 0, 0], [0, 0, 255], [0, 255, 0], [255, 0, 0], [90, 120, 150]] {
                 // Alpha 0, as a screenshot has it.
                 let bgra = [bgr[0], bgr[1], bgr[2], 0].repeat(1920 * 1080);
@@ -376,10 +379,10 @@ mod tests {
                 expected.fill(&Picture { bgra: &bgra, pitch: 1920 * 4, width: 1920, height: 1080 });
                 let expected = [expected.bytes()[0], expected.bytes()[1280 * 720], expected.bytes()[1280 * 720 + 1]];
                 converter.load_screenshot(bgra, 1920, 1080).unwrap();
-                let found = middle(&converter);
+                let found = middle(&mut converter);
                 assert!(
                     found.iter().zip(expected).all(|(found, expected)| found.abs_diff(expected) <= 2),
-                    "{bgr:?} is {found:?} on the GPU and {expected:?} on the CPU, full chroma: {full_chroma}"
+                    "{bgr:?} is {found:?} on the GPU and {expected:?} on the CPU, as {output:?}"
                 );
             }
         }

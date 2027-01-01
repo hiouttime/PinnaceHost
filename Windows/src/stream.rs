@@ -1,6 +1,7 @@
 //! One session's video: the stage's pictures as they change, encoded and handed to the session's sender, on a thread of
 //! its own. Like the Mac's `ScreenStreamer`, it sends nothing while the screen stands still, re-sends the last picture
-//! as a keyframe when asked, and holds pictures back while the network is behind rather than queueing them.
+//! as a keyframe when asked, and holds pictures back while the network is behind rather than queueing them. It takes a
+//! picture from the screen only when one may go out, so that each is the newest and none is converted in vain.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,11 +19,14 @@ use crate::capture::{Duplicator, Next, Stage};
 use crate::encode::{VideoEncoder, Wanted};
 use crate::gpu::Converter;
 use crate::session::Event;
+use crate::software::Effort;
 
 pub struct Config {
     pub stage: Stage,
     /// What the session named in `sessionReady`.
     pub codec: VideoCodec,
+    /// Whether OpenH264 encodes it (`Chosen`).
+    pub software: bool,
     /// Whether the phone decodes 4:4:4.
     pub full_chroma: bool,
     pub max_bitrate: i64,
@@ -113,6 +117,74 @@ impl Streamer {
 const STILL_PASSES: u32 = 3;
 const STILL_AFTER: Duration = Duration::from_millis(200);
 
+/// What of the screen's newest picture still has to go out.
+#[derive(Default)]
+struct Newest {
+    /// There is one.
+    there: bool,
+    /// It hasn't been encoded yet, or has to be once more.
+    dirty: bool,
+    /// How often it was encoded, and when last: a still screen gets it again, as the Mac host does, and the encoder
+    /// spends those frames on its detail.
+    passes: u32,
+    encoded: Option<Instant>,
+}
+
+impl Newest {
+    fn came(&mut self) {
+        *self = Newest { there: true, dirty: true, ..Newest::default() };
+    }
+
+    /// Whether to encode it at `now`, as a keyframe when `keyframe`.
+    fn is_due(&mut self, keyframe: bool, now: Instant) -> bool {
+        let rested = self.encoded.is_some_and(|encoded| now.duration_since(encoded) >= STILL_AFTER);
+        self.dirty |= rested && (1..STILL_PASSES).contains(&self.passes);
+        self.there && (self.dirty || keyframe)
+    }
+
+    /// The encoder wrote it at `now`. One it skips to keep to the bitrate stays due.
+    fn went_out(&mut self, now: Instant) {
+        self.dirty = false;
+        self.passes += 1;
+        self.encoded = Some(now);
+    }
+}
+
+/// What went out since the log last said so.
+struct Tally {
+    since: Instant,
+    pictures: u32,
+    skipped: u32,
+    bytes: usize,
+    loading: Duration,
+    encoding: Duration,
+}
+
+impl Tally {
+    fn new() -> Self {
+        let (loading, encoding) = (Duration::ZERO, Duration::ZERO);
+        Tally { since: Instant::now(), pictures: 0, skipped: 0, bytes: 0, loading, encoding }
+    }
+
+    /// Logs what went out, every ten seconds of it.
+    fn tell(&mut self) {
+        let seconds = self.since.elapsed().as_secs_f64();
+        if seconds < 10.0 {
+            return;
+        }
+        let each = |time: Duration| time.as_secs_f64() * 1000.0 / f64::from(self.pictures + self.skipped).max(1.0);
+        log::info!(
+            "Sent {:.0} kbps in {:.1} fps, {} skipped; a picture took {:.1} ms to load and {:.1} ms to encode",
+            self.bytes as f64 * 8.0 / seconds / 1000.0,
+            f64::from(self.pictures) / seconds,
+            self.skipped,
+            each(self.loading),
+            each(self.encoding)
+        );
+        *self = Tally::new();
+    }
+}
+
 fn run(config: Config, shared: &Shared) {
     let stage = config.stage;
     // As on the Mac: the capture gives at most 60.
@@ -120,12 +192,16 @@ fn run(config: Config, shared: &Shared) {
     let mut max_bitrate = shared.max_bitrate.load(Ordering::Relaxed);
     let rate = RateControl::new(max_bitrate);
     let shapes = ShapeControl::new(false);
+    let mut effort = Effort::new();
     // The whole picture's, while it may go out in 4:4:4: no longer once it turned out that this PC can't.
     let mut pixels = (config.full_chroma && config.codec == VideoCodec::Hevc)
         .then(|| u64::from(stage.width) * u64::from(stage.height));
-    let mut shape = shapes.follow(rate.bitrate(), max_fps, pixels, false);
+    // What the link has room for, and what goes out, which is smaller where this PC can't keep up with that.
+    let mut fitting = shapes.follow(rate.bitrate(), max_fps, pixels, false);
+    let mut shape = fitting;
     let open = |bitrate: i64, shape: PictureShape| {
-        VideoEncoder::open(&Wanted { codec: config.codec, stage, max_fps, bitrate: bitrate as u32, shape })
+        let (codec, software, bitrate) = (config.codec, config.software, bitrate as u32);
+        VideoEncoder::open(&Wanted { codec, software, stage, max_fps, bitrate, shape })
     };
     let mut encoder = match open(rate.bitrate(), shape) {
         Ok(encoder) => encoder,
@@ -156,22 +232,17 @@ fn run(config: Config, shared: &Shared) {
     };
     starts(&encoder, shape);
 
-    let mut has_picture = false;
-    // A new picture came that hasn't been encoded yet.
-    let mut dirty = false;
+    let mut newest = Newest::default();
     let mut duplicator: Option<Duplicator> = None;
     let mut unavailable_since: Option<Instant> = None;
     let mut next_due = Instant::now();
-    let mut sent = (Instant::now(), 0usize, 0u32);
-    // How often the newest picture was encoded, and when last: a still screen gets it again, as the Mac host does, and
-    // the encoder spends those frames on its detail.
-    let mut passes = 0u32;
-    let mut encoded_at = Instant::now();
+    let mut tally = Tally::new();
 
     while !shared.stopped.load(Ordering::Relaxed) {
         let Some(screen) = duplicator.as_mut() else {
             if shape.full_chroma && !encoder.full_chroma() {
                 pixels = None;
+                fitting.full_chroma = false;
                 shape.full_chroma = false;
             }
             // A duplication is of the desktop taking input: the lock screen's or a UAC prompt's while they show, when
@@ -190,13 +261,20 @@ fn run(config: Config, shared: &Shared) {
                         if let Err(error) = encoder.load_screenshot(bgra) {
                             return config.failed(format!("the screen's picture can't be converted: {error}"));
                         }
-                        has_picture = true;
-                        dirty = true;
+                        newest.came();
                     }
                     shared.keyframe.store(true, Ordering::Relaxed);
                 }
                 Err(error) if encoder.converter().is_some_and(Converter::lost) => {
-                    return config.failed(format!("the GPU was reset: {error}"));
+                    log::warn!("The GPU was reset, so the encoder starts over: {error}");
+                    match open(rate.bitrate(), shape) {
+                        Ok(opened) => {
+                            encoder = opened;
+                            newest = Newest::default();
+                            starts(&encoder, shape);
+                        }
+                        Err(error) => return config.failed(format!("the GPU was reset: {error}")),
+                    }
                 }
                 Err(error) => {
                     // The secure desktop (UAC, the lock screen) can't be captured; it ends, and the picture comes back.
@@ -210,39 +288,14 @@ fn run(config: Config, shared: &Shared) {
             continue;
         };
 
-        let interval = Duration::from_secs_f64(1.0 / f64::from(shape.fps.min(encoder.fps())));
-        let now = Instant::now();
-        let wait = if dirty { next_due.saturating_duration_since(now) } else { interval.max(Duration::from_millis(50)) };
-        let changed = screen.next(wait.as_millis().clamp(1, 100) as u32, |next| match next {
-            Next::Picture(captured) => encoder.load(captured).map(|()| true),
-            Next::Unchanged => Ok(false),
-        });
-        if let Some(png) = screen.pointer.take() {
-            config.tell.event(Event::Pointer(png));
-        }
-        match changed {
-            Ok(true) => {
-                has_picture = true;
-                dirty = true;
-                passes = 0;
-            }
-            Ok(false) => {}
-            Err(error) => {
-                log::info!("Screen capture restarts: {error}");
-                duplicator = None;
-                continue;
-            }
-        }
-
         let before = rate.bitrate();
-        let latest_max = shared.max_bitrate.load(Ordering::Relaxed);
+        // More than the encoder sends at would only have to come down again before a slow link shows.
+        let latest_max = shared.max_bitrate.load(Ordering::Relaxed).min(encoder.max_bitrate().into());
         let ceiling = (latest_max != max_bitrate).then(|| rate.set_max(latest_max));
         max_bitrate = latest_max;
         let reports = std::mem::take(&mut *shared.reports.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
         let path_queue = config.media.path.path_queue_ms();
-        // The GPU's encoder changes its bitrate on the go, so it follows the link; OpenH264, which starts over each time,
-        // follows only what the phone allows.
-        let reported = reports.into_iter().filter(|_| encoder.is_hardware()).map(|report| rate.report(report, path_queue));
+        let reported = reports.into_iter().map(|report| rate.report(report, path_queue));
         let latest = ceiling.into_iter().chain(reported).fold(None, |last: Option<RateStep>, step| {
             if step.bitrate != last.map_or(before, |last| last.bitrate) {
                 log::info!("Bitrate {} kbps: {}", step.bitrate / 1000, step.because);
@@ -250,56 +303,89 @@ fn run(config: Config, shared: &Shared) {
             Some(step)
         });
         if let Some(RateStep { bitrate, measured, .. }) = latest {
-            let last = std::mem::replace(&mut shape, shapes.follow(bitrate, max_fps, pixels, measured));
-            if (shape.percent, shape.full_chroma) != (last.percent, last.full_chroma) {
-                match open(bitrate, shape) {
-                    Ok(opened) => {
-                        encoder = opened;
-                        starts(&encoder, shape);
-                        // The new encoder's device takes the screen over, and has no picture yet.
-                        duplicator = None;
-                        has_picture = false;
-                        continue;
-                    }
-                    Err(error) => log::warn!("Stays with {}: {error}", encoder.describe()),
+            fitting = shapes.follow(bitrate, max_fps, pixels, measured);
+        }
+        let bitrate = rate.bitrate();
+        let wanted = PictureShape { percent: fitting.percent.min(effort.percent()), ..fitting };
+        let last = std::mem::replace(&mut shape, wanted);
+        if (shape.percent, shape.full_chroma) != (last.percent, last.full_chroma) {
+            match open(bitrate, shape) {
+                Ok(opened) => {
+                    encoder = opened;
+                    starts(&encoder, shape);
+                    // The new encoder's device takes the screen over, and has no picture yet.
+                    duplicator = None;
+                    newest = Newest::default();
+                    continue;
                 }
+                Err(error) => log::warn!("Stays with {}: {error}", encoder.describe()),
             }
-            if bitrate != before && let Err(error) = encoder.set_bitrate(bitrate as u32) {
-                log::error!("The encoder won't take {bitrate} bps: {error}");
-            }
-            if bitrate != before || shape != last {
-                tell_quality(&encoder, shape);
-            }
+        }
+        if bitrate != before && let Err(error) = encoder.set_bitrate(bitrate as u32) {
+            log::error!("The encoder won't take {bitrate} bps: {error}");
+        }
+        if bitrate != before || shape != last {
+            tell_quality(&encoder, shape);
         }
 
-        if has_picture && !dirty && (1..STILL_PASSES).contains(&passes) && encoded_at.elapsed() >= STILL_AFTER {
-            dirty = true;
-        }
-        let wants_keyframe = shared.keyframe.load(Ordering::Relaxed);
-        if !has_picture || !(dirty || wants_keyframe) || Instant::now() < next_due {
+        // Until the next picture may go out, the screen keeps it.
+        let early = next_due.saturating_duration_since(Instant::now());
+        if !early.is_zero() {
+            std::thread::sleep(early.min(Duration::from_millis(100)));
             continue;
         }
-        // The network is behind: hold this picture back, and send the newest once it catches up.
+        // The network is behind: the newest goes out once it catches up.
         if config.media.path.video_in_flight() > config.media.path.video_room(encoder.bitrate().into()) {
             std::thread::sleep(Duration::from_millis(4));
             continue;
         }
-
-        let keyframe = shared.keyframe.swap(false, Ordering::Relaxed);
-        dirty = false;
-        next_due = Instant::now() + interval;
-        let encoded = match encoder.encode(keyframe) {
-            Ok(Some(encoded)) => encoded,
-            Ok(None) => {
-                if keyframe {
-                    shared.keyframe.store(true, Ordering::Relaxed);
-                }
+        let wants_keyframe = || shared.keyframe.load(Ordering::Relaxed);
+        let wait = if newest.is_due(wants_keyframe(), Instant::now()) { 0 } else { 50 };
+        let changed = screen.next(wait, |next| match next {
+            Next::Picture(captured) => {
+                let started = Instant::now();
+                encoder.load(captured).map(|()| Some(started.elapsed()))
+            }
+            Next::Unchanged => Ok(None),
+        });
+        if let Some(png) = screen.pointer.take() {
+            config.tell.event(Event::Pointer(png));
+        }
+        let loading = match changed {
+            Ok(loading) => loading,
+            Err(error) => {
+                log::info!("Screen capture restarts: {error}");
+                duplicator = None;
                 continue;
             }
+        };
+        if loading.is_some() {
+            newest.came();
+        }
+        let started = Instant::now();
+        if !newest.is_due(wants_keyframe(), started) {
+            continue;
+        }
+
+        let keyframe = shared.keyframe.swap(false, Ordering::Relaxed);
+        // From when this one was due, so that going out a little late doesn't add up to a lower frame rate.
+        next_due = started.max(next_due + Duration::from_secs_f64(1.0 / f64::from(shape.fps.min(encoder.fps()))));
+        let encoded = match encoder.encode(keyframe) {
+            Ok(encoded) => encoded,
             Err(error) => return config.failed(format!("encoding failed: {error}")),
         };
-        passes += 1;
-        encoded_at = Instant::now();
+        let (loading, encoding) = (loading.unwrap_or_default(), started.elapsed());
+        tally.loading += loading;
+        tally.encoding += encoding;
+        let Some(encoded) = encoded else {
+            tally.skipped += 1;
+            shared.keyframe.fetch_or(keyframe, Ordering::Relaxed);
+            continue;
+        };
+        newest.went_out(Instant::now());
+        if !encoder.is_hardware() {
+            effort.took(encoder.percent(), loading + encoding);
+        }
         // A streamer stopped for another, which may already be sending, numbers nothing more: its picture would come
         // between the new one's.
         if shared.stopped.load(Ordering::Relaxed) {
@@ -309,18 +395,49 @@ fn run(config: Config, shared: &Shared) {
             // The session is gone.
             return;
         }
-        let length = encoded.units.len();
-        rate.sent(length as i64);
-        sent.1 += length;
-        sent.2 += 1;
-        if sent.0.elapsed() >= Duration::from_secs(10) {
-            let seconds = sent.0.elapsed().as_secs_f64();
-            log::info!(
-                "Sent {:.0} kbps in {:.1} fps",
-                sent.1 as f64 * 8.0 / seconds / 1000.0,
-                f64::from(sent.2) / seconds
-            );
-            sent = (Instant::now(), 0, 0);
-        }
+        rate.sent(encoded.units.len() as i64);
+        tally.bytes += encoded.units.len();
+        tally.pictures += 1;
+        tally.tell();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skipped_picture_stays_due_until_it_went_out() {
+        let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+        let mut newest = Newest::default();
+        assert!(!newest.is_due(true, at(0)), "there is none yet, not even for a keyframe");
+        newest.came();
+        assert!(newest.is_due(false, at(0)));
+        // The encoder skipped it, and the screen stands still.
+        assert!(newest.is_due(false, at(33)));
+        newest.went_out(at(40));
+        assert!(!newest.is_due(false, at(60)));
+        assert!(newest.is_due(true, at(60)), "a keyframe is the same picture again");
+    }
+
+    #[test]
+    fn a_still_picture_goes_out_three_times() {
+        let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+        let mut newest = Newest::default();
+        newest.came();
+        newest.went_out(at(0));
+        assert!(!newest.is_due(false, at(199)));
+        assert!(newest.is_due(false, at(200)));
+        newest.went_out(at(210));
+        assert!(newest.is_due(false, at(410)));
+        newest.went_out(at(420));
+        assert!(!newest.is_due(false, at(5000)));
+        // Another one starts anew.
+        newest.came();
+        assert!(newest.is_due(false, at(5001)));
+        newest.went_out(at(5010));
+        assert!(newest.is_due(false, at(5210)));
     }
 }

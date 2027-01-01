@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice,
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT,
     DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE,
@@ -160,10 +160,9 @@ pub struct Picture<'a> {
 
 /// The pictures of one monitor.
 pub struct Duplicator {
-    device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
-    staging: Option<(ID3D11Texture2D, u32, u32)>,
+    readback: Readback,
     /// Pixels a point on the stage: the pointer's shape is drawn at this size.
     scale: f64,
     /// The pointer's shape since it was last taken, as `Blob.cursor` carries it.
@@ -189,7 +188,7 @@ impl Duplicator {
         // SAFETY: COM calls on live interfaces.
         let (context, duplication) =
             unsafe { (device.GetImmediateContext()?, output.cast::<IDXGIOutput1>()?.DuplicateOutput(&device)?) };
-        Ok(Duplicator { device, context, duplication, staging: None, scale: stage.scale, pointer: None })
+        Ok(Duplicator { context, duplication, readback: Readback::default(), scale: stage.scale, pointer: None })
     }
 
     /// Waits up to `timeout_ms` for the next picture and hands it to `use_picture` while its frame is held. A lost
@@ -262,41 +261,58 @@ impl Duplicator {
 }
 
 impl Captured<'_> {
-    /// Copies the picture to memory and hands it to `use_picture` while it is mapped.
+    /// Hands the picture to `use_picture` while it is mapped: where it is when that is in memory, as where the CPU draws
+    /// the screen for want of a GPU, and copied there first when it isn't.
     pub fn read<R>(self, use_picture: impl FnOnce(Picture<'_>) -> R) -> anyhow::Result<R> {
-        let (width, height) = (self.width, self.height);
-        let Duplicator { device, context, staging, .. } = self.duplicator;
+        let Captured { texture, width, height, duplicator } = self;
+        let use_rows = |bgra: &[u8], pitch| use_picture(Picture { bgra, pitch, width, height });
+        // SAFETY: the frame is held for as long as `self` is, and its memory is read only until it is unmapped.
+        unsafe {
+            let Ok(mapped) = duplicator.duplication.MapDesktopSurface() else {
+                return duplicator.readback.read(&duplicator.context, texture, use_rows);
+            };
+            let pitch = mapped.Pitch as usize;
+            let result = use_rows(std::slice::from_raw_parts(mapped.pBits, pitch * height), pitch);
+            duplicator.duplication.UnMapDesktopSurface()?;
+            Ok(result)
+        }
+    }
+}
+
+/// Brings a GPU's textures to memory, through one it keeps for that while they stay alike.
+#[derive(Default)]
+pub struct Readback(Option<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC)>);
+
+impl Readback {
+    /// Hands `texture`, in BGRA or NV12, to `use_rows` while it is mapped: its rows, and how many bytes they are apart.
+    pub fn read<R>(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        use_rows: impl FnOnce(&[u8], usize) -> R,
+    ) -> anyhow::Result<R> {
         // SAFETY: COM calls on live interfaces; the mapped memory is read only between Map and Unmap.
         unsafe {
-            let staging = match staging {
-                Some((staging, w, h)) if (*w, *h) == (width as u32, height as u32) => staging.clone(),
-                _ => {
-                    let wanted = D3D11_TEXTURE2D_DESC {
-                        Width: width as u32,
-                        Height: height as u32,
-                        MipLevels: 1,
-                        ArraySize: 1,
-                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                        Usage: D3D11_USAGE_STAGING,
-                        BindFlags: 0,
-                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                        MiscFlags: 0,
-                    };
-                    let mut made = None;
-                    device.CreateTexture2D(&wanted, None, Some(&mut made))?;
-                    let made = made.ok_or_else(|| anyhow::anyhow!("no staging texture"))?;
-                    *staging = Some((made.clone(), width as u32, height as u32));
-                    made
-                }
-            };
-            context.CopyResource(&staging, self.texture);
+            let mut wanted = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut wanted);
+            wanted.Usage = D3D11_USAGE_STAGING;
+            wanted.BindFlags = 0;
+            wanted.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            wanted.MiscFlags = 0;
+            if self.0.as_ref().is_none_or(|(_, made)| *made != wanted) {
+                let mut made = None;
+                context.GetDevice()?.CreateTexture2D(&wanted, None, Some(&mut made))?;
+                self.0 = made.map(|made| (made, wanted));
+            }
+            let (staging, _) = self.0.as_ref().ok_or_else(|| anyhow::anyhow!("no staging texture"))?;
+            context.CopyResource(staging, texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-            let pitch = mapped.RowPitch as usize;
-            let bgra = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * height);
-            let result = use_picture(Picture { bgra, pitch, width, height });
-            context.Unmap(&staging, 0);
+            context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let (pitch, height) = (mapped.RowPitch as usize, wanted.Height as usize);
+            // NV12 has half as many rows of chroma after its luma.
+            let rows = if wanted.Format == DXGI_FORMAT_NV12 { height * 3 / 2 } else { height };
+            let result = use_rows(std::slice::from_raw_parts(mapped.pData as *const u8, pitch * rows), pitch);
+            context.Unmap(staging, 0);
             Ok(result)
         }
     }

@@ -4389,6 +4389,7 @@ dependencies = [
  "log",
  "mdns-sd",
  "openh264",
+ "openh264-sys2",
  "opus-rs",
  "pinnace-core",
  "pinnace-ffi",

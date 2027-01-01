@@ -39,6 +39,7 @@ mod plug_sounds;
 mod preview;
 mod service;
 mod session;
+mod software;
 mod source;
 mod stream;
 mod system;
