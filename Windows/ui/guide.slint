@@ -3,7 +3,8 @@
 // through what the host needs before a phone can use it: the welcome; installing, which on Windows an administrator
 // allows, the system service and the drivers; how phones find it; and adding the first one, with opening at startup and
 // keeping up to date. The program as downloaded shows its first two steps and no more: there is no host until it is
-// installed. The installed host opens it at launch until finished once, and again from the tray icon's menu.
+// installed. The installed host opens it where that one shows, to go on from there, at launch until finished once,
+// and again from the tray icon's menu.
 
 import { Button, CheckBox, ScrollView, Spinner } from "std-widgets.slint";
 import {
@@ -255,7 +256,7 @@ component Welcome inherits Page {
 
 // Everything Windows asks an administrator to allow (UAC), here and nowhere later: the host, as the system service,
 // and the drivers with it, installed by the footer's Install in one prompt. Installed, the system service starts the
-// host, which opens this guide again on this page, where Install installs the virtual display's driver if that
+// host, whose guide takes this one's place on this page, where Install installs the virtual display's driver if that
 // failed. The guide goes on without the microphone's driver, whose row then installs it.
 component Install inherits Page {
     title: Words.t("installTitle");

@@ -77,6 +77,11 @@ const LOOK_AGAIN: Duration = Duration::from_secs(2);
 pub const SHOW: PCWSTR = w!("Local\\PinnaceHostPanel");
 /// Set by `pinnace-host://disable`, for a running host to quit cleanly (`watch_events`).
 pub const QUIT: PCWSTR = w!("Local\\PinnaceHostQuit");
+/// Made by the guide that installs the host, for as long as it shows, and set by the host once its own guide shows in
+/// that one's place, for that one to go (`setup`): the guide goes on in one place, as if it had never closed.
+const HANDED_OVER: PCWSTR = w!("Local\\PinnaceHostGuide");
+/// How long the host's guide gets to be drawn before the one whose place it takes goes.
+const DRAWN: Duration = Duration::from_secs(1);
 /// The guide's size in points, as `guide.slint` makes it, for opening it in the middle of the screen.
 const GUIDE: (f32, f32) = (800.0, 592.0);
 /// The page on making punching from afar work, a placeholder until it is written, as the Mac's.
@@ -214,9 +219,10 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
         with_app(close);
         CloseRequestResponse::KeepWindowShown
     });
-    // The guide opens at launch until it was finished once, and shows by itself: the panel waits for the icon, as at
-    // sign-in.
-    let guide_opens = !finished_marker().exists();
+    // The guide opens at launch until it was finished once, and whenever the one that installed this host still shows,
+    // whose place it takes. It shows by itself: the panel waits for the icon, as at sign-in.
+    let takes_over = crate::system::has_event(HANDED_OVER);
+    let guide_opens = takes_over || !finished_marker().exists();
     let opens = !panel.background && !guide_opens;
     // Once drawn out of sight, the window is hidden, and from then on shown and hidden by hand. Its first redraw is
     // the sign, as the rendering notifier is never called on some of Skia's surfaces (the software one); and should
@@ -283,6 +289,11 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
         if let Some(guide) = app.guide.borrow().as_ref() {
             guide.set_step(1);
         }
+    }
+    if takes_over {
+        Timer::single_shot(DRAWN, || {
+            let _ = crate::system::set_event(HANDED_OVER);
+        });
     }
     drop(app);
     std::thread::spawn(watch_events);

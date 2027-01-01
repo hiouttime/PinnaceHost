@@ -1,29 +1,34 @@
 //! The program on a PC without the host, as the person downloads it: all it shows is the welcome guide's first two
 //! steps (`guide.slint`), Welcome and Install. Nothing serves devices from here, as only the system service runs the
 //! host (`service`). Install has Windows ask an administrator to allow it and installs the host in the folder chosen
-//! (`install`), whose service starts it: that host opens the guide again at Install, now done, for the rest, and this
-//! program quits.
+//! (`install`), whose service starts it. That host opens its own guide where this one shows, at Install, now done,
+//! and only then has this one go (`HANDED_OVER`): to the person the guide never closes, and goes on to the rest.
 
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
+use slint::{ComponentHandle, Timer};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IBindCtx,
 };
-use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
     SIGDN_FILESYSPATH,
 };
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::{HRESULT, HSTRING};
 
-use super::{Guide, Host, SHOW, Setting, administered, new_guide, select_backend, window_of};
+use super::{Guide, HANDED_OVER, Host, SHOW, Setting, administered, new_guide, select_backend, window_of};
 use crate::i18n::{T, t};
 
-/// Shows the guide on this thread until it is closed, or has installed the host.
+/// How long the installed host gets to show its guide in this one's place, before this one goes all the same.
+const HANDOVER: Duration = Duration::from_secs(20);
+
+/// Shows the guide on this thread until it is closed, or the host it installed has taken its place.
 pub fn run() -> anyhow::Result<()> {
     select_backend()?;
     let guide = new_guide(None)?;
@@ -39,16 +44,33 @@ pub fn run() -> anyhow::Result<()> {
     host.on_choose_install_folder(on_guide(choose_folder));
     host.on_install(on_guide(install));
 
-    // Opened again while the guide shows, it comes forward.
-    let opened_again = guide.as_weak();
+    // Opened again while the guide shows, it comes forward; and once the host shows its own in this one's place, it
+    // goes.
+    let shown = guide.as_weak();
     std::thread::spawn(move || {
-        let Ok(opened) = crate::system::shared_event(SHOW) else { return };
-        // SAFETY: the event made above, which stays open for the life of the process.
-        while unsafe { WaitForSingleObject(opened, INFINITE) } == WAIT_OBJECT_0 {
-            let _ = opened_again.upgrade_in_event_loop(|guide| {
-                guide.window().set_minimized(false);
-                guide.window().with_winit_window(|window| window.focus_window());
-            });
+        let (Ok(opened), Ok(handed_over)) =
+            (crate::system::shared_event(SHOW), crate::system::shared_event(HANDED_OVER))
+        else {
+            return log::warn!("Couldn't listen for the program opened again, or for the host");
+        };
+        let events = [opened, handed_over];
+        loop {
+            // SAFETY: both events were made above and stay open for the life of the process.
+            match unsafe { WaitForMultipleObjects(&events, false, INFINITE) }.0 {
+                x if x == WAIT_OBJECT_0.0 => {
+                    let _ = shown.upgrade_in_event_loop(|guide| {
+                        guide.window().set_minimized(false);
+                        guide.window().with_winit_window(|window| window.focus_window());
+                    });
+                }
+                x if x == WAIT_OBJECT_0.0 + 1 => {
+                    let _ = slint::invoke_from_event_loop(|| {
+                        let _ = slint::quit_event_loop();
+                    });
+                    return;
+                }
+                _ => return,
+            }
         }
     });
     guide.show()?;
@@ -67,8 +89,9 @@ fn show(host: &Host, busy: bool, note: &str) {
     host.set_microphone(row(crate::microphone::is_installed()));
 }
 
-/// Installs the host in the folder shown, as an administrator, and quits once it is in: its service has started the
-/// host. Not approved, or failed, the guide says so and stays for another try; install.log says why.
+/// Installs the host in the folder shown, as an administrator. Once it is in, its service has started the host, whose
+/// guide takes this one's place and has it go (`run`); should none come, it goes after a while all the same. Not
+/// approved, or failed, the guide says so and stays for another try; install.log says why.
 fn install(guide: &Guide) {
     let host = guide.global::<Host>();
     let arguments = format!("{} \"{}\"", crate::install::INSTALL, host.get_install_folder());
@@ -77,12 +100,15 @@ fn install(guide: &Guide) {
     std::thread::spawn(move || {
         let installed = administered(&arguments, "the host");
         let _ = guide.upgrade_in_event_loop(move |guide| {
-            if installed {
-                log::info!("Installed: the system service runs the host from here on");
-                let _ = slint::quit_event_loop();
-                return;
+            if !installed {
+                return show(&guide.global::<Host>(), false, t(T::NeedsApproval));
             }
-            show(&guide.global::<Host>(), false, t(T::NeedsApproval));
+            log::info!("Installed: the system service runs the host from here on");
+            // SAFETY: a plain call. The host runs as `SYSTEM`, which may otherwise not bring its guide to the front.
+            let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+            Timer::single_shot(HANDOVER, || {
+                let _ = slint::quit_event_loop();
+            });
         });
     });
 }

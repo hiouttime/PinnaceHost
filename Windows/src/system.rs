@@ -183,6 +183,17 @@ pub fn set_event(name: PCWSTR) -> bool {
     }
 }
 
+/// Whether a process that still runs has made the event `name`.
+pub fn has_event(name: PCWSTR) -> bool {
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW};
+    // SAFETY: the handle opened is closed again.
+    unsafe {
+        let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, name) else { return false };
+        let _ = CloseHandle(event);
+        true
+    }
+}
+
 /// Whether this process is the one the system service starts (`--agent`): running as `SYSTEM` in the console's
 /// session, for the user signed in there.
 static AGENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
