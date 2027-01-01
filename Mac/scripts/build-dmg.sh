@@ -113,7 +113,8 @@ EOF
 rm -rf "$mount_dir/.fseventsd" "$mount_dir/.Trashes" 2>/dev/null || true
 sync
 hdiutil detach "$device" -quiet
-hdiutil convert "$rw_dmg" -format UDZO -imagekey zlib-level=9 -o "$built_dmg" -quiet
+# LZMA, a quarter smaller than zlib.
+hdiutil convert "$rw_dmg" -format ULMO -o "$built_dmg" -quiet
 
 mkdir -p "$(dirname "$out_dmg")"
 mv -f "$built_dmg" "$out_dmg"
