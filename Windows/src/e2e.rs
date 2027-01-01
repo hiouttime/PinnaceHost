@@ -226,6 +226,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
                         ControlResponse::Quality(_)
                             | ControlResponse::StageWindow(StageWindow::CloseButton { .. })
                             | ControlResponse::MenuBar(_)
+                            | ControlResponse::AuthPrompt { prompt: None }
                             | ControlResponse::TextInput { .. }
                     ),
                     "only quality and the desktop come now, not {told:?}"
