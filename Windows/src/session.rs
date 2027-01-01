@@ -265,8 +265,8 @@ impl pinnace_host_common::Session for Session {
     fn input(&mut self, event: InputEvent) {
         match event {
             InputEvent::Pointer { buttons, .. } => {
-                if buttons != 0 && self.buttons == 0 {
-                    self.tell_desk(desk::Request::Clicked);
+                if (buttons != 0) != (self.buttons != 0) {
+                    self.tell_desk(desk::Request::Pressing(buttons != 0));
                 }
                 self.buttons = buttons;
             }

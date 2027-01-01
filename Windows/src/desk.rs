@@ -75,8 +75,8 @@ pub enum Request {
     CloseWindow(Option<u32>),
     /// The phone says yes to the UAC prompt it was told of.
     ApprovePrompt,
-    /// The phone pressed a button: a press into an input the phone left takes it back in.
-    Clicked,
+    /// The phone presses a button, or lets go of the last: a press into an input the phone left takes it back in.
+    Pressing(bool),
     /// The phone touched, pressed a key or typed: a window coming forward soon after is its doing.
     Acted,
     /// This session operates the PC now, or no longer.
@@ -227,6 +227,8 @@ struct Worker {
     moved: Vec<(isize, WINDOWPLACEMENT)>,
     /// The windows shown before `placed`, still on the stage behind it: the last of them comes forward when it closes.
     kept: Vec<isize>,
+    /// The phone holds a button down.
+    pressing: bool,
     /// When the phone last touched or typed.
     acted: Option<Instant>,
     /// Where the shown window's caption buttons are, as the phone was last told.
@@ -258,6 +260,7 @@ impl Worker {
             prompt: None,
             moved: Vec::new(),
             kept: Vec::new(),
+            pressing: false,
             acted: None,
             buttons: None,
             shows_window,
@@ -331,8 +334,9 @@ impl Worker {
                     self.leave_input(&input);
                 }
             }
-            Request::Clicked => {
-                self.dismissed = false;
+            Request::Pressing(pressing) => {
+                self.pressing = pressing;
+                self.dismissed &= !pressing;
                 self.acted = Some(Instant::now());
             }
             Request::Acted => self.acted = Some(Instant::now()),
@@ -345,6 +349,7 @@ impl Worker {
             }
             Request::Controlling(controlling) => {
                 self.controlling = controlling;
+                self.pressing = false;
                 // One up as the phone takes control is told of at the next look.
                 self.set_prompt(None);
                 self.told = None;
@@ -392,7 +397,11 @@ impl Worker {
                 self.follow_opening();
             }
             self.follow_front_window();
-            self.follow_focus();
+            // The app in front answers UI Automation between its own work, which a drag gives it plenty of. Where focus
+            // went shows once the phone lets go.
+            if !self.pressing {
+                self.follow_focus();
+            }
             self.follow_placed();
             self.tell_buttons();
         }
