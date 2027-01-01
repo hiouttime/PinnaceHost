@@ -1063,10 +1063,6 @@ pub struct HostUser {
     /// The host's name, as `HostInfo.computerName`, so the client can say whose password it asks for before `hello`.
     pub computer_name: String,
     pub method: UnlockMethod,
-    /// The user has no login password: the empty one is theirs, and a client gives it without asking anyone.
-    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub passwordless: bool,
 }
 
 /// How a host's login password is given.
@@ -1079,6 +1075,15 @@ pub enum UnlockMethod {
     /// It is drawn over three rows of three dots, as on an Android device, and sent as the dots' digits in the order
     /// they are drawn, 1 to 9 from the top left, row by row.
     Pattern,
+    /// It isn't: the user has none, and the empty one is theirs.
+    Nothing,
+}
+
+impl UnlockMethod {
+    /// The password a client gives without asking anyone: the empty one of a user who has none.
+    pub fn unasked(self) -> Option<String> {
+        (self == UnlockMethod::Nothing).then(String::new)
+    }
 }
 
 /// The frontmost app's menu bar: only the top-level titles. A menu's items are fetched when the phone opens it, so
@@ -1759,7 +1764,6 @@ mod tests {
             picture: Some(vec![0xFF, 0xD8, 0xFF]),
             computer_name: "Studio".into(),
             method: UnlockMethod::Password,
-            passwordless: false,
         }
     }
 
@@ -2198,7 +2202,7 @@ mod tests {
             ControlResponse::TextInput { state: None, focused: false },
             ControlResponse::ScreenLock { user: Some(HostUser { picture: None, ..user() }) },
             ControlResponse::ScreenLock { user: Some(HostUser { method: UnlockMethod::Pattern, ..user() }) },
-            ControlResponse::ScreenLock { user: Some(HostUser { passwordless: true, ..user() }) },
+            ControlResponse::ScreenLock { user: Some(HostUser { method: UnlockMethod::Nothing, ..user() }) },
             ControlResponse::ScreenLock { user: None },
             prompt("“Safari”正在尝试自动填充密码。", Some(UnlockMethod::Password)),
             prompt("Wallet", Some(UnlockMethod::Pattern)),

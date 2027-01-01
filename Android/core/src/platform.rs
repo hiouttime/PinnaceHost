@@ -125,25 +125,24 @@ pub struct Owner {
     /// The name in the device's settings, or the system's own word for the owner where none is set.
     pub name: String,
     pub method: UnlockMethod,
-    /// The device has no screen-lock credential: a swipe unlocks it.
-    pub passwordless: bool,
 }
 
 impl Owner {
-    /// From `[u8 credential][name]`, the credential's bits saying that it is a pattern (1) and that there is none (2).
+    /// From `[u8 method][name]`.
     fn read(body: &[u8]) -> Option<Self> {
-        let [credential, name @ ..] = body else { return None };
-        Some(Self {
-            name: String::from_utf8_lossy(name).into_owned(),
-            method: method(credential & 1),
-            passwordless: credential & 2 != 0,
-        })
+        let [number, name @ ..] = body else { return None };
+        Some(Self { name: String::from_utf8_lossy(name).into_owned(), method: method(*number) })
     }
 }
 
-/// How the screen-lock credential is given, from whether it is a pattern.
-fn method(pattern: u8) -> UnlockMethod {
-    if pattern != 0 { UnlockMethod::Pattern } else { UnlockMethod::Password }
+/// How the screen-lock credential is given, as the platform process numbers it: typed (0), drawn as a pattern (1), or
+/// not at all on a device that has none and unlocks to a swipe (2).
+fn method(number: u8) -> UnlockMethod {
+    match number {
+        1 => UnlockMethod::Pattern,
+        2 => UnlockMethod::Nothing,
+        _ => UnlockMethod::Password,
+    }
 }
 
 /// A shortcut of an app, such as a camera's selfie, as the device's launcher shows it when the app's icon is held.

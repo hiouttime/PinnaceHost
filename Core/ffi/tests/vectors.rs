@@ -341,7 +341,6 @@ fn frames() -> Vec<(&'static str, Frame)> {
                 picture: None,
                 computer_name: "Studio".into(),
                 method: UnlockMethod::Password,
-                passwordless: false,
             }),
             update: None,
             portholes: vec![],
@@ -563,7 +562,6 @@ fn responses() -> Vec<ControlResponse> {
         picture: None,
         computer_name: "Studio".into(),
         method: UnlockMethod::Password,
-        passwordless: false,
     };
     let bar = MenuSource::Bar { pid: 501, index: Integer(2) };
     let dock = MenuSource::Dock { path: "/Applications/Safari.app".into() };
@@ -622,7 +620,6 @@ fn responses() -> Vec<ControlResponse> {
                 picture: Some(vec![0xFF, 0xD8]),
                 computer_name: "Studio".into(),
                 method: UnlockMethod::Password,
-                passwordless: false,
             },
         }),
         ControlResponse::Admission(AdmissionResponse::PasswordRequired {
@@ -631,7 +628,6 @@ fn responses() -> Vec<ControlResponse> {
                 picture: None,
                 computer_name: "Pixel".into(),
                 method: UnlockMethod::Pattern,
-                passwordless: false,
             },
         }),
         ControlResponse::Admission(AdmissionResponse::PasswordRejected {}),
@@ -777,7 +773,7 @@ fn responses() -> Vec<ControlResponse> {
         ControlResponse::TextInput { state: None, focused: false },
         ControlResponse::TextInput { state: Some(TextInputState { caret: None, ..field }), focused: false },
         ControlResponse::ScreenLock { user: Some(ann.clone()) },
-        ControlResponse::ScreenLock { user: Some(HostUser { passwordless: true, ..ann }) },
+        ControlResponse::ScreenLock { user: Some(HostUser { method: UnlockMethod::Nothing, ..ann }) },
         ControlResponse::ScreenLock { user: None },
     ])
     .chain(unlock.map(|reason| ControlResponse::UnlockFailed { reason }))

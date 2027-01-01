@@ -104,8 +104,7 @@ fn downloads() -> PathBuf {
 }
 
 fn user() -> HostUser {
-    let method = UnlockMethod::Password;
-    HostUser { name: "tester".into(), picture: None, computer_name: "Test host".into(), method, passwordless: false }
+    HostUser { name: "tester".into(), picture: None, computer_name: "Test host".into(), method: UnlockMethod::Password }
 }
 
 #[async_trait::async_trait]

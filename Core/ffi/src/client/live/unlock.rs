@@ -47,8 +47,6 @@ pub struct Unlock {
     typed: Option<String>,
     /// The prompt is being answered with the kept password.
     answers_kept: bool,
-    /// The lock screen was given the empty password since it locked.
-    opened: bool,
 }
 
 impl Unlock {
@@ -82,15 +80,12 @@ impl Unlock {
         Some(password)
     }
 
-    /// The empty password, for the lock screen of a user who has none: given once, with nobody asked. Where the host
-    /// doesn't take it, the person types theirs.
+    /// The password to unlock the screen with where nobody is asked for one: on the lock screen of a user who has none,
+    /// while nothing was tried on it.
     pub fn open(&mut self) -> Option<String> {
-        let passwordless = self.state.user.as_ref().is_some_and(|user| user.passwordless);
-        if !passwordless || std::mem::replace(&mut self.opened, true) {
-            return None;
-        }
+        let password = self.state.user.as_ref()?.method.unasked().filter(|_| self.state.step == UnlockStep::Ready)?;
         self.state.step = UnlockStep::Unlocking;
-        Some(String::new())
+        Some(password)
     }
 
     /// The password to answer the prompt with, as `unlock`. `None` for a prompt that only asks for a yes, so that it is
@@ -120,18 +115,18 @@ impl Unlock {
 
     /// The host's screen locked, or unlocked without a `user`. Returns the typed password that unlocked it, to keep.
     pub fn screen_lock(&mut self, user: Option<HostUser>) -> Option<String> {
+        // Told again what it said last, as every session is as it starts, nothing is new: a password on its way still is.
+        if self.state.user == user {
+            return None;
+        }
         // Counted from the start each time it locks: clearing it as it unlocks would look like one more wrong password to
         // a card on its way out.
         if self.state.user.is_none() {
             self.state.rejections = 0;
         }
         let unlocked = user.is_none();
-        // Told again of the lock screen the empty password went to, as right after a session starts, nothing is new.
-        self.opened &= self.state.user == user;
-        if !self.opened {
-            self.state.step = UnlockStep::Ready;
-        }
         self.state.user = user;
+        self.state.step = UnlockStep::Ready;
         self.typed.take_if(|_| unlocked)
     }
 
@@ -170,32 +165,31 @@ mod tests {
     use super::*;
     use crate::codec::UnlockMethod;
 
-    fn user(passwordless: bool) -> HostUser {
-        let method = UnlockMethod::Password;
-        HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method, passwordless }
+    fn user(method: UnlockMethod) -> HostUser {
+        HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method }
     }
 
     fn locked(password: Option<&str>) -> Unlock {
         let mut unlock = Unlock::default();
         unlock.set_password(password.map(String::from));
-        assert_eq!(unlock.screen_lock(Some(user(false))), None);
+        assert_eq!(unlock.screen_lock(Some(user(UnlockMethod::Password))), None);
         unlock
     }
 
     #[test]
-    fn the_lock_screen_of_a_user_without_a_password_is_opened_once() {
+    fn the_lock_screen_of_a_user_without_a_password_opens_unasked() {
         let mut unlock = Unlock::default();
-        unlock.screen_lock(Some(user(true)));
+        unlock.screen_lock(Some(user(UnlockMethod::Nothing)));
         assert_eq!(unlock.open().as_deref(), Some(""));
-        unlock.screen_lock(Some(user(true)));
+        unlock.screen_lock(Some(user(UnlockMethod::Nothing)));
         assert_eq!(unlock.state.step, UnlockStep::Unlocking, "told again as the session starts, it is still opening");
         assert_eq!(unlock.open(), None);
         assert_eq!(unlock.screen_lock(None), None, "nothing to keep");
-        unlock.screen_lock(Some(user(true)));
+        unlock.screen_lock(Some(user(UnlockMethod::Nothing)));
         assert_eq!(unlock.open().as_deref(), Some(""), "it locked again");
         unlock.fail(UnlockFailure::WrongPassword);
-        assert_eq!(unlock.open(), None, "the person types theirs");
-        assert_eq!(locked(None).open(), None, "a user with a password is asked for it");
+        assert_eq!(unlock.open(), None, "what comes next is the person's");
+        assert_eq!(locked(Some("kept")).open(), None, "a user with a password is asked for it");
     }
 
     #[test]

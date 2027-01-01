@@ -21,7 +21,7 @@ const FREE_UNLOCK_SLIPS: u32 = 3;
 
 /// Whether a password is the host's user's login password, checked as the login window checks it, so every wrong one
 /// counts toward locking the account. A user without one has the empty password, which no client sends unless the host
-/// said so (`HostUser.passwordless`).
+/// said so (`UnlockMethod::Nothing`).
 #[async_trait::async_trait]
 pub trait LoginPassword: Send + Sync {
     async fn is_right(&self, password: String) -> bool;

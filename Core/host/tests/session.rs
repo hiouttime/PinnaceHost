@@ -94,7 +94,6 @@ impl Host for Busy {
             picture: None,
             computer_name: "Test host".into(),
             method: UnlockMethod::Password,
-            passwordless: false,
         }
     }
     async fn locked(&self) -> Option<HostUser> {

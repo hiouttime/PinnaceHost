@@ -249,8 +249,8 @@ impl<C: Control> Admitting<'_, C> {
     }
 
     async fn give_password(&mut self, user: HostUser, paired: bool) -> Result<ControlResponse, ClientError> {
-        // Given before the person is asked: the saved password, or the empty one of a user who has none.
-        let mut known = if user.passwordless { Some(String::new()) } else { self.password.clone() };
+        // Given before the person is asked: the one the user's method asks nobody for, or the saved one.
+        let mut known = user.method.unasked().or_else(|| self.password.clone());
         let mut wrong = false;
         loop {
             let typed = known.is_none();
@@ -360,12 +360,12 @@ mod tests {
 
         /// The same host, its user without a login password.
         fn passwordless(mut self) -> Self {
-            self.user.passwordless = true;
+            self.user.method = UnlockMethod::Nothing;
             self
         }
 
         fn password(&self) -> &'static str {
-            if self.user.passwordless { "" } else { PASSWORD }
+            if self.user.method == UnlockMethod::Nothing { "" } else { PASSWORD }
         }
 
         fn sent(&self) -> Vec<ControlRequest> {
@@ -480,8 +480,7 @@ mod tests {
     }
 
     fn user() -> HostUser {
-        let method = UnlockMethod::Password;
-        HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method, passwordless: false }
+        HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method: UnlockMethod::Password }
     }
 
     fn hello() -> ControlResponse {
@@ -554,8 +553,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_user_without_a_password_is_given_the_empty_one_unasked() {
-        let greeting = AdmissionResponse::PasswordRequired { user: HostUser { passwordless: true, ..user() } };
-        let host = Host::new("100003", ControlResponse::Admission(greeting)).passwordless();
+        let user = HostUser { method: UnlockMethod::Nothing, ..user() };
+        let greeting = ControlResponse::Admission(AdmissionResponse::PasswordRequired { user });
+        let host = Host::new("100003", greeting).passwordless();
         let person = Person::new(true, Vec::new());
         let admission = run(&host, &person, Some("stale"), true).await.unwrap();
         assert_eq!(admission.accepted_password, None);

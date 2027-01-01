@@ -47,25 +47,21 @@ final class Lock {
     }
 
     /**
-     * Whose screen-lock credential unlocks the device: {@code [u8 credential][name]}, the credential's bits saying that
-     * it is a pattern (1) and that the device has none (2). The name is the one in the system's settings, or the
-     * system's own word for the owner, in its language, where none is set.
+     * Whose screen-lock credential unlocks the device: {@code [u8 method][name]}, the method saying how the credential
+     * is given: typed (0), drawn as a pattern (1), or not at all on a device that has none and unlocks to a swipe (2).
+     * The name is the one in the system's settings, or the system's own word for the owner, in its language, where none
+     * is set.
      */
     byte[] owner() {
         byte[] name = users.getUserName().getBytes(StandardCharsets.UTF_8);
         String type = credentialType();
-        int credential = (type.equalsIgnoreCase("pattern") ? 1 : 0) | (type.equalsIgnoreCase("none") ? 2 : 0);
-        return ByteBuffer.allocate(1 + name.length).put((byte) credential).put(name).array();
+        int method = type.equalsIgnoreCase("pattern") ? 1 : type.equalsIgnoreCase("none") ? 2 : 0;
+        return ByteBuffer.allocate(1 + name.length).put((byte) method).put(name).array();
     }
 
     /** Whether the screen-lock credential is a pattern, which is drawn, not typed. */
     static boolean isPattern() {
         return credentialType().equalsIgnoreCase("pattern");
-    }
-
-    /** Whether the device has no screen-lock credential, so that a swipe unlocks it. */
-    static boolean hasNoCredential() {
-        return credentialType().equalsIgnoreCase("none");
     }
 
     /** The kind of the screen-lock credential, in the system's own word for it. */
@@ -94,7 +90,7 @@ final class Lock {
      */
     boolean verify(String password) {
         if (password.isEmpty()) {
-            return hasNoCredential();
+            return credentialType().equalsIgnoreCase("none");
         }
         try {
             // TODO: the credential is on this process's argv, which other shell-user processes can read; call

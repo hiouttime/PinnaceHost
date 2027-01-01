@@ -1015,8 +1015,7 @@ mod tests {
     fn worker() -> Worker {
         let stage = Stage { left: -1920, top: 0, width: 1920, height: 1080, scale: 1.0 };
         let method = UnlockMethod::Password;
-        let (name, computer_name) = ("me".into(), "PC".into());
-        let user = HostUser { name, picture: None, computer_name, method, passwordless: false };
+        let user = HostUser { name: "me".into(), picture: None, computer_name: "PC".into(), method };
         Worker::new(stage, DisplayMode::Windowed, user, Reply::channel().0, Arc::default())
     }
 

@@ -52,8 +52,7 @@ impl HostScript for Ear {
 }
 
 fn user() -> HostUser {
-    let method = UnlockMethod::Password;
-    HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method, passwordless: false }
+    HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method: UnlockMethod::Password }
 }
 
 #[async_trait::async_trait]
@@ -64,7 +63,7 @@ impl SessionApp for Desk {
                 computer_name: "Studio".into(),
                 platform: HostPlatform::Macos,
                 version: "1".into(),
-                features: vec![HostFeature::Files],
+                features: vec![HostFeature::Files, HostFeature::Unlock],
                 agent_providers: vec![],
                 controller: self.operated.then(|| "Tablet".into()),
                 locked: self.locked.then(user),
@@ -206,6 +205,26 @@ async fn a_host_in_use_is_left_alone_or_taken_over() {
     let ControlRequest::BeginSession { options, role } = begun else { unreachable!() };
     assert_eq!((role, options.display.size.width.0, options.stream.max_bitrate.0), (SessionRole::Observe, 1000, 150_000_000));
     fixture.change(|change| matches!(change, SessionChange::Unlock { state } if state.user.is_some()).then_some(())).await;
+}
+
+#[tokio::test]
+async fn the_screen_of_a_user_without_a_password_is_unlocked_unasked() {
+    let (mut fixture, host) = Fixture::live().await;
+    let sent = |request: &ControlRequest| {
+        matches!(request, ControlRequest::Unlock { .. } | ControlRequest::ResizeDisplay(_))
+    };
+    let locked = ControlResponse::ScreenLock { user: Some(HostUser { method: UnlockMethod::Nothing, ..user() }) };
+    host.say(locked.clone());
+    let empty = ControlRequest::Unlock { password: String::new(), target: UnlockTarget::Screen };
+    assert_eq!(fixture.asked(sent).await, empty);
+
+    // Told again that it is locked, as every session is as it starts, there is nothing new to unlock.
+    host.say(locked);
+    host.say(ControlResponse::ScreenLock { user: None });
+    let unlocked = |change| matches!(change, SessionChange::Unlock { state } if state.user.is_none()).then_some(());
+    fixture.change(unlocked).await;
+    fixture.session.set_view(view(1200.0));
+    assert!(matches!(fixture.asked(sent).await, ControlRequest::ResizeDisplay(_)), "the empty password went once");
 }
 
 #[tokio::test]

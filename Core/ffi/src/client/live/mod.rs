@@ -626,10 +626,11 @@ impl LiveSession {
         self.core.with(|live| live.unlock.set_password(password));
     }
 
-    /// Unlocks the host with the password the person typed, or the kept one.
+    /// Unlocks the host with the password the person typed, or the kept one. Asked only of a host that lists `unlock`:
+    /// another would say again that it is locked, which is nothing new.
     pub fn unlock(&self, typed: Option<String>) {
         self.core.with(|live| {
-            if let Some(password) = live.unlock.unlock(typed) {
+            if live.unlocks && let Some(password) = live.unlock.unlock(typed) {
                 live.send(ControlRequest::Unlock { password, target: UnlockTarget::Screen });
             }
         });
@@ -966,8 +967,8 @@ impl Live {
         self.ready && self.controller == Controller::You {}
     }
 
-    /// Opens the lock screen of a user who has no login password, which takes no asking, as this device comes to
-    /// operate the host or the screen locks under it.
+    /// Unlocks the screen of a user who has no login password, with nobody asked, as this device comes to operate the
+    /// host or the screen locks under it.
     fn open_lock(&mut self) {
         if self.is_operating() && self.unlocks && let Some(password) = self.unlock.open() {
             self.send(ControlRequest::Unlock { password, target: UnlockTarget::Screen });

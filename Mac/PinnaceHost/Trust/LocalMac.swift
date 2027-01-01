@@ -8,7 +8,7 @@ import SystemConfiguration
 import UniformTypeIdentifiers
 import os
 
-/// Whether the user's account was found to have a login password (`LocalMac.hasNoPassword`).
+/// Whether the user's account was found to have a login password (`LocalMac.loginMethod`).
 nonisolated private let hasPassword = OSAllocatedUnfairLock(initialState: false)
 
 /// What this Mac tells phones about itself: its name, its user, where it answers, and whether a password is its
@@ -21,14 +21,14 @@ nonisolated enum LocalMac {
     return (try? record?.verifyPassword(password)) != nil
   }
 
-  /// Whether this Mac's user has no login password, so that a phone is asked for none. Only the empty one tells, and on
-  /// an account that has a password it is a wrong one, which counts as a failed attempt: once it was wrong, it isn't
-  /// tried again.
-  @concurrent static func hasNoPassword() async -> Bool {
-    if hasPassword.withLock({ $0 }) { return false }
+  /// How this Mac's user gives their login password: typed, or not at all where they have none, so that a phone is
+  /// asked for none. Only the empty one tells, and on an account that has a password it is a wrong one, which counts as
+  /// a failed attempt: once it was wrong, it isn't tried again.
+  @concurrent static func loginMethod() async -> UnlockMethod {
+    if hasPassword.withLock({ $0 }) { return .password }
     let none = await isLoginPassword("")
     hasPassword.withLock { $0 = !none }
-    return none
+    return none ? .nothing : .password
   }
 
   /// Whose password the phone is asked for: this Mac's user, with their account picture made small enough to send.
@@ -54,8 +54,7 @@ nonisolated enum LocalMac {
     return HostUser(
       name: fullName.isEmpty ? NSUserName() : fullName, picture: thumbnail?.encoded(as: .jpeg, quality: 0.8),
       computerName: name,
-      method: .password,
-      passwordless: await hasNoPassword()
+      method: await loginMethod()
     )
   }
 
