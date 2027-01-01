@@ -1,9 +1,10 @@
 //! Pinnace's icon, the one the Mac app and the repository show (`.github/icon.png`, rendered from the Mac app's
-//! `AppIcon.icon`), at whatever size the tray, a window or the panel asks for.
+//! `AppIcon.icon`), at whatever size the tray asks for, from the 256-pixel copy the build makes (`resources` in
+//! build.rs).
 
 use std::sync::OnceLock;
 
-const ICON: &[u8] = include_bytes!("../../../.github/icon.png");
+const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"));
 
 /// The icon as decoded: straight RGBA, `side` pixels square.
 struct Decoded {

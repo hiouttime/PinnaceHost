@@ -132,10 +132,11 @@ fn plain(text: &str) -> String {
     out.replace("**", "")
 }
 
-/// `$OUT_DIR/host.res`, linked into `PinnaceHost.exe`: the multi-size app icon (`RT_ICON` + `RT_GROUP_ICON`, rendered
-/// from `../.github/icon.png`) for Explorer, Start menu shortcuts, Settings › Apps, `pinnace-host://` and UAC, plus
-/// `VS_VERSION_INFO` (`RT_VERSION`) matching `CARGO_PKG_VERSION`. Written directly as a 32-bit `.res` object so builds
-/// do not depend on finding `rc.exe` on `PATH`.
+/// `$OUT_DIR/icon.png`, the largest size of the app icon, which src/ui/logo.rs scales; and `$OUT_DIR/host.res`, linked
+/// into `PinnaceHost.exe`: the multi-size app icon (`RT_ICON` + `RT_GROUP_ICON`, rendered from `../.github/icon.png`) for
+/// Explorer, Start menu shortcuts, Settings › Apps, `pinnace-host://` and UAC, plus `VS_VERSION_INFO` (`RT_VERSION`)
+/// matching `CARGO_PKG_VERSION`. Written directly as a 32-bit `.res` object so builds do not depend on finding `rc.exe`
+/// on `PATH`.
 fn resources() {
     const ICON_PATH: &str = "../.github/icon.png";
     const SIZES: [u32; 9] = [256, 128, 64, 48, 40, 32, 24, 20, 16];
@@ -155,6 +156,7 @@ fn resources() {
     assert_eq!(info.width, info.height);
     let side = info.width as usize;
 
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let mut res = Vec::new();
     // 32-byte null preamble identifying a 32-bit Windows .res file.
     write_res_record(&mut res, 0, 0, 0, 0, &[]);
@@ -168,6 +170,9 @@ fn resources() {
         let id = (index + 1) as u16;
         let scaled = scale_icon(&rgba, side, size);
         let payload = if size == 256 { encode_png(&scaled, size) } else { encode_dib(&scaled, size) };
+        if size == 256 {
+            std::fs::write(out.join("icon.png"), &payload).expect("icon.png writes");
+        }
         write_res_record(&mut res, RT_ICON, id, 0x1010, 0x0409, &payload);
 
         let dim = if size >= 256 { 0u8 } else { size as u8 };
@@ -183,7 +188,7 @@ fn resources() {
     write_res_record(&mut res, RT_GROUP_ICON, 1, 0x1030, 0x0409, &group);
     write_res_record(&mut res, RT_VERSION, 1, 0x1030, 0x0409, &version_info(env!("CARGO_PKG_VERSION")));
 
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("host.res");
+    let out = out.join("host.res");
     std::fs::write(&out, &res).expect("host.res writes");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rustc-link-arg-bins={}", out.display());

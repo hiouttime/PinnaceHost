@@ -158,8 +158,8 @@ component Page {
     }
 }
 
-// The Mac welcome's fleet (WelcomeIntro.swift): small sails crossing behind Welcome, each at its own pace, rocking on
-// the swell from its stern.
+// The Mac welcome's fleet (WelcomeIntro.swift): small sails crossing behind Welcome, each at its own pace, rising and
+// falling on the swell.
 component Boats {
     property <float> shown;
     animate shown { duration: 800ms; easing: Theme.decelerate; }
@@ -183,8 +183,6 @@ component Boats {
         width: boat.size;
         height: boat.size * 520 / 490;
         opacity: boat.opacity * 0.6;
-        transform-rotation: self.rock * -3deg;
-        transform-origin: { x: self.width / 2, y: self.height };
         for sail in [
             { fill: boat.back, commands: "M 392.98 260.43 A 25 25 0 0 1 436.9 250.51 A 726.16 726.16 0 0 1 594.81 711.16 A 26 26 0 0 1 567.76 736.83 A 3446.5 3446.5 0 0 0 298.9 736.42 A 26 26 0 0 1 273.1 702.71 A 6187.17 6187.17 0 0 0 392.98 260.43 Z" },
             { fill: boat.front, commands: "M 491.12 433.15 A 23 23 0 0 1 526.73 415.96 A 514.68 514.68 0 0 1 740.22 713.83 A 26 26 0 0 1 714.03 746.44 A 3005.12 3005.12 0 0 0 469.9 746.52 A 24 24 0 0 1 445.56 717.04 A 1989 1989 0 0 0 491.12 433.15 Z" },

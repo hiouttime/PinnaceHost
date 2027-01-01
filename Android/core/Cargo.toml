@@ -20,7 +20,7 @@ anyhow = "1"
 # Implementing the core's login-password trait, which is async.
 async-trait = "0.1"
 log = "0.4"
-env_logger = "0.11"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 # The device's network addresses, at the version the core reads them with.
 nix = { version = "0.26.4", default-features = false, features = ["net"] }
 rand = "0.9"

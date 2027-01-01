@@ -251,15 +251,13 @@ export component Reveal inherits Rectangle {
     }
 }
 
-// At the right of a row that opens: it turns over as the row does.
+// At the right of a row that opens: it points the way the row goes next.
 export component Chevron inherits Glyph {
     in property <bool> open;
     width: 24px;
-    text: "\u{E70D}";
+    text: root.open ? "\u{E70E}" : "\u{E70D}";
     font-size: 11px;
     color: Theme.secondary;
-    transform-rotation: root.open ? 180deg : 0deg;
-    animate transform-rotation { duration: Theme.resize; easing: Theme.decelerate; }
 }
 
 // How much of something there is, in orange as it becomes urgent.
