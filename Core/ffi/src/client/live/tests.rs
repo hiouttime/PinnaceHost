@@ -52,7 +52,8 @@ impl HostScript for Ear {
 }
 
 fn user() -> HostUser {
-    HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method: UnlockMethod::Password }
+    let method = UnlockMethod::Password;
+    HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method, passwordless: false }
 }
 
 #[async_trait::async_trait]

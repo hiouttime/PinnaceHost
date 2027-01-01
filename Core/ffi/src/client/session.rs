@@ -249,11 +249,13 @@ impl<C: Control> Admitting<'_, C> {
     }
 
     async fn give_password(&mut self, user: HostUser, paired: bool) -> Result<ControlResponse, ClientError> {
-        let mut saved = self.password.clone();
+        // Given before the person is asked: the saved password, or the empty one of a user who has none.
+        let mut known = if user.passwordless { Some(String::new()) } else { self.password.clone() };
         let mut wrong = false;
         loop {
-            let given = match saved.take() {
-                Some(saved) => saved,
+            let typed = known.is_none();
+            let given = match known.take() {
+                Some(known) => known,
                 None => match self.ask(PairingPrompt::Password { user: user.clone(), wrong }).await? {
                     Asked::Person(PairingAnswer::Password { password }) => password,
                     Asked::Person(PairingAnswer::Code { .. } | PairingAnswer::Cancel) => {
@@ -270,9 +272,7 @@ impl<C: Control> Admitting<'_, C> {
                 ControlResponse::Admission(AdmissionResponse::PasswordRejected {}) => wrong = true,
                 hello @ ControlResponse::Hello { .. } => {
                     self.paired = paired;
-                    if self.password.as_ref() != Some(&given) {
-                        self.accepted = Some(given);
-                    }
+                    self.accepted = typed.then_some(given);
                     return Ok(hello);
                 }
                 other => return Ok(other),
@@ -338,6 +338,7 @@ mod tests {
     struct Host {
         code: &'static str,
         honest: bool,
+        user: HostUser,
         after_code: Vec<ControlResponse>,
         state: Mutex<HostState>,
     }
@@ -354,7 +355,17 @@ mod tests {
     impl Host {
         fn new(code: &'static str, greeting: ControlResponse) -> Self {
             let state = HostState { replies: VecDeque::from([greeting]), ..HostState::default() };
-            Host { code, honest: true, after_code: Vec::new(), state: Mutex::new(state) }
+            Host { code, honest: true, user: user(), after_code: Vec::new(), state: Mutex::new(state) }
+        }
+
+        /// The same host, its user without a login password.
+        fn passwordless(mut self) -> Self {
+            self.user.passwordless = true;
+            self
+        }
+
+        fn password(&self) -> &'static str {
+            if self.user.passwordless { "" } else { PASSWORD }
         }
 
         fn sent(&self) -> Vec<ControlRequest> {
@@ -387,13 +398,13 @@ mod tests {
                             reason: CodeRejection::Wrong,
                         })];
                     }
-                    let confirmation = own.unwrap_or_else(|| vec![0; 32]);
+                    let (confirmation, user) = (own.unwrap_or_else(|| vec![0; 32]), self.user.clone());
                     vec![
                         ControlResponse::Admission(AdmissionResponse::CodeConfirm { confirmation }),
-                        ControlResponse::Admission(AdmissionResponse::PasswordRequired { user: user() }),
+                        ControlResponse::Admission(AdmissionResponse::PasswordRequired { user }),
                     ]
                 }
-                AdmissionRequest::Authenticate { password, .. } if password == PASSWORD => vec![hello()],
+                AdmissionRequest::Authenticate { password, .. } if password == self.password() => vec![hello()],
                 AdmissionRequest::Authenticate { .. } => {
                     vec![ControlResponse::Admission(AdmissionResponse::PasswordRejected {})]
                 }
@@ -469,7 +480,8 @@ mod tests {
     }
 
     fn user() -> HostUser {
-        HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method: UnlockMethod::Password }
+        let method = UnlockMethod::Password;
+        HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method, passwordless: false }
     }
 
     fn hello() -> ControlResponse {
@@ -538,6 +550,28 @@ mod tests {
         let admission = run(&host, &person, Some("stale"), true).await.unwrap();
         assert_eq!(admission.accepted_password.as_deref(), Some(PASSWORD));
         assert_eq!(person.asked(), vec![PairingPrompt::Password { user: user(), wrong: true }]);
+    }
+
+    #[tokio::test]
+    async fn a_user_without_a_password_is_given_the_empty_one_unasked() {
+        let greeting = AdmissionResponse::PasswordRequired { user: HostUser { passwordless: true, ..user() } };
+        let host = Host::new("100003", ControlResponse::Admission(greeting)).passwordless();
+        let person = Person::new(true, Vec::new());
+        let admission = run(&host, &person, Some("stale"), true).await.unwrap();
+        assert_eq!(admission.accepted_password, None);
+        assert!(person.asked().is_empty());
+        assert_eq!(authenticated(&host), 1, "the saved one isn't tried");
+    }
+
+    #[tokio::test]
+    async fn the_code_alone_pairs_with_a_user_without_a_password() {
+        let pairing = ControlResponse::Admission(AdmissionResponse::PairingRequired {});
+        let host = Host::new("100004", pairing).passwordless();
+        let person = Person::new(false, vec![code("100004")]);
+        let admission = run(&host, &person, None, true).await.unwrap();
+        assert_eq!(admission.paired_host_key.as_deref(), Some(HOST_KEY));
+        assert_eq!(admission.accepted_password, None, "nothing to keep");
+        assert_eq!(person.asked(), vec![PairingPrompt::EnterCode { issue: None }]);
     }
 
     #[tokio::test]

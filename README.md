@@ -54,7 +54,7 @@ We open-sourced Pinnace Host and its wire protocol so you can use it with peace 
 1. Download `PinnaceHost-<version>.dmg` from [Releases](https://github.com/hiouttime/PinnaceHost/releases), open it, and drag **Pinnace Host** to **Applications**.
 2. Open **Pinnace Host** and follow the three-step setup window:
    - **Grant permissions:** Enable **Accessibility** (input, menus, Touch Bar, window placement), **Screen Recording** (virtual display and window previews), and **Audio Capture** (system sound). The same step optionally installs the **Camera Extension** and **Microphone Driver**.
-   - **Pair a device:** Install Pinnace from [pinnace.app](https://pinnace.app) and pair by verifying your computer's login password once inside the encrypted channel. Devices on the same iCloud account or Tailnet user trust each other without typing a pairing code.
+   - **Pair a device:** Install Pinnace from [pinnace.app](https://pinnace.app) and pair by verifying your computer's login password once inside the encrypted channel. Devices on the same iCloud account or Tailnet user trust each other without typing a pairing code. A computer whose account has no password asks for none: the pairing code, or that trust, is enough.
    - **Set up remote access:** Local network and iCloud P2P work out of the box. For strict firewalls and NATs, sign in to **Tailscale / Headscale** or connect your **Cloudflare** account right inside Pinnace Host.
 
 Releases use two channels: `vX.Y.Z` (stable) and `vX.Y.Z-beta.N` (pre-release). Each build auto-updates only within its own channel; install a DMG from the other channel manually to switch.

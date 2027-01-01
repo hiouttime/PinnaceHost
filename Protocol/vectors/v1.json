@@ -723,6 +723,10 @@
       "direction": "response"
     },
     {
+      "cbor": "a10ea100a40063416e6e026653747564696f030004f5",
+      "direction": "response"
+    },
+    {
       "cbor": "a10ea0",
       "direction": "response"
     },

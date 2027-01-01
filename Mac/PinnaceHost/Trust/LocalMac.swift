@@ -6,6 +6,10 @@ import PinnaceHostKit
 import PinnaceProtocol
 import SystemConfiguration
 import UniformTypeIdentifiers
+import os
+
+/// Whether the user's account was found to have a login password (`LocalMac.hasNoPassword`).
+nonisolated private let hasPassword = OSAllocatedUnfairLock(initialState: false)
 
 /// What this Mac tells phones about itself: its name, its user, where it answers, and whether a password is its
 /// user's login password.
@@ -15,6 +19,16 @@ nonisolated enum LocalMac {
     let node = try? ODNode(session: .default(), type: ODNodeType(kODNodeTypeAuthentication))
     let record = try? node?.record(withRecordType: kODRecordTypeUsers, name: NSUserName(), attributes: nil)
     return (try? record?.verifyPassword(password)) != nil
+  }
+
+  /// Whether this Mac's user has no login password, so that a phone is asked for none. Only the empty one tells, and on
+  /// an account that has a password it is a wrong one, which counts as a failed attempt: once it was wrong, it isn't
+  /// tried again.
+  @concurrent static func hasNoPassword() async -> Bool {
+    if hasPassword.withLock({ $0 }) { return false }
+    let none = await isLoginPassword("")
+    hasPassword.withLock { $0 = !none }
+    return none
   }
 
   /// Whose password the phone is asked for: this Mac's user, with their account picture made small enough to send.
@@ -40,7 +54,8 @@ nonisolated enum LocalMac {
     return HostUser(
       name: fullName.isEmpty ? NSUserName() : fullName, picture: thumbnail?.encoded(as: .jpeg, quality: 0.8),
       computerName: name,
-      method: .password
+      method: .password,
+      passwordless: await hasNoPassword()
     )
   }
 

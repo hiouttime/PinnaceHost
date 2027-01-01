@@ -20,7 +20,8 @@ const MAX_WRONG_PASSWORDS: u32 = 3;
 const FREE_UNLOCK_SLIPS: u32 = 3;
 
 /// Whether a password is the host's user's login password, checked as the login window checks it, so every wrong one
-/// counts toward locking the account.
+/// counts toward locking the account. A user without one has the empty password, which no client sends unless the host
+/// said so (`HostUser.passwordless`).
 #[async_trait::async_trait]
 pub trait LoginPassword: Send + Sync {
     async fn is_right(&self, password: String) -> bool;
@@ -236,9 +237,6 @@ impl PairingGate {
     /// one's: one at a time, and not at all while the device has to wait after wrong ones. Returns why not, or none
     /// once it is right.
     pub async fn check_unlock(&self, key: String, password: String) -> Option<UnlockFailure> {
-        if password.is_empty() {
-            return Some(UnlockFailure::WrongPassword);
-        }
         self.wait_for_check().await;
             {
                 let mut gate = self.gate();
@@ -529,12 +527,11 @@ mod tests {
     #[tokio::test]
     async fn a_device_that_keeps_giving_wrong_unlock_passwords_waits_unchecked() {
         let (gate, login) = gate();
-        assert_eq!(gate.check_unlock("k".into(), String::new()).await, Some(UnlockFailure::WrongPassword));
         for _ in 0..3 {
             assert_eq!(gate.check_unlock("k".into(), "wrong".into()).await, Some(UnlockFailure::WrongPassword));
         }
         assert_eq!(gate.check_unlock("k".into(), "right".into()).await, Some(UnlockFailure::TooManyAttempts));
-        assert_eq!(login.checks.load(Ordering::SeqCst), 3, "neither the empty one nor the waiting one is checked");
+        assert_eq!(login.checks.load(Ordering::SeqCst), 3, "the one that waits isn't checked");
         assert_eq!(gate.check_unlock("other".into(), "right".into()).await, None);
         assert_eq!(gate.check_password("right".into(), false).await, None, "unlocking doesn't lock pairing");
     }
@@ -555,5 +552,20 @@ mod tests {
         assert_eq!(gate.check_unlock("k".into(), "1234".into()).await, None);
         assert_eq!(gate.check_unlock("k".into(), "4321".into()).await, Some(UnlockFailure::WrongPassword));
         assert_eq!(gate.check_password("1234".into(), false).await, Some(AuthenticationFailure::WrongPassword));
+    }
+
+    #[tokio::test]
+    async fn a_user_without_a_password_has_the_empty_one() {
+        struct Passwordless;
+        #[async_trait::async_trait]
+        impl LoginPassword for Passwordless {
+            async fn is_right(&self, password: String) -> bool {
+                password.is_empty()
+            }
+        }
+        let gate = PairingGate::new(Arc::new(Passwordless));
+        assert_eq!(gate.check_password(String::new(), false).await, None);
+        assert_eq!(gate.check_unlock("k".into(), String::new()).await, None);
+        assert_eq!(gate.check_unlock("k".into(), "typed".into()).await, Some(UnlockFailure::WrongPassword));
     }
 }

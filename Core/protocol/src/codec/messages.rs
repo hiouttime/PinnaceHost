@@ -1063,6 +1063,10 @@ pub struct HostUser {
     /// The host's name, as `HostInfo.computerName`, so the client can say whose password it asks for before `hello`.
     pub computer_name: String,
     pub method: UnlockMethod,
+    /// The user has no login password: the empty one is theirs, and a client gives it without asking anyone.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passwordless: bool,
 }
 
 /// How a host's login password is given.
@@ -1755,6 +1759,7 @@ mod tests {
             picture: Some(vec![0xFF, 0xD8, 0xFF]),
             computer_name: "Studio".into(),
             method: UnlockMethod::Password,
+            passwordless: false,
         }
     }
 
@@ -2193,6 +2198,7 @@ mod tests {
             ControlResponse::TextInput { state: None, focused: false },
             ControlResponse::ScreenLock { user: Some(HostUser { picture: None, ..user() }) },
             ControlResponse::ScreenLock { user: Some(HostUser { method: UnlockMethod::Pattern, ..user() }) },
+            ControlResponse::ScreenLock { user: Some(HostUser { passwordless: true, ..user() }) },
             ControlResponse::ScreenLock { user: None },
             prompt("“Safari”正在尝试自动填充密码。", Some(UnlockMethod::Password)),
             prompt("Wallet", Some(UnlockMethod::Pattern)),

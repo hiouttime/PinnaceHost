@@ -54,7 +54,7 @@ Pinnace 是一款为触控重塑的远程桌面与编程智能体软件。从手
 1. 从 [Releases](https://github.com/hiouttime/PinnaceHost/releases) 下载 `PinnaceHost-<版本>.dmg`，打开后将 **Pinnace Host** 拖入「应用程序」。
 2. 打开 **Pinnace Host**，按设置向导完成三步配置：
    - **授予权限：** 开启**辅助功能**（点击与输入、读取菜单栏与 Touch Bar、摆放窗口）、**屏幕录制**（推流虚拟显示器与截取窗口缩略图）和**录制音频**（同步系统声音）。同一页面还可按需安装**摄像头扩展**与**麦克风驱动**。
-   - **添加设备：** 从 [pinnace.app](https://pinnace.app) 安装 Pinnace，在加密通道内验证一次电脑的登录密码即可完成配对；登录同一 iCloud 账号或同一 Tailnet 账号的设备免输配对码自动互信。
+   - **添加设备：** 从 [pinnace.app](https://pinnace.app) 安装 Pinnace，在加密通道内验证一次电脑的登录密码即可完成配对；登录同一 iCloud 账号或同一 Tailnet 账号的设备免输配对码自动互信。电脑账户没有设置密码时不再验证密码，凭配对码或上述互信即可。
    - **配置异地连接：** 局域网与同账号 iCloud P2P 开箱即用。若需跨越严苛防火墙与对称 NAT，可直接在 Pinnace Host 内登录 **Tailscale / Headscale** 或连接你自己的 **Cloudflare** 账号。
 
 发布分为两个通道：`vX.Y.Z` 是正式版，`vX.Y.Z-beta.N` 是测试版（pre-release）。每个版本只在自身通道内自动更新；如需切换通道，手动安装另一通道的 DMG 即可。

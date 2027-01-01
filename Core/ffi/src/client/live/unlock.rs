@@ -47,6 +47,8 @@ pub struct Unlock {
     typed: Option<String>,
     /// The prompt is being answered with the kept password.
     answers_kept: bool,
+    /// The lock screen was given the empty password since it locked.
+    opened: bool,
 }
 
 impl Unlock {
@@ -78,6 +80,17 @@ impl Unlock {
         self.typed = typed;
         self.state.step = UnlockStep::Unlocking;
         Some(password)
+    }
+
+    /// The empty password, for the lock screen of a user who has none: given once, with nobody asked. Where the host
+    /// doesn't take it, the person types theirs.
+    pub fn open(&mut self) -> Option<String> {
+        let passwordless = self.state.user.as_ref().is_some_and(|user| user.passwordless);
+        if !passwordless || std::mem::replace(&mut self.opened, true) {
+            return None;
+        }
+        self.state.step = UnlockStep::Unlocking;
+        Some(String::new())
     }
 
     /// The password to answer the prompt with, as `unlock`. `None` for a prompt that only asks for a yes, so that it is
@@ -113,8 +126,12 @@ impl Unlock {
             self.state.rejections = 0;
         }
         let unlocked = user.is_none();
+        // Told again of the lock screen the empty password went to, as right after a session starts, nothing is new.
+        self.opened &= self.state.user == user;
+        if !self.opened {
+            self.state.step = UnlockStep::Ready;
+        }
         self.state.user = user;
-        self.state.step = UnlockStep::Ready;
         self.typed.take_if(|_| unlocked)
     }
 
@@ -153,17 +170,32 @@ mod tests {
     use super::*;
     use crate::codec::UnlockMethod;
 
+    fn user(passwordless: bool) -> HostUser {
+        let method = UnlockMethod::Password;
+        HostUser { name: "Ann".into(), picture: None, computer_name: "Studio".into(), method, passwordless }
+    }
+
     fn locked(password: Option<&str>) -> Unlock {
         let mut unlock = Unlock::default();
         unlock.set_password(password.map(String::from));
-        let user = HostUser {
-            name: "Ann".into(),
-            picture: None,
-            computer_name: "Studio".into(),
-            method: UnlockMethod::Password,
-        };
-        assert_eq!(unlock.screen_lock(Some(user)), None);
+        assert_eq!(unlock.screen_lock(Some(user(false))), None);
         unlock
+    }
+
+    #[test]
+    fn the_lock_screen_of_a_user_without_a_password_is_opened_once() {
+        let mut unlock = Unlock::default();
+        unlock.screen_lock(Some(user(true)));
+        assert_eq!(unlock.open().as_deref(), Some(""));
+        unlock.screen_lock(Some(user(true)));
+        assert_eq!(unlock.state.step, UnlockStep::Unlocking, "told again as the session starts, it is still opening");
+        assert_eq!(unlock.open(), None);
+        assert_eq!(unlock.screen_lock(None), None, "nothing to keep");
+        unlock.screen_lock(Some(user(true)));
+        assert_eq!(unlock.open().as_deref(), Some(""), "it locked again");
+        unlock.fail(UnlockFailure::WrongPassword);
+        assert_eq!(unlock.open(), None, "the person types theirs");
+        assert_eq!(locked(None).open(), None, "a user with a password is asked for it");
     }
 
     #[test]

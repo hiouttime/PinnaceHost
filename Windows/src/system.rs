@@ -4,11 +4,12 @@
 use std::io::{PipeReader, PipeWriter};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use pinnace_protocol::trust::LoginPassword;
 use pinnace_host_common::Vault;
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, LocalFree, SetHandleInformation,
+    CloseHandle, ERROR_ACCOUNT_RESTRICTION, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, LocalFree, SetHandleInformation,
 };
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -456,9 +457,7 @@ pub fn start_as(
 /// Whether `password` is the signed-in user's login password, checked the way the sign-in screen checks it. Every
 /// wrong one counts toward the account's lockout policy, which is why the core's `PairingGate` lets so few through.
 ///
-/// An empty one is never checked, and so never passes: Windows signs no program in to an account without a password,
-/// and on an account with one it would only count toward the lockout. A device pairs with such a PC once its account
-/// has a password.
+/// The empty one is the password of an account that has none (`has_no_password`).
 ///
 /// One of digits alone is taken for the user's Windows Hello PIN where Windows can be asked for that (`hello`), as
 /// the system service's host can with the screen unlocked.
@@ -466,10 +465,29 @@ pub fn start_as(
 /// Slow (it asks the security subsystem, or shows a prompt), so it runs off the async threads.
 pub fn is_login_password(password: &str) -> bool {
     if password.is_empty() {
-        return false;
+        return has_no_password();
     }
     let may_be_pin = is_agent() && !screen_locked() && password.bytes().all(|byte| byte.is_ascii_digit());
     may_be_pin.then(|| crate::hello::verify(password)).flatten().unwrap_or_else(|| logon(password).is_ok())
+}
+
+/// Whether the signed-in account has no password, so that a device is asked for none. Windows tells only by a sign-in
+/// with the empty one, which works or is refused for being empty: it keeps blank passwords to its own sign-in screen.
+/// On an account that has a password it is a wrong one and counts toward the lockout, so that account is remembered and
+/// not tried again. A domain's account is never tried: it has a password, and the domain counts the wrong ones.
+pub fn has_no_password() -> bool {
+    static HAS_ONE: Mutex<Option<(String, String)>> = Mutex::new(None);
+    let account = account();
+    let mut has_one = HAS_ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    if has_one.as_ref() == Some(&account) {
+        return false;
+    }
+    let domain = &account.0;
+    let local = domain == "." || std::env::var("COMPUTERNAME").is_ok_and(|name| name.eq_ignore_ascii_case(domain));
+    let refused_as_empty = |error: windows::core::Error| error.code() == ERROR_ACCOUNT_RESTRICTION.to_hresult();
+    let none = local && logon("").map_or_else(refused_as_empty, |()| true);
+    *has_one = (!none).then_some(account);
+    none
 }
 
 /// The password devices pair and unlock with, as the shared host asks for it: the Windows account's

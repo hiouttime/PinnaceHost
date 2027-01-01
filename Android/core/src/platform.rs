@@ -125,12 +125,19 @@ pub struct Owner {
     /// The name in the device's settings, or the system's own word for the owner where none is set.
     pub name: String,
     pub method: UnlockMethod,
+    /// The device has no screen-lock credential: a swipe unlocks it.
+    pub passwordless: bool,
 }
 
 impl Owner {
+    /// From `[u8 credential][name]`, the credential's bits saying that it is a pattern (1) and that there is none (2).
     fn read(body: &[u8]) -> Option<Self> {
-        let [pattern, name @ ..] = body else { return None };
-        Some(Self { name: String::from_utf8_lossy(name).into_owned(), method: method(*pattern) })
+        let [credential, name @ ..] = body else { return None };
+        Some(Self {
+            name: String::from_utf8_lossy(name).into_owned(),
+            method: method(credential & 1),
+            passwordless: credential & 2 != 0,
+        })
     }
 }
 

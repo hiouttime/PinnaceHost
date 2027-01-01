@@ -45,7 +45,13 @@ impl Pc {
     /// changes as people sign in and out.
     pub fn signed_in_user(&self) -> HostUser {
         let name = if system::is_agent() { system::user_name() } else { self.user_name.clone() };
-        HostUser { name, picture: None, computer_name: self.computer_name.clone(), method: UnlockMethod::Password }
+        HostUser {
+            name,
+            picture: None,
+            computer_name: self.computer_name.clone(),
+            method: UnlockMethod::Password,
+            passwordless: system::has_no_password(),
+        }
     }
 
     pub fn locked_user(&self) -> Option<HostUser> {

@@ -275,6 +275,7 @@ struct Live {
     began: Option<Instant>,
     traits: HostTraits,
     takes_files: bool,
+    unlocks: bool,
     pairing: Option<oneshot::Sender<PairingAnswer>>,
     role: Option<oneshot::Sender<Option<SessionRole>>>,
     controller: Controller,
@@ -355,6 +356,7 @@ impl LiveSession {
             began: None,
             traits: host_traits(kind),
             takes_files: false,
+            unlocks: false,
             pairing: None,
             role: None,
             controller: Controller::Nobody {},
@@ -964,6 +966,14 @@ impl Live {
         self.ready && self.controller == Controller::You {}
     }
 
+    /// Opens the lock screen of a user who has no login password, which takes no asking, as this device comes to
+    /// operate the host or the screen locks under it.
+    fn open_lock(&mut self) {
+        if self.is_operating() && self.unlocks && let Some(password) = self.unlock.open() {
+            self.send(ControlRequest::Unlock { password, target: UnlockTarget::Screen });
+        }
+    }
+
     /// Tells the app what of the state it holds has changed.
     fn publish(&mut self) {
         let tablet = !self.traits.has_desktop && has_room_for_more(self.view.area, self.view.mode, false);
@@ -1095,6 +1105,7 @@ impl Live {
     fn admitted(&mut self, host: HostInfo, key: String) {
         self.traits = host_traits(Some(host.platform.device_kind()));
         self.takes_files = host.features.contains(&HostFeature::Files);
+        self.unlocks = host.features.contains(&HostFeature::Unlock);
         self.unlock.screen_lock(host.locked.clone());
         self.unlock.show_prompt(None);
         self.tell(SessionChange::Admitted { host, key });
@@ -1315,6 +1326,7 @@ impl Live {
                     self.asked = None;
                 }
                 self.fit_display();
+                self.open_lock();
                 return true;
             }
             ControlResponse::Display(size) => {
@@ -1358,6 +1370,7 @@ impl Live {
                 if let Some(password) = self.unlock.screen_lock(user) {
                     self.tell(SessionChange::PasswordTaken { password });
                 }
+                self.open_lock();
             }
             ControlResponse::AuthPrompt { prompt } => self.unlock.show_prompt(prompt),
             ControlResponse::UnlockFailed { reason } => self.unlock.fail(reason),

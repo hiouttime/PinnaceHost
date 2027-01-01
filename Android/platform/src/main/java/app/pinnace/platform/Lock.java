@@ -47,19 +47,32 @@ final class Lock {
     }
 
     /**
-     * Whose screen-lock credential unlocks the device: {@code [u8 is pattern][name]}. The name is the one in the system's
-     * settings, or the system's own word for the owner, in its language, where none is set.
+     * Whose screen-lock credential unlocks the device: {@code [u8 credential][name]}, the credential's bits saying that
+     * it is a pattern (1) and that the device has none (2). The name is the one in the system's settings, or the
+     * system's own word for the owner, in its language, where none is set.
      */
     byte[] owner() {
         byte[] name = users.getUserName().getBytes(StandardCharsets.UTF_8);
-        return ByteBuffer.allocate(1 + name.length).put((byte) (isPattern() ? 1 : 0)).put(name).array();
+        String type = credentialType();
+        int credential = (type.equalsIgnoreCase("pattern") ? 1 : 0) | (type.equalsIgnoreCase("none") ? 2 : 0);
+        return ByteBuffer.allocate(1 + name.length).put((byte) credential).put(name).array();
     }
 
     /** Whether the screen-lock credential is a pattern, which is drawn, not typed. */
     static boolean isPattern() {
+        return credentialType().equalsIgnoreCase("pattern");
+    }
+
+    /** Whether the device has no screen-lock credential, so that a swipe unlocks it. */
+    static boolean hasNoCredential() {
+        return credentialType().equalsIgnoreCase("none");
+    }
+
+    /** The kind of the screen-lock credential, in the system's own word for it. */
+    private static String credentialType() {
         String dump = Platform.shell("dumpsys", "lock_settings");
         // The first is the device's owner's; a work profile's may follow.
-        return dump != null && found(dump, "CredentialType: (\\w+)").equalsIgnoreCase("pattern");
+        return dump == null ? "?" : found(dump, "CredentialType: (\\w+)");
     }
 
     /**
@@ -76,9 +89,13 @@ final class Lock {
 
     /**
      * Checks the screen-lock credential. A wrong one counts toward the lock screen's cooldown as one typed there would,
-     * and during a cooldown even the right one is refused. The host waits on the answer, so this never throws.
+     * and during a cooldown even the right one is refused. The empty one is the credential of a device that has none,
+     * and isn't checked on one that has. The host waits on the answer, so this never throws.
      */
     boolean verify(String password) {
+        if (password.isEmpty()) {
+            return hasNoCredential();
+        }
         try {
             // TODO: the credential is on this process's argv, which other shell-user processes can read; call
             // ILockSettings.verifyCredential over binder instead.
@@ -105,6 +122,11 @@ final class Lock {
         Platform.shell("cmd", "window", "dismiss-keyguard");
         // The bouncer animates in; keys sent before it is up are lost. Reading the state takes the rest of 0.9 s.
         Thread.sleep(850);
+        if (!isLocked()) {
+            // No bouncer came up, as on a device without a credential: the Enter would go to the app in front.
+            Platform.log("Unlocked without the credential");
+            return;
+        }
         String state = state();
         if (state.contains(FINGERPRINT_PROMPT)) {
             // Up in the bouncer's place, it takes the keys and does nothing with them. A tap beside its icon, which is
