@@ -465,8 +465,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       sent = (now, 0)
     }
     // A still screen gets sharper passes, one only when fitting content, and none while throttled to a few frames a second.
+    // A picture the encoder dropped, which counts as less than none, goes again at once.
     let passes = quality.fps <= 5 ? 0 : options.fitsContent ? 1 : 3
-    if pending == nil, let last, last.passes < passes, now - last.time > .milliseconds(200) { pending = last.frame }
+    if pending == nil, let last, last.passes < passes, now - last.time > .milliseconds(last.passes < 0 ? 16 : 200) {
+      pending = last.frame
+    }
     encodePending()
     guard pending == nil, (last?.passes ?? passes) >= passes, second.frames == 0, second.skipped.isEmpty else { return }
     isTicking = false
@@ -542,6 +545,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
         guard !dropped else {
           second.skipped[.dropped, default: 0] += 1
           needsKeyframe = needsKeyframe || keyframe
+          // A new picture that never went is still owed to the phone, also by a screen that stands still from here on.
+          if last?.time == now, last?.passes == 0 {
+            last?.passes = -1
+            wake()
+          }
           return
         }
         guard status == noErr, let packet else {
@@ -556,6 +564,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
           #endif
           log.error("Encoding failed: \(status)")
           needsKeyframe = true
+          // VideoToolbox let go of the encoder, as when its process went: the next picture gets a new one.
+          if status == kVTInvalidSessionErr { self.encoder = nil }
           return
         }
         second.frames += 1
