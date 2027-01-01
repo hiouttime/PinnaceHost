@@ -295,48 +295,6 @@
         }
       }
     },
-    "displayNeedsAdmin" : {
-      "comment" : "Under the virtual display when the host can’t make displays without an administrator.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Needs the host to run as administrator"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "需要以管理员身份运行"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "需要以系統管理員身分執行"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "管理者として実行する必要があります"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Нужен запуск от имени администратора"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yönetici olarak çalıştırılması gerekiyor"
-          }
-        }
-      }
-    },
     "driverInstallFailed" : {
       "comment" : "Install step and the panel’s settings: a driver didn’t install.",
       "extractionState" : "manual",
@@ -1425,90 +1383,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pinnace Host’u kaldırmak için Ayarlar › Uygulamalar’dan kaldırın."
-          }
-        }
-      }
-    },
-    "serviceInstalled" : {
-      "comment" : "Under the system service once it is installed.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The system service is installed and starts its own copy of the host"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "系统服务已安装，它会自行启动 Pinnace Host"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "系統服務已安裝，它會自行啟動 Pinnace Host"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "システムサービスはインストール済みで、自身で Pinnace Host を起動します"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Системная служба установлена и сама запускает Pinnace Host"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sistem hizmeti yüklü ve Pinnace Host'u kendisi başlatır"
-          }
-        }
-      }
-    },
-    "serviceOff" : {
-      "comment" : "Under the system service while it isn’t installed.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Not installed: the lock screen and administrator prompts can’t be seen or used from your device"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未安装：客户端看不到也操作不了锁屏和管理员确认框"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未安裝：裝置看不到也操作不了鎖定畫面和系統管理員確認框"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未インストール：ロック画面と管理者の確認画面はデバイスから見ることも操作することもできません"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не установлена: экран блокировки и запросы администратора не видны и недоступны с вашего устройства"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yüklü değil: kilit ekranı ve yönetici onayları cihazınızdan görülemez ve kullanılamaz"
           }
         }
       }

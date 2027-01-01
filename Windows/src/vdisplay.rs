@@ -198,11 +198,6 @@ pub fn idle_adapter() {
     }
 }
 
-/// Whether SudoVDA is installed and its adapter disabled, which only an administrator can undo.
-pub fn adapter_disabled_now() -> bool {
-    adapter_node().is_some_and(adapter_disabled)
-}
-
 /// Whether SudoVDA is installed, its adapter enabled or not.
 pub fn adapter_installed() -> bool {
     adapter_node().is_some()

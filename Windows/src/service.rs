@@ -445,11 +445,6 @@ pub fn set_opens_at_startup(on: bool) {
     }
 }
 
-/// Whether the service is installed, which any user may ask.
-pub fn is_installed() -> bool {
-    exists(NAME)
-}
-
 /// Whether Windows knows a service or driver `name`, which any user may ask.
 pub fn exists(name: &str) -> bool {
     open(name, SERVICE_QUERY_STATUS).is_ok_and(|service| service.is_some())

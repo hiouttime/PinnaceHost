@@ -1,5 +1,5 @@
 //! Keeping the host up to date, as the Mac host's `HostUpdater`: GitHub Releases' feed names the newest release of this
-//! build's channel, test builds or releases, whose Windows build takes this program's place and starts in its stead. It
+//! build's channel, test builds or releases, whose Windows build takes this program's place and installs itself. It
 //! looks every hour and installs by itself once nothing has been busy for `IDLE_FOR`, unless that is turned off; the
 //! panel, or an approved phone, may ask at once.
 //!
@@ -29,7 +29,6 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::hub::Hub;
 use crate::i18n::{T, t, tf};
-use crate::service::IN_BACKGROUND;
 
 /// The releases, on github.com.
 const FEED: &str = "/hiouttime/PinnaceHost/releases.atom";
@@ -38,8 +37,6 @@ const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long nothing must be busy before an update installs by itself, and how often that is looked at.
 const IDLE_FOR: Duration = Duration::from_secs(30);
 const IDLE_POLL: Duration = Duration::from_secs(5);
-/// Given to the host started in this one's place, which waits for this one to quit.
-pub const UPDATED: &str = "--updated";
 /// Kept in the data folder while updates don't install by themselves.
 const MANUAL: &str = "no-automatic-updates";
 /// The public half of the key Pinnace's Windows builds are signed with (ed25519): a build is installed only with its
@@ -231,22 +228,11 @@ impl Updater {
         *self.lock() = Phase::Failed(message);
     }
 
-    /// Starts the program now at `exe` in this one's place and quits. Returns only when it couldn't.
+    /// Has the program now at `exe` install itself in this one's place: that stops the service, which ends this host
+    /// before it returns, and starts it from the new program. Returns only when it couldn't.
     fn relaunch(&self, exe: &Path) {
-        if crate::system::is_agent() {
-            // Installing stops the service, which ends this host before it returns, and starts it from the new program.
-            let installed = Command::new(exe).arg(crate::install::INSTALL).creation_flags(CREATE_NO_WINDOW.0).status();
-            return self.fail(tf(T::Failed, installed.map_or_else(|error| error.to_string(), |status| status.to_string())));
-        }
-        let kept = std::env::args().skip(1).filter(|argument| !["--pair", IN_BACKGROUND, UPDATED].contains(&argument.as_str()));
-        if let Err(error) = Command::new(exe).args(kept).args([IN_BACKGROUND, UPDATED]).spawn() {
-            return self.fail(tf(T::Failed, error));
-        }
-        log::info!("Updated; restarting");
-        // Quitting the panel takes its icon away first.
-        let _ = slint::quit_event_loop();
-        std::thread::sleep(Duration::from_secs(2));
-        std::process::exit(0);
+        let installed = Command::new(exe).arg(crate::install::INSTALL).creation_flags(CREATE_NO_WINDOW.0).status();
+        self.fail(tf(T::Failed, installed.map_or_else(|error| error.to_string(), |status| status.to_string())));
     }
 
     fn lock(&self) -> MutexGuard<'_, Phase> {

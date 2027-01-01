@@ -116,6 +116,8 @@ cargo build --release
 
 NASM 用来编译 OpenH264 的汇编。显卡没有编码器的电脑靠 OpenH264 编码，没有汇编时每帧要多花一到两倍时间，所以 x86-64 缺 NASM 时编译会直接失败。装好 NASM 后，OpenH264 不会自己重新编译：如果编译因缺 NASM 停下，或最后在链接时找不到符号 `WelsCPUIdVerify`，请运行 `cargo clean --release -p openh264-sys2` 再编译。
 
+主机只由它的系统服务运行，虚拟显示器、锁屏和 UAC 确认框都离不开它。直接打开程序时，已安装则显示已安装主机的面板，未安装则只显示安装向导；`target\release\pinnace-host.exe --install`（需要管理员）可以不经向导直接安装编译出的程序。仅供测试：用 `--features probe` 编译的版本还能在控制台里以当前用户运行主机：`pinnace-host --console [--port N] [--pair] [--data-dir DIR] [--test-password PASSWORD]`，供 `probe/` 配对。
+
 在编译或运行环境变量中设置 `PINNACE_CLOUDFLARE_CLIENT_ID` 可开启 Cloudflare 登录。虚拟显示器依赖 `Windows/drivers/sudovda/` 下的 SudoVDA 驱动；未安装该驱动时直接采集物理显示器。设备的麦克风是一个模拟的 USB 麦克风，接在 `Windows/drivers/usbip/` 的虚拟 USB 控制器上；没有它，主机就不提供麦克风。`--install-drivers` 会安装这两个驱动（需要管理员）。在 Windows 11 上，设备的摄像头是一个虚拟摄像头，不需要驱动：画面来自 `Windows/camera/` 里的库，编译时放进主机程序，由 `--install` 注册；没有它，主机就不提供摄像头。
 
 ### Android

@@ -1,6 +1,7 @@
 //! Start's apps, and the icons the shell draws for them and for everything else that opens. Windows lists the apps to
 //! the person signed in alone: `SYSTEM` finds none, not even in that person's name. So the system service's host starts
-//! this program again as them (`serve`) and asks that run, through pipes; a host the person runs asks the shell itself.
+//! this program again as them (`serve`) and asks that run, through pipes; a test's host, run by that person from a
+//! console, asks the shell itself.
 
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write, pipe};
 use std::sync::{Mutex, PoisonError};

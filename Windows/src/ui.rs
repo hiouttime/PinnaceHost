@@ -1,13 +1,13 @@
 //! The host's tray icon, its panel and the welcome guide, as the Mac host's menu bar item, `HostPanel` popover and
 //! `SetupView`, drawn by Slint from `ui/`. A left click on the icon brings the panel up by the tray, and it goes when it
-//! loses focus, as a popover does. The icon's menu opens it, adds a device, opens the guide and quits.
+//! loses focus, as a popover does. The icon's menu opens it, adds a device, opens the guide and quits. On a PC without
+//! the host, the guide's first steps are all the program shows, to install it (`setup`).
 //!
 //! The panel's window is made once, at the size of the tallest panel and its shadow, and drawn once out of sight; from
 //! then on it is only shown and hidden by hand, behind Slint's back, so that Slint keeps it, and its last frame (a clear
 //! one, the panel gone), ready: it never shows a frame of the wrong size or a white one.
 
 use std::cell::{Cell, RefCell};
-use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use slint::{
 };
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_DONOTROUND, DwmSetWindowAttribute,
@@ -36,13 +36,8 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromWindow, PtInRect, SetWindowRgn,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IBindCtx,
-};
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
-    SHCreateItemFromParsingName, SHGSI_ICON, SHGSI_SMALLICON, SHGetStockIconInfo, SHSTOCKICONINFO, SIGDN_FILESYSPATH,
-    SIID_SHIELD, SetWindowSubclass,
+    DefSubclassProc, SHGSI_ICON, SHGSI_SMALLICON, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_SHIELD, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, FindWindowExW, GetIconInfo, ICONINFO, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible, SW_HIDE,
@@ -51,13 +46,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_SYSMENU, WS_THICKFRAME, ChangeWindowMessageFilterEx, MSGFLT_ALLOW,
 };
 use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
-use windows::core::{HRESULT, HSTRING, PCWSTR, w};
+use windows::core::{PCWSTR, w};
 
 use crate::advertise;
 use crate::i18n::{T, t, tf};
 use crate::updater::{Phase, Updater};
 
 mod logo;
+pub mod setup;
 
 pub use logo::app_icon;
 
@@ -76,7 +72,8 @@ const TICK: Duration = Duration::from_millis(100);
 /// How long the addresses, the microphone and the virtual display's state, slower to look at, are shown before being
 /// looked at again.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
-/// Set by the program opened again while the host runs, for it to show itself (`watch_events`).
+/// Set by the program opened again while the host runs, for it to show itself (`watch_events`), as for the guide that
+/// installs it to come forward (`setup`).
 pub const SHOW: PCWSTR = w!("Local\\PinnaceHostPanel");
 /// Set by `pinnace-host://disable`, for a running host to quit cleanly (`watch_events`).
 pub const QUIT: PCWSTR = w!("Local\\PinnaceHostQuit");
@@ -102,10 +99,9 @@ pub struct Panel {
     pub updater: Arc<Updater>,
     /// Started at sign-in: the panel stays closed until the icon is clicked.
     pub background: bool,
-    pub log_file: PathBuf,
 }
 
-/// Installing something Windows asks an administrator to approve, from the guide or the panel's Settings.
+/// Installing the drivers, from the guide or the panel's Settings.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Install {
     #[default]
@@ -137,18 +133,13 @@ struct App {
     /// When the addresses and the drivers were last looked at; none to look at them now.
     looked_at: Cell<Option<Instant>>,
     display_installed: Cell<bool>,
-    /// The virtual display's driver is in but turned off, which this host can't change without an administrator.
-    display_needs_admin: Cell<bool>,
     /// There is a virtual USB controller to plug the microphone into.
     microphone_installed: Cell<bool>,
     drivers_install: Cell<Install>,
+    /// The host is being installed again, for what of it didn't install (`reinstall`).
+    reinstalling: Cell<bool>,
     /// How this network treats punching from afar, as last probed; none while a probe runs.
     nat: Cell<Option<NatKind>>,
-    /// The system service is installed: always, for the service's own host.
-    service_installed: Cell<bool>,
-    service_install: Cell<Install>,
-    /// Where the host is installed, or goes: `Program Files\Pinnace` unless the person chooses another folder.
-    install_folder: RefCell<PathBuf>,
     /// The rows the panel and the guide share.
     address_rows: Rc<VecModel<Address>>,
     device_rows: Rc<VecModel<Device>>,
@@ -170,8 +161,9 @@ fn with_app(action: impl FnOnce(&App)) {
     }
 }
 
-/// Runs the tray icon and its panel on this thread until Quit.
-pub fn run(panel: Panel) -> anyhow::Result<()> {
+/// Has Slint draw through winit, which makes each window as this program wants it: the guide's, or the panel's plain
+/// one (`PLAIN`).
+fn select_backend() -> Result<(), slint::PlatformError> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .with_winit_window_attributes_hook(|attributes| {
@@ -192,7 +184,12 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
                 .with_undecorated_shadow(false)
                 .with_corner_preference(CornerPreference::DoNotRound)
         })
-        .select()?;
+        .select()
+}
+
+/// Runs the tray icon and its panel on this thread until Quit.
+pub fn run(panel: Panel) -> anyhow::Result<()> {
+    select_backend()?;
 
     // The hook reads which window it makes when the window's adapter is made: by `new`, or else the first `window`.
     PLAIN.set(true);
@@ -202,10 +199,6 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
     PLAIN.set(false);
     let ui = made?;
     let tray = tray(&panel.computer_name)?;
-    // Opened to pair (`--pair`), it shows the code.
-    if panel.trust.window().is_some() {
-        ui.set_tab(1);
-    }
 
     // Made at the size it keeps, out of sight, to be drawn once there.
     let place = placement(&tray, &ui).ok_or_else(|| anyhow::anyhow!("no monitor for the tray icon"))?;
@@ -221,8 +214,9 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
         with_app(close);
         CloseRequestResponse::KeepWindowShown
     });
-    // The guide opening at launch shows by itself: the panel waits for the icon, as at sign-in.
-    let guide_opens = opens_at_launch();
+    // The guide opens at launch until it was finished once, and shows by itself: the panel waits for the icon, as at
+    // sign-in.
+    let guide_opens = !finished_marker().exists();
     let opens = !panel.background && !guide_opens;
     // Once drawn out of sight, the window is hidden, and from then on shown and hidden by hand. Its first redraw is
     // the sign, as the rendering notifier is never called on some of Skia's surfaces (the software one); and should
@@ -270,24 +264,23 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
         hidden: RefCell::new(advertise::hidden()),
         looked_at: Cell::new(None),
         display_installed: Cell::new(false),
-        display_needs_admin: Cell::new(false),
         microphone_installed: Cell::new(false),
         drivers_install: Cell::default(),
+        reinstalling: Cell::new(false),
         nat: Cell::new(Some(NatKind::Unknown)),
-        service_installed: Cell::new(crate::system::is_agent() || crate::service::is_installed()),
-        service_install: Cell::default(),
-        install_folder: RefCell::new(crate::install::folder()),
         address_rows: Rc::default(),
         device_rows: Rc::default(),
         code_digits: Rc::default(),
         usage_rows: Rc::default(),
     });
-    wire(&ui.global::<Host>(), &ui.global::<Words>(), &app);
+    speak(&ui.global::<Words>());
+    wire(&ui.global::<Host>(), &app);
     APP.with_borrow_mut(|slot| *slot = Some(Rc::clone(&app)));
     refresh(&app);
     if guide_opens {
         open_guide(&app);
-        if let Some(guide) = app.guide.borrow().as_ref().filter(|_| crate::system::is_agent()) {
+        // Where the program that installed this host left its own: at Install, now done.
+        if let Some(guide) = app.guide.borrow().as_ref() {
             guide.set_step(1);
         }
     }
@@ -299,8 +292,8 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Watches the session's shared events: showing the guide or panel when the host is opened again (`SHOW`), and
-/// quitting cleanly when `pinnace-host://disable` turns remote control off (`QUIT`).
+/// Watches the session's shared events: showing the panel, or the guide while that shows, when the host is opened
+/// again (`SHOW`), and quitting cleanly when `pinnace-host://disable` turns remote control off (`QUIT`).
 fn watch_events() {
     let (Ok(opened), Ok(quit)) = (crate::system::shared_event(SHOW), crate::system::shared_event(QUIT)) else {
         return log::warn!("Couldn't listen for local host commands");
@@ -312,7 +305,7 @@ fn watch_events() {
             x if x == WAIT_OBJECT_0.0 => {
                 let _ = slint::invoke_from_event_loop(|| {
                     with_app(|app| {
-                        if app.guide.borrow().is_some() || !crate::system::is_agent() {
+                        if app.guide.borrow().is_some() {
                             return open_guide(app);
                         }
                         open_from_menu(app);
@@ -330,20 +323,15 @@ fn watch_events() {
     }
 }
 
-/// The tray icon and its menu: the panel, adding a device, the welcome guide, the log and Quit.
+/// The tray icon and its menu: the panel, adding a device, the welcome guide and Quit. Not the log, which is kept where
+/// only the system and administrators may read it.
 fn tray(computer_name: &str) -> anyhow::Result<TrayIcon> {
     let open = MenuItem::new(t(T::OpenPanel), true, None);
     let pair = MenuItem::new(t(T::AddNewDevice), true, None);
     let guide = MenuItem::new(t(T::WelcomeGuide), true, None);
-    let log = MenuItem::new(t(T::Log), true, None);
     let quit = MenuItem::new(t(T::Quit), true, None);
     let menu = Menu::new();
-    menu.append_items(&[&open, &pair, &guide, &PredefinedMenuItem::separator()])?;
-    // The system service's log is kept where only it and administrators may read it.
-    if !crate::system::is_agent() {
-        menu.append(&log)?;
-    }
-    menu.append(&quit)?;
+    menu.append_items(&[&open, &pair, &guide, &PredefinedMenuItem::separator(), &quit])?;
     let tray = TrayIconBuilder::new()
         .with_icon(tray_icon::Icon::from_rgba(app_icon(32), 32, 32)?)
         .with_tooltip(format!("Pinnace Host · {computer_name}"))
@@ -351,15 +339,13 @@ fn tray(computer_name: &str) -> anyhow::Result<TrayIcon> {
         .with_menu_on_left_click(false)
         .build()?;
     // Windows drops messages to a process from one below it unless they are let through: the taskbar's, as the user,
-    // telling the service's host, as `SYSTEM`, that its icon was clicked (tray-icon's `WM_USER_TRAYICON`).
-    if crate::system::is_agent() {
-        // SAFETY: the icon's own window.
-        if let Err(error) = unsafe { ChangeWindowMessageFilterEx(HWND(tray.window_handle()), 6002, MSGFLT_ALLOW, None) } {
-            log::warn!("The tray icon won't hear clicks: {error}");
-        }
+    // telling the host, as `SYSTEM`, that its icon was clicked (tray-icon's `WM_USER_TRAYICON`).
+    // SAFETY: the icon's own window.
+    if let Err(error) = unsafe { ChangeWindowMessageFilterEx(HWND(tray.window_handle()), 6002, MSGFLT_ALLOW, None) } {
+        log::warn!("The tray icon won't hear clicks: {error}");
     }
 
-    let items: [(MenuId, fn(&App)); 5] = [
+    let items: [(MenuId, fn(&App)); 4] = [
         (open.id().clone(), open_from_menu),
         (pair.id().clone(), |app| {
             app.panel.trust.open_pairing_window();
@@ -367,12 +353,6 @@ fn tray(computer_name: &str) -> anyhow::Result<TrayIcon> {
             open_from_menu(app);
         }),
         (guide.id().clone(), open_guide),
-        (log.id().clone(), |app| {
-            let log = app.panel.log_file.to_string_lossy().into_owned();
-            if let Err(error) = crate::system::open_for_user(&log) {
-                log::warn!("Couldn't open {log}: {error}");
-            }
-        }),
         (quit.id().clone(), |_| {
             let _ = slint::quit_event_loop();
         }),
@@ -389,11 +369,15 @@ fn tray(computer_name: &str) -> anyhow::Result<TrayIcon> {
     Ok(tray)
 }
 
-/// Gives a window's `Host` the host's words, what doesn't change while it runs, the rows the panel and the guide
-/// share, and what its buttons do.
-fn wire(host: &Host, words: &Words, app: &App) {
+/// Gives a window its words, in the language Windows shows itself in.
+fn speak(words: &Words) {
     words.on_lookup(|key| crate::i18n::by_name(&key).map_or(key, |key| t(key).into()));
     words.set_ready(true);
+}
+
+/// Gives a window's `Host` what doesn't change while the host runs, the rows the panel and the guide share, and what
+/// its buttons do.
+fn wire(host: &Host, app: &App) {
     host.set_computer_name(app.panel.computer_name.as_str().into());
     host.set_listening(app.panel.listening.is_ok());
     if let Err(error) = &app.panel.listening {
@@ -402,6 +386,7 @@ fn wire(host: &Host, words: &Words, app: &App) {
     host.set_version(env!("CARGO_PKG_VERSION").into());
     host.set_local_name(app.local_name.as_str().into());
     host.set_has_cloudflare(app.panel.remote.is_some());
+    host.set_install_folder(crate::install::folder().display().to_string().into());
     host.set_addresses(ModelRc::from(Rc::clone(&app.address_rows)));
     host.set_devices(ModelRc::from(Rc::clone(&app.device_rows)));
     host.set_code(ModelRc::from(Rc::clone(&app.code_digits)));
@@ -451,8 +436,7 @@ fn wire(host: &Host, words: &Words, app: &App) {
         })
     });
     host.on_enable_drivers(|| act(install_drivers));
-    host.on_enable_service(|| act(install_service));
-    host.on_choose_install_folder(|| act(choose_install_folder));
+    host.on_install(|| act(reinstall));
     host.on_set_automatic_updates(|on| act(move |_| crate::updater::set_automatic(on)));
     host.on_set_opens_at_startup(|on| act(move |_| crate::service::set_opens_at_startup(on)));
     host.on_check_for_updates(|| act_on_updater(|updater| updater.check(true)));
@@ -496,11 +480,7 @@ fn act_on_updater(action: impl FnOnce(&Updater) + Send + 'static) {
 fn refresh(app: &App) {
     if app.looked_at.get().is_none_or(|at| at.elapsed() >= LOOK_AGAIN) {
         *app.addresses.borrow_mut() = advertise::addresses();
-        let installed = crate::vdisplay::adapter_installed();
-        app.display_installed.set(installed);
-        app.display_needs_admin.set(
-            installed && crate::vdisplay::adapter_disabled_now() && !crate::system::is_elevated(),
-        );
+        app.display_installed.set(crate::vdisplay::adapter_installed());
         app.microphone_installed.set(crate::microphone::is_installed());
         app.looked_at.set(Some(Instant::now()));
     }
@@ -568,7 +548,6 @@ fn refresh(app: &App) {
         host.set_has_camera(crate::camera::is_supported());
         host.set_camera(camera.clone());
         host.set_microphone(microphone.clone());
-        host.set_install_folder(app.install_folder.borrow().display().to_string().into());
         host.set_updates(updates.clone());
         host.set_opens_at_startup(opens_at_startup);
     }
@@ -768,49 +747,20 @@ fn device_rows(trust: &Trust, on_tailscale: bool, on_cloudflare: bool) -> Vec<De
         .collect()
 }
 
-/// What a paired device is, as the panel and the console list it.
-pub fn kind_name(kind: DeviceKind) -> &'static str {
-    match kind {
-        DeviceKind::Iphone => "iPhone",
-        DeviceKind::Ipad => "iPad",
-        DeviceKind::Duo => "Duo",
-        DeviceKind::Android => "Android",
-        DeviceKind::Harmony => "HarmonyOS",
-        DeviceKind::Mac => "Mac",
-        DeviceKind::Pc => "PC",
-    }
-}
-
-/// Settings' rows: the virtual display; the system service, which reaches the lock screen and UAC prompts; the camera,
-/// which comes with the service; and the microphone.
+/// Settings' rows: the virtual display; the system service, which this host runs by; the camera, which installing the
+/// host registers; and the microphone.
 fn setting_rows(app: &App) -> [Setting; 4] {
     let driver = |installed: bool| Setting {
         done: installed,
-        // Installing the service puts the drivers in too.
-        busy: app.drivers_install.get() == Install::Busy || app.service_install.get() == Install::Busy,
+        // Installing the host puts the drivers in too.
+        busy: app.drivers_install.get() == Install::Busy || app.reinstalling.get(),
         note: if app.drivers_install.get() == Install::Failed && !installed { t(T::DriverInstallFailed) } else { "" }
             .into(),
         ..Default::default()
     };
-    let mut display = driver(app.display_installed.get());
-    if app.display_needs_admin.get() {
-        display.note = t(T::DisplayNeedsAdmin).into();
-    }
-
-    let installed = app.service_installed.get();
-    let service = Setting {
-        done: installed,
-        busy: app.service_install.get() == Install::Busy,
-        detail: t(match () {
-            _ if crate::system::is_agent() => T::ServiceHowToTurnOff,
-            _ if installed => T::ServiceInstalled,
-            _ => T::ServiceOff,
-        })
-        .into(),
-        note: if app.service_install.get() == Install::Failed && !installed { t(T::NeedsApproval) } else { "" }.into(),
-    };
-    let camera = Setting { done: crate::camera::is_installed(), busy: service.busy, ..Default::default() };
-    [display, service, camera, driver(app.microphone_installed.get())]
+    let service = Setting { done: true, detail: t(T::ServiceHowToTurnOff).into(), ..Default::default() };
+    let camera = Setting { done: crate::camera::is_installed(), busy: app.reinstalling.get(), ..Default::default() };
+    [driver(app.display_installed.get()), service, camera, driver(app.microphone_installed.get())]
 }
 
 /// Puts `rows` in `model`, changing only the rows that differ while their count stays, so that what shows them stays
@@ -962,7 +912,7 @@ struct Placement {
 /// clicked), or, for an icon tucked into the overflow flyout, above the flyout, which would cover it otherwise. With the
 /// flyout closed, the shell gives the rect of its button on the bar.
 fn placement(tray: &TrayIcon, ui: &Flyout) -> Option<Placement> {
-    let (anchor, monitor, info, scale) = monitor_of(tray)?;
+    let (anchor, monitor, info, scale) = monitor_of(Some(tray))?;
     let px = |points: f32| (points * scale).round() as i32;
     let (panel, margin, gap) = (px(ui.get_panel_width()), px(ui.get_margin()), px(GAP));
     let work = info.rcWork;
@@ -978,10 +928,10 @@ fn placement(tray: &TrayIcon, ui: &Flyout) -> Option<Placement> {
     Some(Placement { x: left, y: work.top, width: panel + 2 * margin, height: bottom - work.top, monitor })
 }
 
-/// The tray icon's middle (the pointer's place, when the shell doesn't say where the icon is), the monitor it is on,
-/// that monitor's rects, and its scale.
-fn monitor_of(tray: &TrayIcon) -> Option<(POINT, HMONITOR, MONITORINFO, f32)> {
-    let anchor = match tray.rect() {
+/// The tray icon's middle (the pointer's place, when the shell doesn't say where the icon is, or there is none), the
+/// monitor it is on, that monitor's rects, and its scale.
+fn monitor_of(tray: Option<&TrayIcon>) -> Option<(POINT, HMONITOR, MONITORINFO, f32)> {
+    let anchor = match tray.and_then(TrayIcon::rect) {
         Some(rect) => {
             let (left, top) = (rect.position.x.round() as i32, rect.position.y.round() as i32);
             POINT { x: left + rect.size.width as i32 / 2, y: top + rect.size.height as i32 / 2 }
@@ -1087,43 +1037,25 @@ fn make_plain(window: HWND) {
 
 // MARK: The welcome guide
 
-/// Whether the guide opens at launch: always for the program downloaded, which installs the host from it, and for the
-/// installed host until it was finished once. That one keeps its data apart, as `SYSTEM`, so its first start, as the
-/// guide installs it, opens the guide again, where it was.
-fn opens_at_launch() -> bool {
-    !crate::system::is_agent() || !finished_marker().exists()
-}
-
 fn finished_marker() -> PathBuf {
     crate::system::data_dir().join("setup-finished")
 }
 
-/// Opens the welcome guide, as the Mac's `SetupView`, in the middle of the screen the tray icon is on; or brings it
-/// forward, when it shows.
-fn open_guide(app: &App) {
-    if let Some(guide) = app.guide.borrow().as_ref() {
-        guide.window().with_winit_window(|window| window.focus_window());
-        return;
-    }
-    let guide = match Guide::new() {
-        Ok(guide) => guide,
-        Err(error) => {
-            log::warn!("The welcome guide won't open: {error}");
-            return;
-        }
-    };
-    wire(&guide.global::<Host>(), &guide.global::<Words>(), app);
-    guide.set_download_code(download_code());
+/// The welcome guide's window, as the Mac's `SetupView`, not yet shown: in the middle of the screen the tray icon is
+/// on, or the pointer where there is none, with its words, the shield its Install carries, and a title bar that does
+/// what the system's would.
+fn new_guide(tray: Option<&TrayIcon>) -> Result<Guide, slint::PlatformError> {
+    let guide = Guide::new()?;
+    speak(&guide.global::<Words>());
     if let Some(shield) = uac_shield() {
         guide.set_shield(shield);
     }
-    if let Some((_, _, info, scale)) = monitor_of(&app.tray) {
+    if let Some((_, _, info, scale)) = monitor_of(tray) {
         let work = info.rcWork;
         let (width, height) = ((GUIDE.0 * scale).round() as i32, (GUIDE.1 * scale).round() as i32);
         let (x, y) = (work.left + (work.right - work.left - width) / 2, work.top + (work.bottom - work.top - height) / 2);
         guide.window().set_position(PhysicalPosition::new(x, y));
     }
-    guide.on_finish(|| with_app(finish_guide));
     // Its title bar: held, it moves the window; its buttons do what the system's would, Close as the system's Close.
     let on_window = |action: fn(&slint::Window)| {
         let weak = guide.as_weak();
@@ -1134,6 +1066,25 @@ fn open_guide(app: &App) {
     }));
     guide.on_minimize(on_window(|window| window.set_minimized(true)));
     guide.on_dismiss(on_window(|window| window.dispatch_event(slint::platform::WindowEvent::CloseRequested)));
+    Ok(guide)
+}
+
+/// Opens the welcome guide, or brings it forward, when it shows.
+fn open_guide(app: &App) {
+    if let Some(guide) = app.guide.borrow().as_ref() {
+        guide.window().with_winit_window(|window| window.focus_window());
+        return;
+    }
+    let guide = match new_guide(Some(&app.tray)) {
+        Ok(guide) => guide,
+        Err(error) => {
+            log::warn!("The welcome guide won't open: {error}");
+            return;
+        }
+    };
+    wire(&guide.global::<Host>(), app);
+    guide.set_download_code(download_code());
+    guide.on_finish(|| with_app(finish_guide));
     guide.window().on_close_requested(|| {
         let_guide_go();
         CloseRequestResponse::HideWindow
@@ -1230,52 +1181,11 @@ fn probe_nat(app: &App) {
 
 // MARK: Installing
 
-/// Asks, over the guide, for the folder to install the host in: a `Pinnace` folder in the one chosen.
-fn choose_install_folder(app: &App) {
-    let owner = app.guide.borrow().as_ref().and_then(|guide| window_of(guide.window()));
-    let start = app.install_folder.borrow().clone();
-    // The dialog is modal: what happens while it is up may come back to the app, which holds no borrow meanwhile.
-    match pick_folder(owner, &start) {
-        Ok(chosen) => *app.install_folder.borrow_mut() = crate::install::within(&chosen),
-        Err(error) if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {}
-        Err(error) => log::warn!("Couldn't choose a folder: {error}"),
-    }
-}
-
-/// The shell's folder picker, opened at the folder holding `start`, which needn't exist yet.
-fn pick_folder(owner: Option<HWND>, start: &std::path::Path) -> windows::core::Result<PathBuf> {
-    // SAFETY: COM is set up on this thread before the dialog is made; the path it hands back is freed once copied.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
-        if let Some(parent) = start.parent()
-            && let Ok(item) =
-                SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(parent.as_os_str()), None::<&IBindCtx>)
-        {
-            dialog.SetFolder(&item)?;
-        }
-        dialog.Show(owner)?;
-        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-        let chosen = PathBuf::from(std::ffi::OsString::from_wide(path.as_wide()));
-        CoTaskMemFree(Some(path.0.cast_const().cast()));
-        Ok(chosen)
-    }
-}
-
-/// Installs the host in the folder chosen and starts its system service (`install`), then quits: the service starts
-/// the installed host, as `SYSTEM`, which takes the port this one leaves and opens the guide again where it was.
-fn install_service(app: &App) {
-    app.service_install.set(Install::Busy);
-    let arguments = format!("{} \"{}\"", crate::install::INSTALL, app.install_folder.borrow().display());
-    as_administrator(arguments, "the system service", |app, installed| {
-        if installed {
-            log::info!("Installed; this host quits for the service's");
-            std::process::exit(0);
-        }
-        app.service_install.set(Install::Failed);
-        app.service_installed.set(crate::service::is_installed());
-    });
+/// Installs the host again where it is (`install`), for what of it isn't in, as the camera: the service stops this
+/// host as that begins, and starts the one installed.
+fn reinstall(app: &App) {
+    app.reinstalling.set(true);
+    as_administrator(crate::install::INSTALL.into(), "the host", |app, _| app.reinstalling.set(false));
 }
 
 /// Installs the drivers this host carries; driver.log says why one failed.
@@ -1288,21 +1198,27 @@ fn install_drivers(app: &App) {
     });
 }
 
-/// Runs this program with `arguments` as an administrator, which Windows asks to approve, away from the UI thread;
-/// then, back on it, `done` with whether it installed `what`.
+/// Runs this program with `arguments` as an administrator, away from the UI thread; then, back on it, `done` with
+/// whether it installed `what`.
 fn as_administrator(arguments: String, what: &'static str, done: impl FnOnce(&App, bool) + Send + 'static) {
     std::thread::spawn(move || {
-        let ran = std::env::current_exe()
-            .map_err(anyhow::Error::from)
-            .and_then(|program| crate::system::run_as_administrator(&program, &arguments));
-        match &ran {
-            Ok(0) => {}
-            Ok(code) => log::warn!("Installing {what} failed ({code})"),
-            Err(error) => log::warn!("Installing {what} failed: {error}"),
-        }
-        let installed = matches!(ran, Ok(0));
+        let installed = administered(&arguments, what);
         let _ = slint::invoke_from_event_loop(move || act(|app| done(app, installed)));
     });
+}
+
+/// Runs this program with `arguments` as an administrator, which Windows asks the person to approve unless this one is
+/// one already, and waits for it: whether it installed `what`.
+fn administered(arguments: &str, what: &str) -> bool {
+    let ran = std::env::current_exe()
+        .map_err(anyhow::Error::from)
+        .and_then(|program| crate::system::run_as_administrator(&program, arguments));
+    match &ran {
+        Ok(0) => {}
+        Ok(code) => log::warn!("Installing {what} failed ({code})"),
+        Err(error) => log::warn!("Installing {what} failed: {error}"),
+    }
+    matches!(ran, Ok(0))
 }
 
 #[cfg(test)]

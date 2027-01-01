@@ -1,9 +1,12 @@
 //! Pinnace Host for Windows: the remote desktop server for the PC behind Pinnace. It speaks the same protocol as the
-//! Mac host (`../Protocol/v1.md`) through the same Rust core. It runs in the tray with a panel (`ui`), as the Mac host
-//! runs in the menu bar, its log in a file; `--console` runs it from a console instead, as tests do: open the pairing
-//! window, list and remove devices, see who is connected.
+//! Mac host (`../Protocol/v1.md`) through the same Rust core. Only its system service runs the host (`service`), as
+//! the virtual display, the lock screen and UAC's prompts take one: in the tray with a panel (`ui`), as the Mac host
+//! runs in the menu bar, its log in a file. Opened by the person, the program has that host show its panel; on a PC
+//! without the service it installs it (`ui::setup`), and serves nothing until then. A test build also runs the host
+//! from a console (`console`).
 
-// No console window for the tray app; `--console` writes to the one it is started from, or to where that is redirected.
+// No console window for the tray app; a test build's `--console` writes to the one it is started from, or to where
+// that is redirected.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 #[cfg(not(windows))]
@@ -15,6 +18,8 @@ mod audio;
 mod camera;
 mod capture;
 mod clipboard;
+#[cfg(feature = "probe")]
+mod console;
 mod cover;
 mod desk;
 mod driver;
@@ -52,33 +57,25 @@ mod updater;
 mod vdisplay;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use pinnace_core::identity::Identity;
 use pinnace_core::transport::{self, Listener};
 use pinnace_host_common::{CloudflareAccess, TailnetAccess, Trust, load_identity};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::runtime::Runtime;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
 use crate::host::Pc;
 
-const DEFAULT_PORT: u16 = 5988;
-
-const HELP: &str = "\
-Commands:
-  p          open the pairing window for two minutes, to add a device
-  c          close the pairing window
-  d          list paired devices
-  r <key>    remove the paired device whose key starts with <key>
-  s          list connections
-  q          quit";
+const PORT: u16 = 5988;
 
 /// What this run of the program is.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Mode {
-    /// The host, run by the user.
-    Host,
-    /// The host, run by the system service as `SYSTEM` in the console's session (`service`).
+    /// Opened by the person, as downloaded or from the Start menu: the host shows its panel, and a PC without one gets
+    /// the guide that installs it.
+    Open,
+    /// The host, which only the system service runs, as `SYSTEM` in the console's session (`service`).
     Agent,
     /// The system service itself, started by Windows.
     Service,
@@ -87,62 +84,33 @@ enum Mode {
     Uninstall,
     InstallDrivers,
     UninstallDrivers,
-    /// `pinnace-host://enable` and `disable`, from another app's switch for remote control (`open` runs as `Host`).
+    /// `pinnace-host://enable` and `disable`, from another app's switch for remote control (`open` runs as `Open`).
     Enable,
     Disable,
-    /// Asking the person signed in for their Windows Hello PIN, for the agent (`hello`).
+    /// Asking the person signed in for their Windows Hello PIN, for the host (`hello`).
     Hello,
-    /// Listing the apps of the person signed in, for the agent (`apps`).
+    /// Listing the apps of the person signed in, for the host (`apps`).
     Apps,
 }
 
 struct Options {
     mode: Mode,
-    port: u16,
-    pair: bool,
-    console: bool,
+    /// The host starts in the tray with its panel closed, as the service starts it unless the person opened it.
     background: bool,
-    /// Started by an update in place of the host before it, which it waits for to quit.
-    updated: bool,
-    data_dir: Option<std::path::PathBuf>,
     /// The folder the person chose to install the host in (`--install FOLDER`).
     install_folder: Option<std::path::PathBuf>,
     /// Installed alongside another app (`--install --bundled`), with no separate Start menu shortcut of its own.
     bundled: bool,
-    test_password: Option<String>,
-}
-
-/// The password a test run takes in place of the Windows account's (`--test-password`, in builds with the `probe`
-/// feature only).
-static TEST_PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-fn is_test_password(password: &str) -> bool {
-    TEST_PASSWORD.get().is_some_and(|test| test == password)
 }
 
 fn options() -> anyhow::Result<Options> {
-    let mut options =
-        Options {
-        mode: Mode::Host,
-        port: DEFAULT_PORT,
-        pair: false,
-        console: false,
-        background: false,
-        updated: false,
-        data_dir: None,
-        install_folder: None,
-        bundled: false,
-        test_password: None,
-    };
+    let mut options = Options { mode: Mode::Open, background: false, install_folder: None, bundled: false };
     let mut arguments = std::env::args().skip(1).peekable();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
-            "--port" => {
-                options.port = arguments.next().ok_or_else(|| anyhow::anyhow!("--port needs a number"))?.parse()?;
-            }
-            "--pair" => options.pair = true,
             service::AGENT => options.mode = Mode::Agent,
             service::SERVICE => options.mode = Mode::Service,
+            service::IN_BACKGROUND => options.background = true,
             hello::HELLO => options.mode = Mode::Hello,
             apps::APPS => options.mode = Mode::Apps,
             install::INSTALL => {
@@ -156,17 +124,6 @@ fn options() -> anyhow::Result<Options> {
             install::UNINSTALL => options.mode = Mode::Uninstall,
             "--install-drivers" => options.mode = Mode::InstallDrivers,
             "--uninstall-drivers" => options.mode = Mode::UninstallDrivers,
-            "--console" => options.console = true,
-            service::IN_BACKGROUND => options.background = true,
-            updater::UPDATED => options.updated = true,
-            "--data-dir" => {
-                options.data_dir = Some(arguments.next().ok_or_else(|| anyhow::anyhow!("--data-dir needs a folder"))?.into());
-            }
-            #[cfg(feature = "probe")]
-            "--test-password" => {
-                options.test_password =
-                    Some(arguments.next().ok_or_else(|| anyhow::anyhow!("--test-password needs a password"))?);
-            }
             // What an update checks its download says, before it replaces this program.
             "--version" => {
                 println!("{}", env!("CARGO_PKG_VERSION"));
@@ -175,7 +132,7 @@ fn options() -> anyhow::Result<Options> {
             url if url.starts_with("pinnace-host:") => {
                 let command = url.trim_start_matches("pinnace-host:").trim_matches('/');
                 options.mode = match command {
-                    "" | "open" => Mode::Host,
+                    "" | "open" => Mode::Open,
                     "enable" => Mode::Enable,
                     "disable" => Mode::Disable,
                     other => anyhow::bail!("unknown pinnace-host command {other}"),
@@ -183,7 +140,7 @@ fn options() -> anyhow::Result<Options> {
             }
             "-h" | "--help" => {
                 println!(
-                    "pinnace-host [--port N] [--pair] [--console] [--background] [--data-dir DIR]\n\n  --port N         listen on port N, not {DEFAULT_PORT}\n  --pair           open the pairing window at once\n  --console        run in this console, not the tray\n  --background     start in the tray with the panel closed\n  --version        print this host's version\n  --data-dir DIR   keep this PC's key and paired devices in DIR, not %APPDATA%\\Pinnace\n  --install [FOLDER]  install this program in FOLDER, or where it is installed already, else Program Files, as a system service, which reaches the lock screen and UAC prompts, with the drivers of the virtual display and the microphone, the camera and a Windows Firewall rule that lets devices in (as administrator)\n  --uninstall    remove it, the drivers, the camera and the firewall rule included\n  --install-drivers    install the drivers this host carries, the virtual display's and the microphone's (as administrator)\n  --uninstall-drivers  remove them (as administrator)\n\nIn a console:\n{HELP}"
+                    "pinnace-host [--install [FOLDER] | --uninstall | --install-drivers | --uninstall-drivers | --version]\n\nOpened with no argument, it shows the panel of the host installed on this PC, or installs it on a PC that has none: the host runs only as its system service, never from this program as it is.\n\n  --version        print this host's version\n  --install [FOLDER]  install this program in FOLDER, or where it is installed already, else Program Files, as a system service, which reaches the lock screen and UAC prompts, with the drivers of the virtual display and the microphone, the camera and a Windows Firewall rule that lets devices in (as administrator)\n  --uninstall    remove it, the drivers, the camera and the firewall rule included\n  --install-drivers    install the drivers this host carries, the virtual display's and the microphone's (as administrator)\n  --uninstall-drivers  remove them (as administrator)"
                 );
                 std::process::exit(0);
             }
@@ -193,106 +150,77 @@ fn options() -> anyhow::Result<Options> {
     Ok(options)
 }
 
-/// What the host started with, for the panel or the console.
+/// What the host started with, for the panel or a test's console.
 struct Started {
     host: Arc<Pc>,
     trust: Arc<Trust>,
     /// The port listened on, or why nothing is.
     listening: Result<u16, String>,
     computer_name: String,
-    key: String,
     tailnet: Arc<TailnetAccess>,
     /// Cloudflare, when this build has an OAuth client for it and the host listens.
     remote: Option<Arc<CloudflareAccess>>,
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(feature = "probe")]
+    if let Some(arguments) = console::asked() {
+        return console::run(arguments);
+    }
     let options = options()?;
-    if options.test_password.is_some() && options.data_dir.is_none() {
-        anyhow::bail!("--test-password needs --data-dir, so that a test never touches the real paired devices");
-    }
-    if let Some(dir) = options.data_dir.clone() {
-        system::use_data_dir(dir);
-    }
-    if options.mode == Mode::Agent {
-        system::set_agent();
-    }
     match options.mode {
-        Mode::Enable => {
-            if system::set_event(service::ENABLE) {
-                return Ok(());
-            }
-        }
+        Mode::Open => open(),
+        // The switch turns on a host that is installed; a PC without one can only be shown how to install it.
+        Mode::Enable if system::set_event(service::ENABLE) => Ok(()),
+        Mode::Enable => open(),
         Mode::Disable => {
             let _ = system::set_event(service::DISABLE);
             let _ = system::set_event(ui::QUIT);
-            return Ok(());
+            Ok(())
         }
         Mode::Hello => hello::ask(),
-        Mode::Apps => return apps::serve(),
-        _ => {}
+        Mode::Apps => apps::serve(),
+        Mode::Agent => serve(options.background),
+        Mode::Service => {
+            log_to("service");
+            service::run()
+        }
+        Mode::Install => set_up("install", || install::install(options.install_folder, options.bundled)),
+        Mode::Uninstall => set_up("install", install::uninstall),
+        Mode::InstallDrivers => set_up("driver", driver::install),
+        Mode::UninstallDrivers => set_up("driver", driver::uninstall),
     }
-    // Opened again, as from the Start menu, while the host runs or the person has it quit: that host shows its panel.
-    if options.mode == Mode::Host && !options.console && !options.background && !options.updated && show_running_host() {
+}
+
+/// Opened by the person. The host running in this session shows its panel, or the service starts the one they quit,
+/// its panel open. On a PC without the service there is no host to show, and none is run from here: the guide
+/// installs it.
+fn open() -> anyhow::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY: a plain call. The host runs as `SYSTEM`, which may otherwise not bring its panel to the front.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    if system::set_event(ui::SHOW) || system::set_event(service::START) {
         return Ok(());
     }
-    let log_name = match options.mode {
-        Mode::Service => "service",
-        Mode::Install | Mode::Uninstall => "install",
-        Mode::InstallDrivers | Mode::UninstallDrivers => "driver",
-        _ => "host",
-    };
-    let log_file = system::data_dir().join(format!("{log_name}.log"));
-    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,mdns_sd=warn"));
-    if !options.console {
-        // The tray app has no console: its log goes to a file, the one before it kept beside.
-        let _ = std::fs::rename(&log_file, system::data_dir().join(format!("{log_name}.1.log")));
-        if let Ok(file) = std::fs::File::create(&log_file) {
-            logger.target(env_logger::Target::Pipe(Box::new(file)));
-        }
-    }
-    logger.init();
-    let done = match options.mode {
-        Mode::Install => Some(install::install(options.install_folder.clone(), options.bundled)),
-        Mode::Uninstall => Some(install::uninstall()),
-        Mode::InstallDrivers => Some(driver::install()),
-        Mode::UninstallDrivers => Some(driver::uninstall()),
-        Mode::Host | Mode::Agent | Mode::Service | Mode::Enable | Mode::Disable | Mode::Hello | Mode::Apps => None,
-    };
-    if let Some(done) = done {
-        return exit_with(done.inspect_err(|error| log::error!("{error:#}")));
-    }
-    if options.mode == Mode::Service {
-        return service::run();
-    }
-    // The service's host may start while the one it replaces, or the one installing it, still quits.
-    let patient = options.updated || system::is_agent();
-    if !options.console && !first_instance(if patient { Duration::from_secs(10) } else { Duration::ZERO }) {
+    log_to("setup");
+    see_physical_pixels();
+    ui::setup::run()
+}
+
+/// Runs the host as the system service started it: it serves devices, its icon in the tray, until the person quits it
+/// or the service ends it.
+fn serve(background: bool) -> anyhow::Result<()> {
+    system::set_agent();
+    log_to("host");
+    // The host the service ended, as it restarts or the console moves, may still be quitting.
+    if !first_instance(Duration::from_secs(10)) {
         log::info!("Pinnace Host is running already");
         return Ok(());
     }
-    // Places and sizes in physical pixels, on every monitor whatever its scaling.
-    // SAFETY: called once, before any window or monitor query.
-    unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    }
-    // The virtual display adapter is enabled only while a phone streams; one left enabled, as by a host that was ended
-    // mid-session, is disabled again.
-    std::thread::spawn(vdisplay::idle_adapter);
-    plug_sounds::put_back_left_off();
-
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    let started = runtime.block_on(start(&options))?;
-    if options.console {
-        let listening = started.listening.clone().map_err(|error| anyhow::anyhow!(error))?;
-        return runtime.block_on(console(started, listening));
-    }
+    let (runtime, started) = start(PORT, true, system::PasswordCheck(system::is_login_password))?;
     let _entered = runtime.enter();
     updater::clean_up();
-    // Only the installed host keeps itself up to date: the program downloaded only installs it.
-    if system::is_agent() {
-        Arc::clone(&started.host.updater).run();
-    }
+    Arc::clone(&started.host.updater).run();
     let result = ui::run(ui::Panel {
         trust: Arc::clone(&started.trust),
         connections: Arc::clone(&started.host.common.connections),
@@ -301,49 +229,54 @@ fn main() -> anyhow::Result<()> {
         tailnet: Arc::clone(&started.tailnet),
         remote: started.remote.clone(),
         updater: Arc::clone(&started.host.updater),
-        background: options.background || options.mode == Mode::Enable,
-        log_file,
+        background,
     });
     started.trust.close_pairing_window();
-    if let Err(error) = &result {
+    if let Err(error) = result {
+        // Without its panel the host serves phones all the same, as before anyone signs in, when Windows shows no
+        // taskbar for its icon.
         log::error!("{error}");
-        // The system service's host serves phones without its panel, as before the user signs in, when Windows shows
-        // no taskbar for its icon.
-        if system::is_agent() {
-            log::warn!("Serving without the panel");
-            runtime.block_on(std::future::pending::<()>());
-        }
+        log::warn!("Serving without the panel");
+        runtime.block_on(std::future::pending::<()>());
     }
     log::info!("Quit");
-    // The server's tasks and threads end with the process. Only Quit ends the service's host's panel without an error:
-    // the service leaves it quit.
-    std::process::exit(match result {
-        Err(_) => 1,
-        Ok(()) if system::is_agent() => service::QUIT as i32,
-        Ok(()) => 0,
-    });
+    // The server's tasks and threads end with the process. Only Quit ends the panel without an error: the service
+    // leaves the host quit.
+    std::process::exit(service::QUIT as i32);
 }
 
-/// Has the host already running in this session show its panel, or the service start the one the person quit, with
-/// its panel open; whether either was there.
-fn show_running_host() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
-    // SAFETY: a plain call. The host runs as `SYSTEM`, which may otherwise not bring its panel to the front.
-    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-    system::set_event(ui::SHOW) || system::set_event(service::START)
-}
-
-/// Ends an install or uninstall run with its outcome, for whoever ran it: the panel, through its exit code.
-fn exit_with(result: anyhow::Result<()>) -> anyhow::Result<()> {
-    if let Err(error) = &result {
+/// Puts something on this PC or takes it off, as an administrator, its log in `log`.log, and ends with the outcome for
+/// whoever ran it: the guide or the panel, through the exit code.
+fn set_up(log: &str, change: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<()> {
+    log_to(log);
+    if let Err(error) = change() {
+        log::error!("{error:#}");
         eprintln!("{error}");
         std::process::exit(1);
     }
     Ok(())
 }
 
-/// Whether no other Pinnace Host runs in this session, which would hold the port, waiting up to `wait` for one to quit,
-/// as the host an update replaces does.
+/// Sends this run's log to `name`.log in the data folder, the one before it kept beside: the program has no console.
+fn log_to(name: &str) {
+    let file = system::data_dir().join(format!("{name}.log"));
+    let _ = std::fs::rename(&file, file.with_extension("1.log"));
+    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,mdns_sd=warn"));
+    if let Ok(file) = std::fs::File::create(&file) {
+        logger.target(env_logger::Target::Pipe(Box::new(file)));
+    }
+    logger.init();
+}
+
+/// Places and sizes in physical pixels from here on, on every monitor whatever its scaling.
+fn see_physical_pixels() {
+    // SAFETY: called once, before any window or monitor query.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+/// Whether no other Pinnace Host runs in this session, which would hold the port, waiting up to `wait` for one to quit.
 fn first_instance(wait: Duration) -> bool {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
@@ -367,50 +300,49 @@ fn first_instance(wait: Duration) -> bool {
     }
 }
 
-/// Loads this PC's key and paired devices, and starts listening, advertising and the pairing window's clock.
-async fn start(options: &Options) -> anyhow::Result<Started> {
-    let identity = load_identity(&system::Sealed)?;
-    let key = identity.key().to_owned();
-    let password = match options.test_password.clone() {
-        Some(password) => {
-            let _ = TEST_PASSWORD.set(password);
-            log::warn!("Test run: devices pair with the test password, not this PC's");
-            system::PasswordCheck(is_test_password)
-        }
-        None => system::PasswordCheck(system::is_login_password),
-    };
-    let trust = Trust::load(Arc::new(system::Sealed), Arc::new(password));
-    let computer_name = system::computer_name();
-    let host = Pc::new(key.clone(), Arc::clone(&trust), computer_name.clone(), system::user_name());
-    clipboard::watch({
-        let hub = Arc::clone(&host.hub);
-        move |text| hub.copied(text)
-    });
-    let mut answerer = None;
-    let listening = match bind(&identity, options.port, system::is_agent() || options.updated).await {
-        Ok(listener) => {
-            let port = listener.local_addr().port();
-            answerer = Some(listener.answerer());
-            tokio::spawn(pinnace_host_common::serve(Arc::clone(&host), listener));
-            tokio::spawn(advertise::run(Arc::clone(&trust), key.clone(), computer_name.clone(), port));
-            log::info!("Pinnace Host for Windows · {computer_name} · port {port}");
-            Ok(port)
-        }
-        Err(error) => {
-            log::error!("Can't listen on port {}: {error}", options.port);
-            Err(format!("port {}: {error}", options.port))
-        }
-    };
-    tokio::spawn(show_pairing(Arc::clone(&trust)));
-    if options.pair {
-        trust.open_pairing_window();
-    }
-    let (tailnet, remote) = remote::start(&host, answerer);
-    Ok(Started { host, trust, listening, computer_name, key, tailnet, remote })
+/// Starts the host, on the runtime it gives back: loads this PC's key and paired devices, which `password` lets
+/// another pair with, and starts listening on `port` and advertising.
+fn start(port: u16, patient: bool, password: system::PasswordCheck) -> anyhow::Result<(Runtime, Started)> {
+    see_physical_pixels();
+    // The virtual display adapter is enabled only while a phone streams; one left enabled, as by a host that was ended
+    // mid-session, is disabled again.
+    std::thread::spawn(vdisplay::idle_adapter);
+    plug_sounds::put_back_left_off();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let started = runtime.block_on(async {
+        let identity = load_identity(&system::Sealed)?;
+        let key = identity.key().to_owned();
+        let trust = Trust::load(Arc::new(system::Sealed), Arc::new(password));
+        let computer_name = system::computer_name();
+        let host = Pc::new(key.clone(), Arc::clone(&trust), computer_name.clone(), system::user_name());
+        clipboard::watch({
+            let hub = Arc::clone(&host.hub);
+            move |text| hub.copied(text)
+        });
+        let mut answerer = None;
+        let listening = match bind(&identity, port, patient).await {
+            Ok(listener) => {
+                let port = listener.local_addr().port();
+                answerer = Some(listener.answerer());
+                tokio::spawn(pinnace_host_common::serve(Arc::clone(&host), listener));
+                tokio::spawn(advertise::run(Arc::clone(&trust), key, computer_name.clone(), port));
+                log::info!("Pinnace Host for Windows · {computer_name} · port {port}");
+                Ok(port)
+            }
+            Err(error) => {
+                log::error!("Can't listen on port {port}: {error}");
+                Err(format!("port {port}: {error}"))
+            }
+        };
+        let (tailnet, remote) = remote::start(&host, answerer);
+        anyhow::Ok(Started { host, trust, listening, computer_name, tailnet, remote })
+    })?;
+    Ok((runtime, started))
 }
 
-/// Listens on `port`. A `patient` host waits for it: the system service's, as a host the user ran may still hold it
-/// while the service starts, and an updated one, as the host it replaces may still be quitting.
+/// Listens on `port`. A `patient` host waits for it, as the system service's does: the host it takes over from may
+/// still hold it.
 async fn bind(identity: &Identity, port: u16, patient: bool) -> Result<Listener, transport::Error> {
     let mut tries = 0;
     loop {
@@ -422,103 +354,5 @@ async fn bind(identity: &Identity, port: u16, patient: bool) -> Result<Listener,
             }
             bound => return bound,
         }
-    }
-}
-
-/// Serves from a console: its commands, and what it prints.
-async fn console(started: Started, port: u16) -> anyhow::Result<()> {
-    let Started { host, trust, computer_name, key, .. } = started;
-    println!("Pinnace Host for Windows · {computer_name} · port {port}");
-    println!("This PC's key: {key}");
-    println!("{} paired device(s). Type h for help.", trust.approved().len());
-
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut quit = false;
-    while let Ok(Some(line)) = lines.next_line().await {
-        let mut words = line.split_whitespace();
-        match (words.next(), words.next()) {
-            (Some("p"), _) => trust.open_pairing_window(),
-            (Some("c"), _) => {
-                trust.close_pairing_window();
-                println!("Pairing window closed.");
-            }
-            (Some("d"), _) => {
-                let approved = trust.approved();
-                if approved.is_empty() {
-                    println!("No paired devices. Type p to add one.");
-                }
-                for device in approved {
-                    println!("  {} ({})  {}", device.shown_name(), ui::kind_name(device.kind), &device.key[..16]);
-                }
-            }
-            // The shared host takes back one key at a time; the console takes its start.
-            (Some("r"), Some(prefix)) if prefix.len() >= 4 => {
-                let removed = trust
-                    .approved()
-                    .into_iter()
-                    .filter(|device| device.key.starts_with(prefix) && trust.remove(&device.key))
-                    .count();
-                if removed > 0 {
-                    println!("Removed. It has to pair again to connect.");
-                } else {
-                    println!("No paired device's key starts with {prefix}.");
-                }
-            }
-            (Some("s"), _) => {
-                let connected = host.common.connections.connected();
-                if connected.is_empty() {
-                    println!("Nothing is connected.");
-                }
-                for connection in connected {
-                    let who = connection.key.map_or("being let in".to_owned(), |key| format!("key {}", &key[..16]));
-                    println!(
-                        "  #{} from {}, {}, for {} s",
-                        connection.id,
-                        connection.source,
-                        who,
-                        connection.since.elapsed().as_secs()
-                    );
-                }
-            }
-            (Some("q"), _) => {
-                quit = true;
-                break;
-            }
-            (Some("h"), _) | (Some("?"), _) => println!("{HELP}"),
-            (None, _) => {}
-            _ => println!("Unknown command. Type h for help."),
-        }
-    }
-    if !quit {
-        // No console to read, as when started by a scheduled task: serve until the process is ended.
-        std::future::pending::<()>().await;
-    }
-    trust.close_pairing_window();
-    Ok(())
-}
-
-/// Shows the code to type while the pairing window is open, each time it changes.
-async fn show_pairing(trust: Arc<Trust>) {
-    let mut window = trust.subscribe_window();
-    while window.changed().await.is_ok() {
-        let Some(view) = window.borrow_and_update().clone() else {
-            println!("Pairing window closed.");
-            continue;
-        };
-        if view.code_passed {
-            println!("Code accepted. Waiting for the device to give this PC's password…");
-            continue;
-        }
-        let seconds_until = |time: SystemTime| time.duration_since(SystemTime::now()).unwrap_or_default().as_secs();
-        let left = seconds_until(view.end);
-        let typing = view.typing_client.map_or(String::new(), |client| format!(" — {} is typing it", client.name));
-        println!(
-            "Pairing code: {} {}  (changes in {} s, window closes in {}:{:02}){typing}",
-            &view.code[..3],
-            &view.code[3..],
-            seconds_until(view.code_until),
-            left / 60,
-            left % 60
-        );
     }
 }

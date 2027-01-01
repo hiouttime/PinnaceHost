@@ -339,15 +339,12 @@ component Settings inherits Tab {
         text: Words.t("permissionsAndExtensions");
     }
     Card {
+        // Always installed: the host runs by it.
         InstallRow {
             glyph: "\u{E7EF}";
             title: Words.t("systemService");
             detail: Host.service.detail;
             state: Host.service;
-            installs: true;
-            install => {
-                Host.enable-service();
-            }
         }
         Divider { }
         InstallRow {
@@ -373,8 +370,7 @@ component Settings inherits Tab {
         text: Words.t("general");
     }
     Card {
-        // The system service opens the host, so only its host has this.
-        if Host.service.done: SwitchRow {
+        SwitchRow {
             glyph: "\u{E7E8}";
             title: Words.t("openAtLogin");
             checked <=> Host.opens-at-startup;
@@ -382,7 +378,7 @@ component Settings inherits Tab {
                 Host.set-opens-at-startup(on);
             }
         }
-        if Host.service.done: Divider { }
+        Divider { }
         SwitchRow {
             glyph: "\u{E895}";
             title: Words.t("automaticUpdates");

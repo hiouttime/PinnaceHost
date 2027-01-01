@@ -14,7 +14,8 @@ name = "pinnace-host"
 path = "src/main.rs"
 
 [features]
-# `--test-password`: a test run's devices pair with a password of its own, not the Windows account's. For the probe
+# A test build, which also runs the host from a console, in the session of whoever starts it and by no system service
+# (`--console`, src/console.rs), its devices pairing with a password of its own, not the Windows account's. For the probe
 # (probe/), never for a build people run.
 probe = []
 

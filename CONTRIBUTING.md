@@ -116,6 +116,8 @@ cargo build --release
 
 NASM builds the assembly of OpenH264, which encodes on PCs whose GPU doesn't; without it each picture takes two to three times as long, so an x86-64 build fails. OpenH264 isn't built again by itself once NASM is there: when the build stops for want of NASM, or at the end over the symbol `WelsCPUIdVerify`, run `cargo clean --release -p openh264-sys2` and build again.
 
+The host runs only as its system service, which the virtual display, the lock screen and UAC prompts take. Opened as it is, the program shows the panel of the host installed on the PC, or the guide that installs it; `target\release\pinnace-host.exe --install` (as administrator) installs what was built without the guide. For tests alone, a build with `--features probe` also runs the host from a console, in your own session: `pinnace-host --console [--port N] [--pair] [--data-dir DIR] [--test-password PASSWORD]`, which `probe/` pairs with.
+
 Set `PINNACE_CLOUDFLARE_CLIENT_ID` in the build or runtime environment to enable Cloudflare sign-in. Virtual displays use the SudoVDA driver in `Windows/drivers/sudovda/`; without it, the host captures the physical monitor. The device's microphone is an emulated USB microphone, plugged into the virtual USB controller in `Windows/drivers/usbip/`; without that, the host offers no microphone. `--install-drivers` installs both (as administrator). On Windows 11 the device's camera is a virtual camera, which needs no driver: its pictures come from the library in `Windows/camera/`, which the build puts inside the host and `--install` registers; without that, the host offers no camera.
 
 ### Android

@@ -126,7 +126,8 @@ export struct Updates {
     text: string,
 }
 
-// What the host shows and does, for the panel and the guide alike.
+// What the host shows and does, for the panel and the guide alike; and, on a PC without the host, what the guide that
+// installs it does.
 export global Host {
     in property <string> computer-name;
     in property <bool> listening;
@@ -185,7 +186,9 @@ export global Host {
     callback rename(string, string);
     callback remove(string);
     callback enable-drivers;
-    callback enable-service;
+    // Installs the host, its system service, drivers and camera: from the guide on a PC without it, in the folder
+    // chosen there, and again from the installed host for what of it didn't install.
+    callback install;
     callback choose-install-folder;
     callback set-automatic-updates(bool);
     callback set-opens-at-startup(bool);
@@ -616,14 +619,14 @@ export component InstallRow inherits Row {
     }
 }
 
-// The device's camera in this PC's apps, which the installed host shows them.
+// The device's camera in this PC's apps, which the host shows them, and installing the host registers.
 export component CameraRow inherits InstallRow {
     glyph: "\u{E714}";
     title: Words.t("virtualCamera");
     detail: Words.t("cameraDetail");
     state: Host.camera;
     install => {
-        Host.enable-service();
+        Host.install();
     }
 }
 

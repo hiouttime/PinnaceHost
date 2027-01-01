@@ -28,7 +28,8 @@ use windows::core::{BSTR, HSTRING, Interface, Owned, PCWSTR, PWSTR};
 /// `%APPDATA%\Pinnace`, made if missing.
 static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Keeps the identity and paired devices in `dir`, not the user's own, as a test run does.
+/// Keeps the identity and paired devices in `dir`, not the user's own, as a test run does (`console`).
+#[cfg(feature = "probe")]
 pub fn use_data_dir(dir: PathBuf) {
     let _ = DATA_DIR.set(dir);
 }
@@ -90,8 +91,8 @@ pub fn registry_text(key: &str, name: &str) -> Option<String> {
     }
 }
 
-/// Whether this process runs as an administrator, as the system service's host does: enabling a disabled virtual
-/// display adapter takes one.
+/// Whether this process runs as an administrator, as the system service's host does: what it installs, Windows asks
+/// no one to approve.
 pub fn is_elevated() -> bool {
     // SAFETY: a plain query.
     unsafe { windows::Win32::UI::Shell::IsUserAnAdmin() }.as_bool()
