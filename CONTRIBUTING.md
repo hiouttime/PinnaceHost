@@ -106,12 +106,15 @@ PINNACE_CLOUDFLARE_CLIENT_ID = your_oauth_client_id
 
 ### Windows
 
-On Windows 10 or 11 with Rust stable:
+On Windows 10 or 11 with Rust stable and [NASM](https://www.nasm.us) on `PATH`, or at `$env:NASM`:
 
 ```powershell
+winget install NASM.NASM   # then add its folder to PATH: C:\Program Files\NASM
 cd Windows
 cargo build --release
 ```
+
+NASM builds the assembly of OpenH264, which encodes on PCs whose GPU doesn't; without it each picture takes two to three times as long, so an x86-64 build fails. OpenH264 isn't built again by itself once NASM is there: when the build stops for want of NASM, or at the end over the symbol `WelsCPUIdVerify`, run `cargo clean --release -p openh264-sys2` and build again.
 
 Set `PINNACE_CLOUDFLARE_CLIENT_ID` in the build or runtime environment to enable Cloudflare sign-in. Virtual displays use the SudoVDA driver in `Windows/drivers/sudovda/`; without it, the host captures the physical monitor. The device's microphone is an emulated USB microphone, plugged into the virtual USB controller in `Windows/drivers/usbip/`; without that, the host offers no microphone. `--install-drivers` installs both (as administrator). On Windows 11 the device's camera is a virtual camera, which needs no driver: its pictures come from the library in `Windows/camera/`, which the build puts inside the host and `--install` registers; without that, the host offers no camera.
 

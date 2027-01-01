@@ -106,12 +106,15 @@ PINNACE_CLOUDFLARE_CLIENT_ID = your_oauth_client_id
 
 ### Windows
 
-在装有 Rust stable 的 Windows 10 或 11 上运行：
+在装有 Rust stable 的 Windows 10 或 11 上运行，另需 [NASM](https://www.nasm.us)，放在 `PATH` 里或由 `$env:NASM` 指定：
 
 ```powershell
+winget install NASM.NASM   # 再把它的目录加入 PATH：C:\Program Files\NASM
 cd Windows
 cargo build --release
 ```
+
+NASM 用来编译 OpenH264 的汇编。显卡没有编码器的电脑靠 OpenH264 编码，没有汇编时每帧要多花一到两倍时间，所以 x86-64 缺 NASM 时编译会直接失败。装好 NASM 后，OpenH264 不会自己重新编译：如果编译因缺 NASM 停下，或最后在链接时找不到符号 `WelsCPUIdVerify`，请运行 `cargo clean --release -p openh264-sys2` 再编译。
 
 在编译或运行环境变量中设置 `PINNACE_CLOUDFLARE_CLIENT_ID` 可开启 Cloudflare 登录。虚拟显示器依赖 `Windows/drivers/sudovda/` 下的 SudoVDA 驱动；未安装该驱动时直接采集物理显示器。设备的麦克风是一个模拟的 USB 麦克风，接在 `Windows/drivers/usbip/` 的虚拟 USB 控制器上；没有它，主机就不提供麦克风。`--install-drivers` 会安装这两个驱动（需要管理员）。在 Windows 11 上，设备的摄像头是一个虚拟摄像头，不需要驱动：画面来自 `Windows/camera/` 里的库，编译时放进主机程序，由 `--install` 注册；没有它，主机就不提供摄像头。
 

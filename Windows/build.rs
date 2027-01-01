@@ -1,9 +1,9 @@
 //! The panel and the welcome guide (ui/*.slint), compiled to Rust with Windows' own look; their words, from the
 //! string catalogs (`texts`); the executable's embedded icon and version info (`resources`); the library that shows
-//! the device's camera (`camera`); and the build's Cloudflare OAuth client, for remote access (src/remote.rs):
-//! `PINNACE_CLOUDFLARE_CLIENT_ID` as the build runs, or else from `Config/Windows/Build.env` in the repository this
-//! one sits in, as the Mac host's comes from `Config/Apple/Signing.xcconfig` there. That file is private, never in
-//! Host/: a build with neither has no remote access.
+//! the device's camera (`camera`); a check for OpenH264's assembly (`assembly`); and the build's Cloudflare OAuth client,
+//! for remote access (src/remote.rs): `PINNACE_CLOUDFLARE_CLIENT_ID` as the build runs, or else from
+//! `Config/Windows/Build.env` in the repository this one sits in, as the Mac host's comes from
+//! `Config/Apple/Signing.xcconfig` there. That file is private, never in Host/: a build with neither has no remote access.
 
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -23,6 +23,7 @@ fn main() {
     texts();
     resources();
     camera();
+    assembly();
 
     println!("cargo:rerun-if-env-changed={KEY}");
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Config/Windows/Build.env");
@@ -72,6 +73,29 @@ fn camera() {
     assert!(built.success(), "the camera's library builds");
     let library = folder.join(target).join("release").join("pinnace_camera.dll");
     std::fs::copy(library, out.join("camera.dll")).expect("camera.dll copies");
+}
+
+/// OpenH264 takes two to three times as long without its assembly, which its own build leaves out without a word where
+/// it finds no NASM. This build fails then, and at its end too if OpenH264 was built before NASM was there: nothing but
+/// the assembly has the symbol the linker is told to include.
+fn assembly() {
+    for variable in ["NASM", "PATH"] {
+        println!("cargo:rerun-if-env-changed={variable}");
+    }
+    let target = |what| std::env::var(format!("CARGO_CFG_TARGET_{what}")).unwrap_or_default();
+    if target("ARCH") != "x86_64" {
+        return;
+    }
+    let nasm = std::env::var_os("NASM").unwrap_or("nasm".into());
+    let runs = std::process::Command::new(nasm).arg("-v").output().is_ok_and(|output| output.status.success());
+    assert!(
+        runs,
+        "NASM isn't on PATH or at $NASM, and OpenH264 is far too slow without it. Install it, then run \
+         `cargo clean --release -p openh264-sys2`"
+    );
+    if target("ENV") == "msvc" {
+        println!("cargo:rustc-link-arg-bins=/INCLUDE:WelsCPUIdVerify");
+    }
 }
 
 /// `$OUT_DIR/texts.rs`, the rows of src/i18n.rs's `texts!`: every string in Windows.xcstrings and in the catalogs the
