@@ -2,7 +2,10 @@
 # Builds pinnace-ffi for the Apple apps into Host/Apple/PinnaceCore: a static library per platform in
 # pinnace_ffiFFI.xcframework, and the Swift that calls it. Both are build output, not in git: run this after changing
 # Host/Core, and before the first Xcode build of a fresh checkout.
-# Run from anywhere: Core/ffi/build-apple.sh [debug|release] [universal|mac|ios|sim ...]
+# Run from anywhere: Core/ffi/build-apple.sh [debug|quick|release] [client] [universal|mac|ios|sim ...]
+# `release` is for the builds people download, and takes minutes to link; `quick` runs as fast and links at once (see
+# ../../.cargo/config.toml). `client` leaves out what only a host is made of, for an app that is only a client; the
+# package holds one or the other, whichever was built last, and without `client` it serves both kinds of app.
 # With no platform it builds all three, the Mac's as one universal library. `mac` is the Apple silicon Mac alone, which
 # is all a Debug Mac app links. A platform not named keeps the library from its last build while Host/Core has not
 # changed since; otherwise that library is dropped, and its Xcode build fails until this runs for that platform again.
@@ -15,12 +18,17 @@ export MACOSX_DEPLOYMENT_TARGET=15.0 IPHONEOS_DEPLOYMENT_TARGET=26.0
 
 core=${0:A:h:h}
 package=${core:h}/Apple/PinnaceCore
-store=$core/target/apple
 profile=${1:-release}
 platforms=("${@[2,-1]}")
+flags=(--profile ${profile/#%debug/dev})
+edition=full
+if [[ ${platforms[1]:-} == client ]]; then
+  edition=client
+  flags+=(--no-default-features)
+  shift platforms
+fi
+store=$core/target/apple/$edition
 if (( ! $#platforms )); then platforms=(universal ios sim); fi
-flags=()
-if [[ $profile == release ]]; then flags=(--release); fi
 generated=$(mktemp -d)
 trap 'rm -rf $generated' EXIT
 mkdir $generated/headers
@@ -37,10 +45,9 @@ for platform in $platforms; do
   esac
 done
 targets=(${(u)targets})
-args=()
-for target in $targets; do args+=(--target $target); done
 touch $generated/started
-cargo build -p pinnace-ffi $flags $args
+# The static library alone: Cargo optimizes a crate together with what it uses only when nothing else is made of it.
+for target in $targets; do cargo rustc -p pinnace-ffi --lib --crate-type staticlib $flags --target $target; done
 # After a manifest changes, cargo writes Cargo.lock itself. That is part of this build, not a change made after it.
 if [[ Cargo.lock -nt $generated/started ]]; then touch -r Cargo.lock $generated/started; fi
 
@@ -85,8 +92,8 @@ for library in $store/*.a(N); do
   fi
 done
 
-# The interface is read from the dynamic library of the first platform built; it is the same for every target.
-cargo run -q -p pinnace-bindgen -- generate --library target/$targets[1]/$profile/libpinnace_ffi.dylib \
+# The interface is read from the library of the first platform built; it is the same for every target.
+cargo run -q -p pinnace-bindgen -- generate --library target/$targets[1]/$profile/libpinnace_ffi.a \
   --language swift --out-dir $generated
 mv $generated/pinnace_ffiFFI.h $generated/headers/
 mv $generated/pinnace_protocolFFI.h $generated/headers/

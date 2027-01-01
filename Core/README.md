@@ -26,4 +26,4 @@ cargo clippy --all-targets
 
 ## Building Apple Bindings
 
-`ffi/build-apple.sh [debug|release] [universal|mac|ios|sim ...]` compiles `pinnace-ffi` into `../Apple/PinnaceCore/pinnace_ffiFFI.xcframework` alongside generated Swift bindings (`PinnaceFFI.swift`). Both outputs are gitignored—run `ffi/build-apple.sh` after fresh checkouts or `Core/` changes before building in Xcode.
+`ffi/build-apple.sh [debug|quick|release] [client] [universal|mac|ios|sim ...]` compiles `pinnace-ffi` into `../Apple/PinnaceCore/pinnace_ffiFFI.xcframework` alongside generated Swift bindings (`PinnaceFFI.swift`). Both outputs are gitignored—run `ffi/build-apple.sh` after fresh checkouts or `Core/` changes before building in Xcode. `release` is for the builds people download and links slowly; `quick` is for builds to try locally; `client` leaves out the host's part for an app that is only a client.

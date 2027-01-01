@@ -1,0 +1,42 @@
+# The builds people download, for every Rust program here: `Core/`, `Windows/` and `Android/core/` are workspaces of
+# their own, and Cargo reads this file from all three. Async and generic code is compiled again in each crate that uses
+# it, several times over what it takes, so all of it is optimized as one, and for size but for what every frame, packet
+# or sample goes through.
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[profile.release.package."*"]
+opt-level = "s"
+
+# The apps' interface to the core: control, not data.
+[profile.release.package.pinnace-ffi]
+opt-level = "s"
+
+# Frames and packets on their way, and how they are sealed.
+[profile.release.package]
+pinnace-core.opt-level = 3
+pinnace-protocol.opt-level = 3
+quinn.opt-level = 3
+quinn-proto.opt-level = 3
+quinn-udp.opt-level = 3
+tokio.opt-level = 3
+bytes.opt-level = 3
+ring.opt-level = 3
+poly1305.opt-level = 3
+# Pictures and sound.
+opus-rs.opt-level = 3
+openh264.opt-level = 3
+openh264-sys2.opt-level = 3
+jpeg-encoder.opt-level = 3
+# The Windows host's panel, drawn by the CPU.
+i-slint-core.opt-level = 3
+i-slint-renderer-software.opt-level = 3
+zeno.opt-level = 3
+
+# `--profile quick`: as fast to run as a release, and much faster to build again, for a build to try on this computer.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16

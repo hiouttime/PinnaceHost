@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 # The Rust core the app links, built into the PinnaceCore package it depends on: the Apple silicon library, which is the
 # only architecture a Debug build of the app links.
-../Core/ffi/build-apple.sh release mac
+../Core/ffi/build-apple.sh quick mac
 # macOS replaces an activated camera extension only with one of another version, so each install gets its own.
 # Provisioning updates let Xcode add the system extension capability to the app's profile.
 set -- -project PinnaceHost.xcodeproj -scheme PinnaceHost -configuration Debug -destination 'platform=macOS' \
