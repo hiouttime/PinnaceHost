@@ -154,9 +154,9 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE) {
     }
 }
 
-/// Keeps the host running in the console's session until the service stops; opened `now` when installing started the
-/// service, not Windows as it starts.
-fn supervise(now: bool) {
+/// Keeps the host running in the console's session until the service stops. When installing started the service, as an
+/// update does, and not Windows as it starts, the host opens whatever it opens at, its panel with it.
+fn supervise(installed: bool) {
     let program = match std::env::current_exe() {
         Ok(program) => program,
         Err(error) => {
@@ -174,8 +174,8 @@ fn supervise(now: bool) {
     let enable = crate::system::shared_event(ENABLE).unwrap_or_default();
     let disable = crate::system::shared_event(DISABLE).unwrap_or_default();
     let mut wait = FIRST_WAIT;
-    let mut with_panel = false;
-    let mut quit = !now && !opens_at_startup();
+    let mut with_panel = installed;
+    let mut quit = !installed && !opens_at_startup();
     while !STOPPING.load(Ordering::SeqCst) {
         // SAFETY: a plain query.
         let session = unsafe { WTSGetActiveConsoleSessionId() };
@@ -381,7 +381,7 @@ pub fn install(program: &std::path::Path) -> anyhow::Result<()> {
             ..Default::default()
         };
         let _ = ChangeServiceConfig2W(service.0, SERVICE_CONFIG_FAILURE_ACTIONS, Some((&raw const failures).cast()));
-        // With an argument, which Windows starting the service gives none: the host opens now, whatever it opens at.
+        // With an argument, which Windows starting the service gives none (`supervise`).
         StartServiceW(service.0, Some(&[w!("installed")]))?;
     }
     log::info!("Installed and started the system service");

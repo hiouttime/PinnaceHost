@@ -95,7 +95,8 @@ enum Mode {
 
 struct Options {
     mode: Mode,
-    /// The host starts in the tray with its panel closed, as the service starts it unless the person opened it.
+    /// The host starts in the tray with its panel closed, as the service starts it unless the person opened it or
+    /// it was just installed or updated.
     background: bool,
     /// The folder the person chose to install the host in (`--install FOLDER`).
     install_folder: Option<std::path::PathBuf>,
