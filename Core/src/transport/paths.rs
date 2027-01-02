@@ -286,6 +286,12 @@ impl Paths {
         self.0.recheck("refreshed", |leg| !leg.answers());
     }
 
+    /// Confirms every way anew, as when a connection ended because the host stopped answering: it may have over any of
+    /// them, also one it was heard over a moment before.
+    pub fn reconfirm(&self) {
+        self.0.recheck("a connection dropped", |_| true);
+    }
+
     /// Takes out every way, as when the client's network changed: none is known to lead to the host from where it is
     /// now. The saved addresses stay for TCP.
     pub fn clear(&self) {
@@ -903,7 +909,9 @@ mod tests {
         for _ in 0..20 {
             paths.settled().await;
             assert_eq!(paths.best(), Some(PathKind::Direct));
-            paths.0.recheck("asked again", |_| true);
+            paths.reconfirm();
+            // Heard a moment before, and still it doesn't count until the host answers again.
+            assert_eq!(paths.best(), None);
         }
         assert_eq!(paths.0.mux.lock().issued, 1);
     }

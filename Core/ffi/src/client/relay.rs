@@ -713,6 +713,10 @@ impl Actor {
         self.outbox = None;
         if let Some(connection) = &self.connection {
             connection.close();
+            // The host stopped answering over the way it went by, and what was known of the others is of before.
+            if error.is_network() {
+                self.paths.connection_dropped();
+            }
         }
         if let Some(control) = self.control.take() {
             let _ = control.send(Err(error.clone()));

@@ -715,6 +715,12 @@ impl PathGroup {
         self.paths.clear();
     }
 
+    /// Confirms every way anew, as when a connection ended because the host stopped answering.
+    pub(crate) fn reconfirm(&self) {
+        let _entered = RUNTIME.enter();
+        self.paths.reconfirm();
+    }
+
     /// Whether a host answered at a saved address with a key that is none of the group's.
     pub fn refused_key(&self) -> bool {
         self.paths.refused_key()

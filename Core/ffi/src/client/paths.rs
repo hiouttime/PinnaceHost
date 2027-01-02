@@ -5,8 +5,8 @@
 //!
 //! What is here is the looking. The saved addresses and the Tailnet are looked at for every connection. Ways from afar are
 //! looked for only while a connection asks, only after a quarter second, and only while nothing as good as a punched hole
-//! has answered. For as long as that look goes on, the Tailnet is looked at again and again, so whichever finds the host
-//! first carries the connection.
+//! has answered. For as long as that look goes on, the saved addresses and the Tailnet are looked at again and again, so
+//! whichever finds the host first carries the connection.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,14 +25,15 @@ use crate::{
 
 /// A look from afar waits this long first: a way nearby that answers in the meantime makes it unneeded.
 const AFAR_AFTER: Duration = Duration::from_millis(250);
-/// How long after a look on the Tailnet that found nothing the next one begins, while the look from afar goes on.
-const TAILNET_AGAIN: Duration = Duration::from_secs(2);
+/// How long after a look at the saved addresses or on the Tailnet that found nothing the next one begins, while the look
+/// from afar goes on.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// How long a connection goes by a way worse than a punched hole before it looks for a better one, twice as long after
 /// each look that found none, and at most this long.
 const IMPROVE_AFTER: Duration = Duration::from_secs(10);
 const IMPROVE_EVERY: Duration = Duration::from_secs(300);
-/// How often `reach` checks whether its looks are still under way.
-const REACH_POLL: Duration = Duration::from_millis(200);
+/// How often a wait checks whether the looks it waits on are still under way.
+const POLL: Duration = Duration::from_millis(200);
 
 /// This device's ways to one host, and the looks that find them.
 #[derive(uniffi::Object)]
@@ -203,7 +204,7 @@ impl HostPaths {
             self.0.search(true);
             let deadline = Instant::now() + Duration::from_millis(u64::from(within_ms));
             while self.0.is_searching() && Instant::now() < deadline {
-                tokio::time::sleep(REACH_POLL).await;
+                tokio::time::sleep(POLL).await;
             }
             self.0.group.best()
         })
@@ -310,6 +311,12 @@ impl HostPaths {
         self.0.look_anew();
     }
 
+    /// A connection ended because the host stopped answering: what was known of the ways is of before, so each is
+    /// confirmed anew before another connection goes by it.
+    pub(super) fn connection_dropped(&self) {
+        self.0.group.reconfirm();
+    }
+
     /// How far each attempt of the last look from afar came. One that isn't there wasn't made: no mailbox knew the host,
     /// or none gave servers of its kind.
     pub(super) fn afar_reached(&self) -> HashMap<PathChoice, AfarStage> {
@@ -372,6 +379,19 @@ impl Inner {
         [&state.near, &state.tailnet, &state.afar].into_iter().any(under_way)
     }
 
+    /// Whether a look at the saved addresses or on the Tailnet that found nothing is made again, answered when the next
+    /// is due: `LOOK_AGAIN` later, for as long as the look from afar goes on without a way as good as a punched hole. A
+    /// connection that waits keeps that look going, and the host may come into reach nearby before it is found from
+    /// afar. Once that look has ended the answer is no at once, so none outlasts it by a pause.
+    async fn looks_again(&self) -> bool {
+        let wanted = || rank(self.group.best()) > rank(Some(PathKind::Punched)) && under_way(&self.state().afar);
+        let due = Instant::now() + LOOK_AGAIN;
+        while wanted() && Instant::now() < due {
+            tokio::time::sleep(POLL).await;
+        }
+        wanted()
+    }
+
     /// Looks for the host at its addresses and on the Tailnet, and from afar too when `from_afar`. A look already under way is
     /// left to finish. The Tailnet's is one of its own: an app's first look at the addresses begins before its node is up,
     /// and may go on for seconds after.
@@ -386,7 +406,7 @@ impl Inner {
             log::info!("{}: looking nearby at {} addresses", self.name, sources.addresses.len());
             // `refresh` lets a way that carried nothing lately count again once the host answers over it.
             self.group.refresh();
-            state.near = Some(tokio::spawn(look_near(self.clone(), sources.clone())));
+            state.near = Some(tokio::spawn(look_near(self.clone())));
         }
         if let Some(tailscale) = sources.tailscale.clone()
             && sources.choice.includes(PathChoice::Tailnet)
@@ -477,34 +497,40 @@ fn under_way(look: &Option<JoinHandle<()>>) -> bool {
     look.as_ref().is_some_and(|look| !look.is_finished())
 }
 
-/// Looks at the host's saved addresses (for the automatic choice), then settles.
-async fn look_near(inner: Arc<Inner>, sources: PathSources) {
-    // Drops the ways to addresses no longer saved.
-    inner.group.keep_addresses(sources.addresses.clone());
-    let mut looks = JoinSet::new();
-    if sources.choice == PathChoice::Automatic {
-        for address in sources.addresses {
-            let group = inner.group.clone();
-            looks.spawn(async move {
-                let _ = group.add_address(address.host, address.port).await;
-            });
+/// Looks at the host's saved addresses (for the automatic choice), then settles, and again while `looks_again`. One look
+/// isn't enough: a way's handshake gives up after 8 seconds, and a host that was asleep, restarting or off the network
+/// may answer only after that, while the look from afar waits up to a minute for a mailbox's answer.
+async fn look_near(inner: Arc<Inner>) {
+    loop {
+        // As they are saved now: the app may have learnt where the host is since the last look.
+        let sources = inner.state().sources.clone();
+        // Drops the ways to addresses no longer saved.
+        inner.group.keep_addresses(sources.addresses.clone());
+        let mut looks = JoinSet::new();
+        if sources.choice == PathChoice::Automatic {
+            for address in sources.addresses {
+                let group = inner.group.clone();
+                looks.spawn(async move {
+                    let _ = group.add_address(address.host, address.port).await;
+                });
+            }
+        }
+        looks.join_all().await;
+        inner.group.settled().await;
+        if !inner.looks_again().await {
+            return;
         }
     }
-    looks.join_all().await;
-    inner.group.settled().await;
 }
 
-/// Looks for the host on the Tailnet, and again while the look from afar goes on without a way as good as a punched hole.
-/// One look isn't enough: an app that comes back after a while finds the node's connections dead, and that look may end
-/// just before the node is connected again.
+/// Looks for the host on the Tailnet, and again while `looks_again`. One look isn't enough: an app that comes back after
+/// a while finds the node's connections dead, and that look may end just before the node is connected again.
 async fn look_on_tailnet(inner: Arc<Inner>, tailscale: TailscaleSource) {
     let look = || {
         let (group, host_key) = (inner.group.clone(), inner.host_key.clone());
         tailscale.node.join(group, host_key, tailscale.ip.clone(), "Tailscale".to_owned())
     };
-    while !look().await && rank(inner.group.best()) > rank(Some(PathKind::Punched)) && under_way(&inner.state().afar) {
-        tokio::time::sleep(TAILNET_AGAIN).await;
-    }
+    while !look().await && inner.looks_again().await {}
 }
 
 /// Looks for the host from afar: the mailboxes are asked for its ways in, and the first answer's path is joined.
@@ -583,6 +609,24 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(7)).await;
         assert!(under_way(&waiting.0.state().tailnet));
         assert!(!under_way(&alone.0.state().tailnet));
+    }
+
+    #[tokio::test]
+    async fn the_addresses_are_looked_at_again_while_the_look_from_afar_goes_on() {
+        // Nothing answers there.
+        let addresses = vec![SavedAddress { host: "127.0.0.1".into(), port: 9 }];
+        let sources = PathSources { addresses, tailscale: None, mailboxes: vec![], choice: PathChoice::Automatic };
+        let [waiting, alone] = [(); 2]
+            .map(|()| HostPaths::new(Identity::generate().unwrap(), Some("host-key".into()), sources.clone()).unwrap());
+        waiting.0.state().afar = Some(tokio::spawn(std::future::pending()));
+        waiting.0.search(false);
+        alone.0.search(false);
+        // A way's handshake gives up after 8 seconds, and the next look begins 2 seconds later: its handshake is under
+        // way from the 10th second to the 18th.
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        let soon = Duration::from_millis(100);
+        assert!(tokio::time::timeout(soon, waiting.0.group.settled()).await.is_err());
+        assert!(tokio::time::timeout(soon, alone.0.group.settled()).await.is_ok());
     }
 
     #[tokio::test(start_paused = true)]
