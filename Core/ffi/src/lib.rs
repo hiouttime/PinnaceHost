@@ -719,6 +719,11 @@ impl PathGroup {
     pub fn refused_key(&self) -> bool {
         self.paths.refused_key()
     }
+
+    /// The key of the host the confirmed ways lead to: which host answered, for a group that takes any.
+    pub(crate) fn key(&self) -> Option<String> {
+        self.paths.key()
+    }
 }
 
 #[uniffi::remote(Record)]

@@ -103,13 +103,7 @@ async fn local_host_key_on(identity: Arc<Identity>, port: u16) -> Option<String>
         let group = PathGroup::new(identity, None).ok()?;
         let _ = group.add_address("127.0.0.1".into(), port).await;
         let _ = group.add_address("::1".into(), port).await;
-        if !group.confirmed(300).await {
-            return None;
-        }
-        let connection = tokio::time::timeout(Duration::from_millis(300), group.connect()).await.ok()?.ok()?;
-        let key = connection.peer_key();
-        connection.close();
-        Some(key)
+        if group.confirmed(300).await { group.key() } else { None }
     })
     .await
 }

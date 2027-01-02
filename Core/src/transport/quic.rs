@@ -79,13 +79,9 @@ impl Handshake {
         Ok(UpdateStream::new(self.key, recv, send, Some(self.connection)))
     }
 
-    pub(super) fn key(&self) -> &str {
-        &self.key
-    }
-
-    /// Whether the host still holds the connection.
-    pub(super) fn is_open(&self) -> bool {
-        self.connection.close_reason().is_none()
+    /// The key the host proved, of a handshake that has done its work with that: its connection closes.
+    pub(super) fn into_key(self) -> String {
+        self.key
     }
 }
 
