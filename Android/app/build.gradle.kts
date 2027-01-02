@@ -55,8 +55,9 @@ android {
 }
 
 /**
- * Builds the host in core/ with cargo-ndk, always optimized as it carries the stream, and puts it among the app's
- * native libraries as libpinnace.so: an executable under a library's name, so the system extracts it with the app.
+ * Builds the host in core/ with cargo-ndk, always optimized as it carries the stream (`quick` in a debug build, which
+ * links at once; see ../../.cargo/config.toml), and puts it among the app's native libraries as libpinnace.so: an
+ * executable under a library's name, so the system extracts it with the app.
  * Cargo knows what changed, so the task always runs.
  */
 abstract class CargoBuild : DefaultTask() {
@@ -69,6 +70,9 @@ abstract class CargoBuild : DefaultTask() {
     /** The lowest API level the app runs on: cargo-ndk links for 21 by default, which has no getifaddrs. */
     @get:Input
     abstract val apiLevel: Property<Int>
+
+    @get:Input
+    abstract val profile: Property<String>
 
     @get:OutputDirectory
     abstract val jniLibs: DirectoryProperty
@@ -89,9 +93,9 @@ abstract class CargoBuild : DefaultTask() {
             environment("PATH", "${cargo.path}:${System.getenv("PATH")}")
             environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
             environment("CARGO_NDK_PLATFORM", apiLevel.get().toString())
-            commandLine("cargo", "ndk", "-t", "arm64-v8a", "build", "--release")
+            commandLine("cargo", "ndk", "-t", "arm64-v8a", "build", "--profile", profile.get())
         }
-        crate.file("target/aarch64-linux-android/release/pinnace-android").get().asFile
+        crate.file("target/aarch64-linux-android/${profile.get()}/pinnace-android").get().asFile
             .copyTo(jniLibs.file("arm64-v8a/libpinnace.so").get().asFile, overwrite = true)
     }
 }
@@ -102,6 +106,7 @@ androidComponents {
             crate = rootProject.layout.projectDirectory.dir("core")
             ndk = androidComponents.sdkComponents.ndkDirectory
             apiLevel = variant.minSdk.apiLevel
+            profile = if (variant.buildType == "release") "release" else "quick"
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargo, CargoBuild::jniLibs)
     }

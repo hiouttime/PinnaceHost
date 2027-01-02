@@ -120,6 +120,8 @@ The host runs only as its system service, which the virtual display, the lock sc
 
 Set `PINNACE_CLOUDFLARE_CLIENT_ID` in the build or runtime environment to enable Cloudflare sign-in. Virtual displays use the SudoVDA driver in `Windows/drivers/sudovda/`; without it, the host captures the physical monitor. The device's microphone is an emulated USB microphone, plugged into the virtual USB controller in `Windows/drivers/usbip/`; without that, the host offers no microphone. `--install-drivers` installs both (as administrator). On Windows 11 the device's camera is a virtual camera, which needs no driver: its pictures come from the library in `Windows/camera/`, which the build puts inside the host and `--install` registers; without that, the host offers no camera.
 
+To try a change, `cargo build --profile quick` runs as fast and builds again much faster; `--release` is for the builds people download (see `.cargo/config.toml`).
+
 ### Android
 
 Requires Android SDK, NDK `30.0.16248370`, `cargo-ndk`, JDK 21, and `rustup target add aarch64-linux-android`:

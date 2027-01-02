@@ -120,6 +120,8 @@ NASM 用来编译 OpenH264 的汇编。显卡没有编码器的电脑靠 OpenH26
 
 在编译或运行环境变量中设置 `PINNACE_CLOUDFLARE_CLIENT_ID` 可开启 Cloudflare 登录。虚拟显示器依赖 `Windows/drivers/sudovda/` 下的 SudoVDA 驱动；未安装该驱动时直接采集物理显示器。设备的麦克风是一个模拟的 USB 麦克风，接在 `Windows/drivers/usbip/` 的虚拟 USB 控制器上；没有它，主机就不提供麦克风。`--install-drivers` 会安装这两个驱动（需要管理员）。在 Windows 11 上，设备的摄像头是一个虚拟摄像头，不需要驱动：画面来自 `Windows/camera/` 里的库，编译时放进主机程序，由 `--install` 注册；没有它，主机就不提供摄像头。
 
+本地试改动时可用 `cargo build --profile quick`：运行一样快，重新编译快得多；给别人下载的包用 `--release`（见 `.cargo/config.toml`）。
+
 ### Android
 
 需要 Android SDK、NDK `30.0.16248370`、`cargo-ndk`、JDK 21 以及 `rustup target add aarch64-linux-android`：

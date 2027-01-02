@@ -1,0 +1,12 @@
+# The builds people download, for every Rust program here: `Core/`, `Windows/` and `Android/core/` are workspaces of
+# their own, and Cargo reads this file from all three. Async and generic code is compiled again in each crate that uses
+# it, several times over what it takes, so all of it is optimized as one.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# `--profile quick`: as fast to run as a release, and much faster to build again, for a build to try on this computer.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16

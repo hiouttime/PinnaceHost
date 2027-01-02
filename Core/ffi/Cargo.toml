@@ -8,9 +8,8 @@ publish = false
 
 [lib]
 name = "pinnace_ffi"
-# A static library for the Apple apps, a dynamic one for uniffi-bindgen to read the interface from, and an rlib for
-# the tests.
-crate-type = ["lib", "staticlib", "cdylib"]
+# A static library for the Apple apps and an rlib for the tests.
+crate-type = ["lib", "staticlib"]
 
 [features]
 default = ["host"]

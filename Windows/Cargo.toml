@@ -30,7 +30,7 @@ anyhow = "1"
 async-trait = "0.1"
 jpeg-encoder = "0.7"
 log = "0.4"
-env_logger = "0.11"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 mdns-sd = "0.22"
 # The software encoder, for a PC whose GPU has no H.264 encoder (software.rs), with the settings the first leaves out in
 # the second; the GPU's own goes through Media Foundation (hardware.rs).

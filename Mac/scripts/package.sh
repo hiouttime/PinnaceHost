@@ -14,7 +14,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 archive="$work/PinnaceHost.xcarchive"
 
-../Core/ffi/build-apple.sh
+../Core/ffi/build-apple.sh release universal
 xcodebuild -project PinnaceHost.xcodeproj -scheme PinnaceHost -configuration Release \
   -destination 'generic/platform=macOS' -archivePath "$archive" -allowProvisioningUpdates -quiet archive
 # One DMG serves Apple silicon and Intel Macs, and the updater fetches it on both, so a build missing either slice
