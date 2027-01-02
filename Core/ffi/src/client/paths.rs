@@ -5,8 +5,8 @@
 //!
 //! What is here is the looking. The saved addresses and the Tailnet are looked at for every connection. Ways from afar are
 //! looked for only while a connection asks, only after a quarter second, and only while nothing as good as a punched hole
-//! has answered. For as long as that look goes on, the Tailnet is looked at again and again, so whichever finds the host
-//! first carries the connection.
+//! has answered. For as long as that look goes on, the other two go on again and again, so whichever finds the host first
+//! carries the connection, and a host that woke or came back to its network is found where it is.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,14 +25,14 @@ use crate::{
 
 /// A look from afar waits this long first: a way nearby that answers in the meantime makes it unneeded.
 const AFAR_AFTER: Duration = Duration::from_millis(250);
-/// How long after a look on the Tailnet that found nothing the next one begins, while the look from afar goes on.
-const TAILNET_AGAIN: Duration = Duration::from_secs(2);
+/// How long after a look nearby or on the Tailnet that found nothing the next one begins, while the one from afar goes on.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// How long a connection goes by a way worse than a punched hole before it looks for a better one, twice as long after
 /// each look that found none, and at most this long.
 const IMPROVE_AFTER: Duration = Duration::from_secs(10);
 const IMPROVE_EVERY: Duration = Duration::from_secs(300);
-/// How often `reach` checks whether its looks are still under way.
-const REACH_POLL: Duration = Duration::from_millis(200);
+/// How often what waits for a look to end checks whether it has.
+const POLL: Duration = Duration::from_millis(200);
 
 /// This device's ways to one host, and the looks that find them.
 #[derive(uniffi::Object)]
@@ -203,7 +203,7 @@ impl HostPaths {
             self.0.search(true);
             let deadline = Instant::now() + Duration::from_millis(u64::from(within_ms));
             while self.0.is_searching() && Instant::now() < deadline {
-                tokio::time::sleep(REACH_POLL).await;
+                tokio::time::sleep(POLL).await;
             }
             self.0.group.best()
         })
@@ -382,11 +382,11 @@ impl Inner {
     fn look(self: &Arc<Self>, state: &mut State, from_afar: bool) {
         let _entered = RUNTIME.enter();
         let sources = state.sources.clone();
+        // Lets a way that carried nothing lately count again once the host answers over it.
+        self.group.refresh();
         if !under_way(&state.near) {
             log::info!("{}: looking nearby at {} addresses", self.name, sources.addresses.len());
-            // `refresh` lets a way that carried nothing lately count again once the host answers over it.
-            self.group.refresh();
-            state.near = Some(tokio::spawn(look_near(self.clone(), sources.clone())));
+            state.near = Some(tokio::spawn(look_near(self.clone())));
         }
         if let Some(tailscale) = sources.tailscale.clone()
             && sources.choice.includes(PathChoice::Tailnet)
@@ -411,6 +411,17 @@ impl Inner {
         self.group.clear();
         let from_afar = state.holders > 0;
         self.look(&mut state, from_afar);
+    }
+
+    /// Waits `LOOK_AGAIN` after a look that found nothing, and says whether to look once more: not once the look from afar
+    /// has ended or a way as good as a punched hole has answered, which ends the wait too.
+    async fn looks_again(&self) -> bool {
+        let over = async {
+            while rank(self.group.best()) > rank(Some(PathKind::Punched)) && under_way(&self.state().afar) {
+                tokio::time::sleep(POLL).await;
+            }
+        };
+        tokio::time::timeout(LOOK_AGAIN, over).await.is_err()
     }
 
     /// Waits until a way answers, or fails once every look has ended without one. Asked in half-second turns, so the end
@@ -477,34 +488,37 @@ fn under_way(look: &Option<JoinHandle<()>>) -> bool {
     look.as_ref().is_some_and(|look| !look.is_finished())
 }
 
-/// Looks at the host's saved addresses (for the automatic choice), then settles.
-async fn look_near(inner: Arc<Inner>, sources: PathSources) {
-    // Drops the ways to addresses no longer saved.
-    inner.group.keep_addresses(sources.addresses.clone());
-    let mut looks = JoinSet::new();
-    if sources.choice == PathChoice::Automatic {
-        for address in sources.addresses {
-            let group = inner.group.clone();
-            looks.spawn(async move {
-                let _ = group.add_address(address.host, address.port).await;
-            });
+/// Looks at the host's saved addresses (for the automatic choice), those saved by the time of each look.
+async fn look_near(inner: Arc<Inner>) {
+    loop {
+        let sources = inner.state().sources.clone();
+        // Drops the ways to addresses no longer saved.
+        inner.group.keep_addresses(sources.addresses.clone());
+        let mut looks = JoinSet::new();
+        if sources.choice == PathChoice::Automatic {
+            for address in sources.addresses {
+                let group = inner.group.clone();
+                looks.spawn(async move {
+                    let _ = group.add_address(address.host, address.port).await;
+                });
+            }
+        }
+        looks.join_all().await;
+        inner.group.settled().await;
+        if !inner.looks_again().await {
+            return;
         }
     }
-    looks.join_all().await;
-    inner.group.settled().await;
 }
 
-/// Looks for the host on the Tailnet, and again while the look from afar goes on without a way as good as a punched hole.
-/// One look isn't enough: an app that comes back after a while finds the node's connections dead, and that look may end
-/// just before the node is connected again.
+/// Looks for the host on the Tailnet. One look isn't enough: an app that comes back after a while finds the node's
+/// connections dead, and that look may end just before the node is connected again.
 async fn look_on_tailnet(inner: Arc<Inner>, tailscale: TailscaleSource) {
     let look = || {
         let (group, host_key) = (inner.group.clone(), inner.host_key.clone());
         tailscale.node.join(group, host_key, tailscale.ip.clone(), "Tailscale".to_owned())
     };
-    while !look().await && rank(inner.group.best()) > rank(Some(PathKind::Punched)) && under_way(&inner.state().afar) {
-        tokio::time::sleep(TAILNET_AGAIN).await;
-    }
+    while !look().await && inner.looks_again().await {}
 }
 
 /// Looks for the host from afar: the mailboxes are asked for its ways in, and the first answer's path is joined.
@@ -571,18 +585,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_tailnet_is_looked_at_again_while_the_look_from_afar_goes_on() {
+    async fn the_other_looks_go_on_while_the_one_from_afar_does() {
         let tailscale = Some(TailscaleSource { node: unconnected_node().await, ip: None });
-        let sources = PathSources { addresses: vec![], tailscale, mailboxes: vec![], choice: PathChoice::Automatic };
+        let addresses = vec![SavedAddress { host: "127.0.0.1".into(), port: 9 }];
+        let sources = PathSources { addresses, tailscale, mailboxes: vec![], choice: PathChoice::Automatic };
         let [waiting, alone] = [(); 2]
             .map(|()| HostPaths::new(Identity::generate().unwrap(), Some("host-key".into()), sources.clone()).unwrap());
         waiting.0.state().afar = Some(tokio::spawn(std::future::pending()));
         waiting.0.search(false);
         alone.0.search(false);
-        // A look gives up on the netmap after 6 seconds.
-        tokio::time::sleep(Duration::from_secs(7)).await;
-        assert!(under_way(&waiting.0.state().tailnet));
-        assert!(!under_way(&alone.0.state().tailnet));
+        // A look gives up on the netmap after 6 seconds, and on an address after 8.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let looks = |paths: &HostPaths| {
+            let state = paths.0.state();
+            [&state.near, &state.tailnet].map(under_way)
+        };
+        assert_eq!(looks(&waiting), [true, true]);
+        assert_eq!(looks(&alone), [false, false]);
     }
 
     #[tokio::test(start_paused = true)]
