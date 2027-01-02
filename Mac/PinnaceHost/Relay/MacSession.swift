@@ -16,8 +16,8 @@ nonisolated final class MacSession: HostSession, @unchecked Sendable {
     case operate(Bool)
     case input(InputEvent)
     case text(String)
-    /// Files kept in Downloads go on the pasteboard, by name.
-    case copyFiles([String])
+    /// Files the phone sent to be pasted go on the pasteboard.
+    case copyFiles([UInt32])
     case drag(DragRequest)
     /// A finger on the simulator screen the stream showed when it came, at fractions of its picture.
     case touch(DeviceScreen, finger: UInt8, phase: TouchPhase, x: Double, y: Double)
@@ -40,7 +40,7 @@ nonisolated final class MacSession: HostSession, @unchecked Sendable {
   private var ended = false
   /// Handed on by a single task, so a press never overtakes the move before it; a slow request never holds one up.
   private let acts: AsyncStream<Act>.Continuation
-  /// What crosses the connection as files, either way. What the phone sends is kept in Downloads.
+  /// What crosses the connection as files, either way.
   let files: HostFiles
 
   @MainActor init(link: SessionLink, model: HostModel, options: SessionOptions, stage: VirtualDisplay) {
@@ -123,8 +123,8 @@ nonisolated final class MacSession: HostSession, @unchecked Sendable {
     case .text(let text):
       acts.yield(.text(text))
       return
-    case .copyFiles(let names):
-      acts.yield(.copyFiles(names))
+    case .copyFiles(let transfers):
+      acts.yield(.copyFiles(transfers))
       return
     case .drag(let request):
       acts.yield(.drag(request))

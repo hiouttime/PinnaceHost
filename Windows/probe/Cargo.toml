@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 pinnace-ffi = { path = "../../Core/ffi" }
 pinnace-core = { path = "../../Core" }
+pinnace-protocol = { path = "../../Core/protocol" }
 anyhow = "1"
 hex = "0.4"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time"] }

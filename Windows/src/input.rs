@@ -7,10 +7,12 @@
 //! Windows doesn't let an app's input reach a window that runs as administrator unless the app does too.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use pinnace_protocol::codec::{InputEvent, MagnifyPhase, ScrollPhase};
+use pinnace_host_common::Files;
+use pinnace_protocol::codec::{DragRequest, HOLDS_FILES, InputEvent, MagnifyPhase, ScrollPhase};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC_EX, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
@@ -27,6 +29,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 use crate::capture::Stage;
+use crate::clipboard;
+use crate::drag::{self, Carried};
 use crate::system::{screen_locked, user_setting};
 
 /// Wheel units per point scrolled: a notch is 120, and scrolls about 60 points.
@@ -39,6 +43,9 @@ const UNLOCK_TIMEOUT: Duration = Duration::from_secs(5);
 enum Command {
     Event(InputEvent),
     Text(String),
+    /// Files the device sent to be pasted go on the clipboard.
+    CopyFiles(Vec<u32>),
+    Drag(DragRequest),
 }
 
 pub struct Injector {
@@ -46,11 +53,12 @@ pub struct Injector {
 }
 
 impl Injector {
-    pub fn start(stage: Stage) -> Self {
+    /// `files` are the session's, which a drag is of.
+    pub fn start(stage: Stage, files: Arc<Files>) -> Self {
         let (commands, received) = mpsc::channel();
         std::thread::Builder::new()
             .name("pinnace-input".into())
-            .spawn(move || Pointer::new(stage).run(received))
+            .spawn(move || Pointer::new(stage, files).run(received))
             .expect("a thread for input");
         Injector { commands }
     }
@@ -61,6 +69,14 @@ impl Injector {
 
     pub fn text(&self, text: String) {
         let _ = self.commands.send(Command::Text(text));
+    }
+
+    pub fn copy_files(&self, transfers: Vec<u32>) {
+        let _ = self.commands.send(Command::CopyFiles(transfers));
+    }
+
+    pub fn drag(&self, request: DragRequest) {
+        let _ = self.commands.send(Command::Drag(request));
     }
 
     /// Ends the thread, which lets go of every button and key still held first.
@@ -99,10 +115,15 @@ struct Pointer {
     glide: Option<Glide>,
     pinching: bool,
     keys: Keys,
+    files: Arc<Files>,
+    /// The files the device carries over the stage, with the left button held down for them.
+    carried: Option<Carried>,
+    /// Whether the device was told of what its press drags, if that is files.
+    told: bool,
 }
 
 impl Pointer {
-    fn new(stage: Stage) -> Self {
+    fn new(stage: Stage, files: Arc<Files>) -> Self {
         Pointer {
             stage,
             buttons: 0,
@@ -112,6 +133,9 @@ impl Pointer {
             glide: None,
             pinching: false,
             keys: Keys::default(),
+            files,
+            carried: None,
+            told: false,
         }
     }
 
@@ -124,6 +148,12 @@ impl Pointer {
             match command {
                 Ok(Command::Event(event)) => self.event(event),
                 Ok(Command::Text(text)) => self.keys.type_text(&text),
+                Ok(Command::CopyFiles(transfers)) => {
+                    if !self.files.pasted(&transfers).is_some_and(|paths| clipboard::set_files(&paths)) {
+                        log::warn!("The device's files aren't on the clipboard");
+                    }
+                }
+                Ok(Command::Drag(request)) => self.drag(request),
                 Err(RecvTimeoutError::Timeout) => self.glide_on(),
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -158,6 +188,12 @@ impl Pointer {
 
     fn event(&mut self, event: InputEvent) {
         match event {
+            // Nothing but the files moves while the device carries them, and they move nothing once it let go.
+            InputEvent::Pointer { x, y, buttons } if self.carried.is_some() || buttons & HOLDS_FILES != 0 => {
+                if self.carried.is_some() && buttons & HOLDS_FILES != 0 {
+                    send(&[self.move_to(x, y)]);
+                }
+            }
             InputEvent::Pointer { x, y, buttons } => {
                 let mut inputs = vec![self.move_to(x, y)];
                 for (bit, down, up) in [
@@ -173,6 +209,7 @@ impl Pointer {
                 }
                 self.buttons = buttons;
                 send(&inputs);
+                self.look();
                 if log::log_enabled!(log::Level::Debug) {
                     let mut cursor = POINT::default();
                     // SAFETY: an out-parameter that lives for the call.
@@ -219,6 +256,46 @@ impl Pointer {
         }
     }
 
+    /// Tells the device once its press drags files, for it to go on with them past the picture. Nothing tells of a drag
+    /// beginning.
+    fn look(&mut self) {
+        if self.buttons & 1 == 0 {
+            self.told = false;
+        } else if !self.told && drag::under_way() {
+            self.told = true;
+            let files = Arc::clone(&self.files);
+            // Beside the pointer, which goes on meanwhile.
+            std::thread::spawn(move || {
+                if let Err(error) = drag::look(&files) {
+                    log::warn!("What the device's pointer drags can't be told: {error}");
+                }
+            });
+        }
+    }
+
+    fn drag(&mut self, request: DragRequest) {
+        match request {
+            DragRequest::Enter { .. } if screen_locked() => {}
+            DragRequest::Enter { x, y, items, .. } => {
+                self.release();
+                send(&[self.move_to(x, y)]);
+                self.carried = Carried::begin(items, &self.files, || send(&[mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)]));
+                if self.carried.is_none() {
+                    send(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)]);
+                }
+            }
+            DragRequest::Drop { x, y } => {
+                let Some(carried) = self.carried.take() else { return };
+                send(&[self.move_to(x, y)]);
+                // What is there has to see them come before it can take them, and doesn't tell.
+                std::thread::sleep(Duration::from_millis(50));
+                carried.drop();
+                send(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)]);
+            }
+            DragRequest::Leave {} => self.release(),
+        }
+    }
+
     /// Scrolls by `delta` points: content following a finger that moves down scrolls up, as on a phone.
     fn scroll(&mut self, delta: (f64, f64)) {
         self.wheel(delta.1 * WHEEL_PER_POINT, -delta.0 * WHEEL_PER_POINT);
@@ -252,9 +329,22 @@ impl Pointer {
         self.scroll((velocity.0 * elapsed, velocity.1 * elapsed));
     }
 
-    /// Lets go of whatever is held: a phone gone mid-drag would leave it held, and the PC's own clicks with it.
+    /// Lets go of whatever is held: a phone gone mid-drag would leave it held, and the PC's own clicks with it. Files are
+    /// dropped nowhere, as they would be in the folder that happens to be under the pointer.
     fn release(&mut self) {
         let mut inputs = Vec::new();
+        if let Some(carried) = self.carried.take() {
+            carried.leave();
+            inputs.push(mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0));
+        } else if self.buttons & 1 != 0 && drag::under_way() {
+            send(&[key(VK_ESCAPE, true), key(VK_ESCAPE, false)]);
+            for _ in 0..50 {
+                if !drag::under_way() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         for (bit, up) in [(1, MOUSEEVENTF_LEFTUP), (2, MOUSEEVENTF_RIGHTUP), (4, MOUSEEVENTF_MIDDLEUP)] {
             if self.buttons & bit != 0 {
                 inputs.push(mouse(up, 0, 0, 0));
@@ -266,6 +356,14 @@ impl Pointer {
         send(&inputs);
         self.buttons = 0;
         self.keys.release();
+    }
+}
+
+/// Moves the pointer a little, and back, for what is under it to be seen.
+pub fn nudge() {
+    for step in [1, -1, 1, -1] {
+        send(&[mouse(MOUSEEVENTF_MOVE, step, 0, 0)]);
+        std::thread::sleep(Duration::from_millis(15));
     }
 }
 

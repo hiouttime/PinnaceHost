@@ -98,9 +98,9 @@ pub enum ControlRequest {
     /// An ICE offer by the connection itself, for a better way to the host than the one it goes by, answered with
     /// `ControlResponse.signal`: the JSON a mailbox carries (`Host/Protocol/v1.md`, section 11).
     Signal(String),
-    /// Puts files the host kept in Downloads on its pasteboard, by the names its `kept`s gave; only the operating
+    /// Puts files the client sent to be pasted, all of them kept by now, on the host's pasteboard; only the operating
     /// session's is heard. Done in order with the input, so a paste right after it pastes them.
-    CopyFiles { names: Vec<String> },
+    CopyFiles { transfers: Vec<u32> },
     /// Carries files between the client's drag and the host's.
     Drag(DragRequest),
     /// Answers the host's prompt that asks for no more than a yes, one without a method, with that.
@@ -457,8 +457,8 @@ pub enum ControlResponse {
     /// `unlock` didn't type its password, so the screen or prompt remains as it was.
     UnlockFailed { reason: UnlockFailure },
     /// Something was copied on the host, sent to the operating session: its text for the client's pasteboard, empty when
-    /// there is none to send.
-    Pasteboard { text: String },
+    /// there is none to send, and the files copied, which the client may ask for.
+    Pasteboard { text: String, items: Vec<DragItem> },
     /// What the host wants from the client's camera and microphone now; sent again whenever it changes.
     CaptureWanted {
         #[cfg_attr(feature = "uniffi", uniffi(default = None))]
@@ -1984,7 +1984,7 @@ mod tests {
             ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Screen },
             ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Prompt },
             ControlRequest::SetPasteboard { text: "从手机复制".into() },
-            ControlRequest::CopyFiles { names: vec!["报告 2.pdf".into(), "Notes.txt".into()] },
+            ControlRequest::CopyFiles { transfers: vec![1, 2] },
             ControlRequest::Drag(DragRequest::Enter {
                 x: 0.25,
                 y: 0.5,
@@ -2210,7 +2210,10 @@ mod tests {
             ControlResponse::AuthPrompt { prompt: None },
             ControlResponse::UnlockFailed { reason: UnlockFailure::WrongPassword },
             ControlResponse::UnlockFailed { reason: UnlockFailure::TooManyAttempts },
-            ControlResponse::Pasteboard { text: "Copied on the Mac".into() },
+            ControlResponse::Pasteboard {
+                text: "Notes.txt".into(),
+                items: vec![DragItem { transfer: HOST_TRANSFERS, name: "Notes.txt".into(), is_folder: false }],
+            },
             ControlResponse::CaptureWanted {
                 camera: Some(CameraWant {
                     size: size(1280, 720),

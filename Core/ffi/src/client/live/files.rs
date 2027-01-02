@@ -1,13 +1,14 @@
 //! The files a session moves (`Protocol/v1.md`, section 8): those sent to the host, one at a time in the order given, to
-//! its Downloads folder, where it may then paste them from, or to where the person let go of them, and those taken from it.
+//! its Downloads folder, to be pasted there, or to where the person let go of them, and those taken from it.
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
+use pinnace_protocol::files::Transfers;
+
 use crate::codec::{DragItem, FileMessage, Integer};
-use crate::files::Transfers;
 
 /// A file or folder to send.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -35,7 +36,7 @@ pub enum FileStage {
     Receiving,
     /// The host kept it in Downloads under this name, which may have a number added.
     Kept { name: String },
-    /// It is where the person let go of it, on the host or this device.
+    /// It is where the person let go of it, on the host or this device, or there to be pasted.
     Placed,
     Failed,
 }
@@ -60,22 +61,22 @@ struct Moving {
     shown: FileTransfer,
     /// What is to be sent, until it is.
     file: Option<OutgoingFile>,
-    /// It goes to where the person let go of it, which waits for it, rather than to the host's Downloads folder.
-    is_placed: bool,
+    /// It goes to the host's Downloads folder. Anything else waits for it, for as long as the connection lasts.
+    to_downloads: bool,
 }
 
 impl Moving {
-    fn waiting(id: u32, file: OutgoingFile, is_placed: bool) -> Self {
+    fn waiting(id: u32, file: OutgoingFile, to_downloads: bool) -> Self {
         let shown = FileTransfer { id, name: file.name.clone(), percent: 0, stage: FileStage::Waiting };
-        Moving { shown, file: Some(file), is_placed }
+        Moving { shown, file: Some(file), to_downloads }
     }
 }
 
 /// Files that are pasted together, once the host kept them all.
 struct Batch {
     files: Range<u32>,
-    /// What the host kept of them so far.
-    names: Vec<String>,
+    /// How many of them the host has.
+    kept: usize,
     /// One of them failed.
     failed: bool,
 }
@@ -108,11 +109,16 @@ impl Files {
         self.moving.iter().map(|moving| moving.shown.clone()).collect()
     }
 
+    /// Adds files for the host's Downloads folder.
     pub fn add(&mut self, files: Vec<OutgoingFile>) {
-        for file in files {
-            self.last += 1;
-            self.moving.push(Moving::waiting(self.last, file, false));
-        }
+        let files = self.number(files);
+        self.moving.extend(files.into_iter().map(|(id, file)| Moving::waiting(id, file, true)));
+    }
+
+    fn number(&mut self, files: Vec<OutgoingFile>) -> Vec<(u32, OutgoingFile)> {
+        let first = self.last + 1;
+        self.last += files.len() as u32;
+        (first..).zip(files).collect()
     }
 
     /// Adds the files of `copy` to be pasted, unless that was done. Whether they are still on their way; if not, the host
@@ -124,9 +130,10 @@ impl Files {
         });
         if !is_known {
             let first = self.last + 1;
-            self.add(files);
+            let files = self.number(files);
+            self.moving.extend(files.into_iter().map(|(id, file)| Moving::waiting(id, file, false)));
             let files = first..self.last + 1;
-            let batch = (!files.is_empty()).then(|| Batch { files, names: Vec::new(), failed: false });
+            let batch = (!files.is_empty()).then(|| Batch { files, kept: 0, failed: false });
             self.paste = Some(Paste { copy, batch, presses: true });
         }
         self.paste.as_mut().is_some_and(|paste| {
@@ -152,9 +159,7 @@ impl Files {
 
     /// The person drags `files` over the host. Answers them as it is to hear of them.
     pub fn carry(&mut self, files: Vec<OutgoingFile>) -> Vec<DragItem> {
-        let first = self.last + 1;
-        self.last += files.len() as u32;
-        self.carried = (first..).zip(files).collect();
+        self.carried = self.number(files);
         let items = self.carried.iter().map(|(transfer, file)| DragItem {
             transfer: *transfer,
             name: file.name.clone(),
@@ -172,15 +177,15 @@ impl Files {
     pub fn asked(&mut self, id: u32) -> bool {
         let file = self.dropped.remove(&id);
         let is_there = file.is_some();
-        self.moving.extend(file.map(|file| Moving::waiting(id, file, true)));
+        self.moving.extend(file.map(|file| Moving::waiting(id, file, false)));
         is_there
     }
 
-    /// The names of the files to paste once the host kept them all, given once, and whether to paste them by itself.
-    pub fn pasted(&mut self) -> Option<(Vec<String>, bool)> {
+    /// The numbers of the files to paste once the host has them all, given once, and whether to paste them by itself.
+    pub fn pasted(&mut self) -> Option<(Vec<u32>, bool)> {
         let paste = self.paste.as_mut()?;
-        let batch = paste.batch.take_if(|batch| batch.names.len() == batch.files.len())?;
-        Some((batch.names, paste.presses))
+        let batch = paste.batch.take_if(|batch| batch.kept == batch.files.len())?;
+        Some((batch.files.collect(), paste.presses))
     }
 
     /// Whether every file came to its end.
@@ -188,14 +193,14 @@ impl Files {
         self.moving.iter().all(|moving| moving.shown.stage.is_over())
     }
 
-    /// The next file waiting, unless one is going, with what the host will say of it.
-    pub fn next(&mut self) -> Option<(u32, OutgoingFile, Receiver<FileMessage>)> {
+    /// The next file waiting, unless one is going, whether it goes to Downloads, and what the host will say of it.
+    pub fn next(&mut self) -> Option<(u32, OutgoingFile, bool, Receiver<FileMessage>)> {
         if self.moving.iter().any(|moving| moving.shown.stage == FileStage::Sending) {
             return None;
         }
-        let (shown, file) = self.moving.iter_mut().find_map(|moving| Some((&mut moving.shown, moving.file.take()?)))?;
-        shown.stage = FileStage::Sending;
-        Some((shown.id, file, self.transfers.open(shown.id)))
+        let (moving, file) = self.moving.iter_mut().find_map(|moving| moving.file.take().map(|file| (moving, file)))?;
+        moving.shown.stage = FileStage::Sending;
+        Some((moving.shown.id, file, moving.to_downloads, self.transfers.open(moving.shown.id)))
     }
 
     /// Begins to take the host's file `id`, called `name` here.
@@ -203,7 +208,7 @@ impl Files {
         // It may be asked for again, and the host numbers its files anew with each connection.
         self.moving.retain(|moving| moving.shown.id != id);
         let shown = FileTransfer { id, name, percent: 0, stage: FileStage::Receiving };
-        self.moving.push(Moving { shown, file: None, is_placed: true });
+        self.moving.push(Moving { shown, file: None, to_downloads: false });
         self.transfers.open(id)
     }
 
@@ -219,24 +224,22 @@ impl Files {
     pub fn finish(&mut self, id: u32, kept: Option<String>) {
         let batch = self.paste.as_mut().and_then(|paste| paste.batch.as_mut());
         if let Some(batch) = batch.filter(|batch| batch.files.contains(&id)) {
-            match &kept {
-                Some(name) => batch.names.push(name.clone()),
-                None => batch.failed = true,
-            }
+            batch.kept += usize::from(kept.is_some());
+            batch.failed |= kept.is_none();
         }
         for moving in self.moving.iter_mut().filter(|moving| moving.shown.id == id) {
             moving.shown.stage = match &kept {
                 None => FileStage::Failed,
-                Some(_) if moving.is_placed => FileStage::Placed,
-                Some(name) => FileStage::Kept { name: name.clone() },
+                Some(name) if moving.to_downloads => FileStage::Kept { name: name.clone() },
+                Some(_) => FileStage::Placed,
             };
         }
     }
 
-    /// The connection ended: those going are lost, and so are those let go of, which nothing on the host waits for any
-    /// more. The others waiting go on once there is another.
+    /// The connection ended: those going are lost, and so are those pasted or let go of, which nothing on the host waits for
+    /// any more. The others waiting go on once there is another.
     pub fn disconnected(&mut self) {
-        self.give_up(|moving| moving.is_placed);
+        self.give_up(|moving| !moving.to_downloads);
     }
 
     /// Gives up those going and every one waiting, and answers the numbers of the latter, which the host doesn't know yet.
@@ -285,7 +288,7 @@ mod tests {
     fn files_go_one_after_another() {
         let mut moving = Files::default();
         moving.add(files(&["a", "b", "c"]));
-        let (id, file, _steps) = moving.next().unwrap();
+        let (id, file, _, _steps) = moving.next().unwrap();
         assert_eq!((id, file.name.as_str(), moving.next().is_none()), (1, "a", true));
         moving.disconnected();
         moving.finish(1, None);
@@ -309,15 +312,15 @@ mod tests {
         moving.acted();
         assert!(copy(&mut moving, 7), "it is on its way");
         keep(&mut moving);
-        assert_eq!(moving.pasted(), Some((vec!["1".into(), "2".into()], true)));
-        assert_eq!((moving.shown().len(), moving.pasted()), (2, None));
+        assert_eq!(moving.pasted(), Some((vec![1, 2], true)));
+        assert_eq!((stages(&moving), moving.pasted()), (vec![FileStage::Placed; 2], None));
         assert!(!copy(&mut moving, 7), "the host has it");
 
         assert!(copy(&mut moving, 8));
         moving.acted();
         keep(&mut moving);
         keep(&mut moving);
-        assert_eq!(moving.pasted(), Some((vec!["3".into(), "4".into()], false)), "the person went on");
+        assert_eq!(moving.pasted(), Some((vec![3, 4], false)), "the person went on");
 
         assert!(copy(&mut moving, 9));
         let (id, ..) = moving.next().unwrap();
@@ -325,6 +328,10 @@ mod tests {
         keep(&mut moving);
         assert_eq!(moving.pasted(), None, "one of them failed");
         assert!(copy(&mut moving, 9), "so pasting sends them again");
+        keep(&mut moving);
+        moving.disconnected();
+        assert_eq!(moving.pasted(), None, "the host forgot the first with the connection");
+        assert!(copy(&mut moving, 9), "so both go again");
         moving.host_copied(Integer(9));
         assert!(!copy(&mut moving, 9), "the host's own copy is newer");
         assert!(!moving.paste(Integer(10), vec![]), "no files were copied");

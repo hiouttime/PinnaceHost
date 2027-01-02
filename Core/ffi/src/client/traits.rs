@@ -36,7 +36,7 @@ pub fn host_traits(kind: Option<DeviceKind>) -> HostTraits {
         has_navigation_keys: is_android,
         is_touchscreen: is_android,
         has_command_key: kind == Some(DeviceKind::Mac),
-        places_files: kind == Some(DeviceKind::Mac),
+        places_files: matches!(kind, Some(DeviceKind::Mac | DeviceKind::Pc)),
     }
 }
 
@@ -52,7 +52,7 @@ mod tests {
             assert!(!traits.has_navigation_keys && !traits.is_touchscreen, "{kind:?}");
             assert_eq!(traits.has_taskbar, kind == Some(DeviceKind::Pc), "{kind:?}");
             assert_eq!(traits.has_command_key, kind == Some(DeviceKind::Mac), "{kind:?}");
-            assert_eq!(traits.places_files, kind == Some(DeviceKind::Mac), "{kind:?}");
+            assert_eq!(traits.places_files, kind.is_some(), "{kind:?}");
         }
     }
 

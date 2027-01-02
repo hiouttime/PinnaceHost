@@ -487,7 +487,7 @@ fn requests() -> Vec<ControlRequest> {
             }),
             ControlRequest::Porthole { id: "simulators".into(), message: SimulatorsRequest::List {}.encode() },
             ControlRequest::Signal(encode_signal(SignalBody::Offer(ice()))),
-            ControlRequest::CopyFiles { names: vec!["报告 2.pdf".into(), "Notes.txt".into()] },
+            ControlRequest::CopyFiles { transfers: vec![1, 2] },
             ControlRequest::Drag(DragRequest::Enter {
                 x: 0.25,
                 y: 0.5,
@@ -902,8 +902,15 @@ fn responses() -> Vec<ControlResponse> {
         prompt("Wallet", Some(UnlockMethod::Pattern)),
         prompt("字符映射表\n已验证的发布者: Microsoft Windows", None),
         ControlResponse::AuthPrompt { prompt: None },
-        ControlResponse::Pasteboard { text: "Copied on the Mac".into() },
-        ControlResponse::Pasteboard { text: String::new() },
+        ControlResponse::Pasteboard { text: "Copied on the Mac".into(), items: vec![] },
+        ControlResponse::Pasteboard { text: String::new(), items: vec![] },
+        ControlResponse::Pasteboard {
+            text: String::new(),
+            items: vec![
+                DragItem { transfer: 1 << 31, name: "报告.pdf".into(), is_folder: false },
+                DragItem { transfer: (1 << 31) + 1, name: "Photos".into(), is_folder: true },
+            ],
+        },
         ControlResponse::Porthole {
             id: "simulators".into(),
             message: SimulatorsResponse::Saved { file: "iPhone 18 Pro.png".into() }.encode(),
@@ -1297,8 +1304,8 @@ fn tunnels() -> Vec<TunnelMessage> {
 
 fn files() -> Vec<FileMessage> {
     vec![
-        FileMessage::Offer { transfer: 1, size: 1024, is_folder: false, name: "a.txt".into() },
-        FileMessage::Offer { transfer: 2, size: 4096, is_folder: true, name: "照片".into() },
+        FileMessage::Offer { transfer: 1, size: 1024, is_folder: false, to_downloads: true, name: "a.txt".into() },
+        FileMessage::Offer { transfer: 2, size: 4096, is_folder: true, to_downloads: false, name: "照片".into() },
         FileMessage::Data { transfer: 1, bytes: b"pair".to_vec() },
         FileMessage::End { transfer: 1 },
         FileMessage::Cancel { transfer: 2 },

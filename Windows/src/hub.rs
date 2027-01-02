@@ -30,6 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
 use windows::core::PWSTR;
 
 use crate::capture::{self, Stage};
+use crate::drag;
 use crate::session::Event;
 use crate::system::{last_input, screen_locked};
 use crate::vdisplay::{VirtualDisplay, scaling};
@@ -345,11 +346,15 @@ impl Hub {
         });
     }
 
-    /// Text copied on the PC goes to the operating phone, and no other.
-    pub fn copied(&self, text: String) {
-        if let Some(viewer) = self.inner().viewers.operating() {
-            viewer.tell.event(Event::Pasteboard(text));
-        }
+    /// What is copied on the PC goes to the operating phone, and no other: its `text`, or else the files it may be.
+    pub fn copied(&self, text: Option<String>) {
+        let Some(tell) = self.inner().viewers.operating().map(|viewer| viewer.tell.clone()) else { return };
+        let (text, files) = match text {
+            Some(text) => (text, Ok(vec![])),
+            None => (String::new(), drag::copied()),
+        };
+        let files = files.inspect_err(|error| log::warn!("What was copied can't be told: {error}")).unwrap_or_default();
+        tell.event(Event::Pasteboard(text, files));
     }
 
     /// Makes session `id` the one operating the PC, and tells every session.

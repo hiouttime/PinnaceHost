@@ -170,15 +170,19 @@ impl HostSession for Running {
     fn request(&self, request: ControlRequest) {
         match request {
             ControlRequest::TakeControl {} => self.viewers.take_control(self.link.id()),
-            // As if the device's pointer took hold of them here.
-            ControlRequest::CopyFiles { names } => {
-                self.files.drag(names.iter().map(|name| downloads().join(name).to_string_lossy().into_owned()).collect());
+            // As if they were copied here, with one that is gone: the device hears of them as what it may ask for.
+            ControlRequest::CopyFiles { transfers } => {
+                let Some(pasted) = self.files.pasted(transfers) else {
+                    return self.seen.lock().unwrap().push("nothing to paste".into());
+                };
+                let gone = downloads().join("gone").to_string_lossy().into_owned();
+                self.files.copy(String::new(), [vec![gone], pasted].concat());
             }
             ControlRequest::Drag(DragRequest::Enter { items, .. }) => {
                 let (files, seen) = (self.files.clone(), self.seen.clone());
                 tokio::spawn(async move {
                     for transfer in items.into_iter().map(|item| item.transfer) {
-                        if let Some(path) = files.dragged(transfer) {
+                        if let Some(path) = files.offered(transfer) {
                             seen.lock().unwrap().push(format!("{} is back", Path::new(&path).file_name().unwrap().display()));
                             continue;
                         }
@@ -401,28 +405,33 @@ async fn files_cross_either_way() {
     let host = host().await;
     let phone = Device::paired(&host, "Phone").await;
     phone.begin(SessionRole::Control).await;
-    let steps = |transfer| {
+    let steps = |transfer, to_downloads| {
         let (name, bytes) = ("a.txt".to_owned(), b"hello".to_vec());
         [
-            FileMessage::Offer { transfer, size: 5, is_folder: false, name },
+            FileMessage::Offer { transfer, size: 5, is_folder: false, to_downloads, name },
             FileMessage::Data { transfer, bytes },
             FileMessage::End { transfer },
         ]
     };
     let heard = || async { decode_file(phone.next().await.unwrap().payload).unwrap() };
-    for step in steps(1) {
-        phone.file(step).await;
-    }
     let kept = |transfer| FileMessage::Kept { transfer, name: "a.txt".into() };
-    assert_eq!(heard().await, kept(1));
+    for (transfer, to_downloads) in [(1, true), (2, false)] {
+        for step in steps(transfer, to_downloads) {
+            phone.file(step).await;
+        }
+        assert_eq!(heard().await, kept(transfer));
+        assert_eq!(std::fs::remove_file(downloads().join("a.txt")).is_ok(), to_downloads);
+    }
 
     let item = |transfer, name: &str| DragItem { transfer, name: name.into(), is_folder: false };
     let theirs = item(HOST_TRANSFERS + 1, "a.txt");
-    phone.send(ControlRequest::CopyFiles { names: vec!["gone".into(), "a.txt".into()] }).await;
-    let ControlResponse::Dragging { items } = phone.control().await else { panic!("the phone hears of the drag") };
+    phone.send(ControlRequest::CopyFiles { transfers: vec![1, 2] }).await;
+    until(&host.seen, "nothing to paste").await;
+    phone.send(ControlRequest::CopyFiles { transfers: vec![2] }).await;
+    let ControlResponse::Pasteboard { items, .. } = phone.control().await else { panic!("the phone hears of the copy") };
     assert_eq!(items, [item(HOST_TRANSFERS, "gone"), theirs.clone()]);
     phone.file(FileMessage::Ask { transfer: theirs.transfer }).await;
-    for step in steps(theirs.transfer) {
+    for step in steps(theirs.transfer, false) {
         assert_eq!(heard().await, step);
     }
     phone.file(kept(theirs.transfer)).await;
@@ -437,7 +446,7 @@ async fn files_cross_either_way() {
     until(&host.seen, "a.txt is back").await;
     phone.send(enter(item(4, "a.txt"))).await;
     assert_eq!(heard().await, FileMessage::Ask { transfer: 4 });
-    for step in steps(4) {
+    for step in steps(4, false) {
         phone.file(step).await;
     }
     assert_eq!(heard().await, FileMessage::Kept { transfer: 4, name: "dropped 4".into() });

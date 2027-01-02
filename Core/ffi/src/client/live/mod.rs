@@ -16,6 +16,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use pinnace_protocol::files::Transfer;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -37,7 +38,6 @@ use crate::codec::{
     LauncherWindow, MenuItem, MenuRequest, MenuSource, SessionOptions, SessionRole, StageRequest, StageWindow,
     StreamOptions, StreamQuality, TextInputState, TouchPhase, UnlockTarget, VideoCodec,
 };
-use crate::files::Transfer;
 use crate::{Carrier, PathKind, RUNTIME, UpdateStage, on_runtime};
 
 /// A dropped session is looked for again at once, then this long after each try, until `LOOKED_FOR` after it was lost.
@@ -669,8 +669,8 @@ impl LiveSession {
         });
     }
 
-    /// Pastes the files copied on this device into the app in front on the host: they go to its Downloads folder, then onto
-    /// its pasteboard, and ⌘V is pressed there unless the person did something else on the host meanwhile. `copy` is this
+    /// Pastes the files copied on this device into the app in front on the host: they are sent, go onto its pasteboard once
+    /// it has them all, and ⌘V is pressed there unless the person did something else on the host meanwhile. `copy` is this
     /// device's number for its last copy. False when the host is to paste what it has: it has these, or a newer copy of
     /// its own, or there are no files, or it takes none.
     pub fn paste_files(&self, copy: Integer, files: Vec<OutgoingFile>) -> bool {
@@ -1180,10 +1180,10 @@ impl Live {
     fn send_files(&mut self) {
         if self.ready
             && self.takes_files
-            && let Some((id, file, steps)) = self.files.next()
+            && let Some((id, file, to_downloads, steps)) = self.files.next()
         {
             self.move_file(id, steps, move |transfer| {
-                let sent = transfer.send(Path::new(&file.path), &file.name);
+                let sent = transfer.send(Path::new(&file.path), &file.name, to_downloads);
                 file.discard();
                 sent
             });
@@ -1233,8 +1233,8 @@ impl Live {
 
     /// Has the host paste the files copied here, if it now has them all.
     fn paste_files(&mut self) {
-        if let Some((names, presses)) = self.files.pasted() {
-            self.send(ControlRequest::CopyFiles { names });
+        if let Some((transfers, presses)) = self.files.pasted() {
+            self.send(ControlRequest::CopyFiles { transfers });
             if presses {
                 let (keysym, modifiers) = Shortcut::Paste.keys(self.traits.has_command_key);
                 // Letting go of a ⌘ the person still holds would leave their next ⌘V a plain V.

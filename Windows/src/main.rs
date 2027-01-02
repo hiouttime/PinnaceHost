@@ -22,10 +22,12 @@ mod clipboard;
 mod console;
 mod cover;
 mod desk;
+mod drag;
 mod driver;
 #[cfg(test)]
 mod e2e;
 mod encode;
+mod files;
 mod gpu;
 mod hardware;
 mod hello;
@@ -91,6 +93,8 @@ enum Mode {
     Hello,
     /// Listing the apps of the person signed in, for the host (`apps`).
     Apps,
+    /// Dragging files on the desktop of the person signed in, for the host (`drag`).
+    Drag,
 }
 
 struct Options {
@@ -114,6 +118,7 @@ fn options() -> anyhow::Result<Options> {
             service::IN_BACKGROUND => options.background = true,
             hello::HELLO => options.mode = Mode::Hello,
             apps::APPS => options.mode = Mode::Apps,
+            drag::DRAG => options.mode = Mode::Drag,
             install::INSTALL => {
                 options.mode = Mode::Install;
                 if arguments.next_if_eq(&install::BUNDLED).is_some() {
@@ -181,6 +186,7 @@ fn main() -> anyhow::Result<()> {
         }
         Mode::Hello => hello::ask(),
         Mode::Apps => apps::serve(),
+        Mode::Drag => drag::serve(),
         Mode::Agent => serve(options.background),
         Mode::Service => {
             log_to("service");

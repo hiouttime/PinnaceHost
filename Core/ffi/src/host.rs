@@ -11,13 +11,12 @@ use pinnace_host_common::Service;
 use pinnace_host_common::agents::AgentReplySink;
 use pinnace_protocol::codec::{
     AudioCodec, Blob, CameraWant, ClientInfo, ControlRequest, ControlResponse, Controller, DeviceKind, DisplaySize,
-    DragItem, Failure, FileMessage, HOST_TRANSFERS, HostInfo, HostUser, InputEvent, PairingAdvert, ReceiverReport,
-    SessionOptions, SessionRole, TunnelMessage, UnlockFailure, VideoCodec,
+    Failure, FileMessage, HostInfo, HostUser, InputEvent, PairingAdvert, ReceiverReport, SessionOptions, SessionRole,
+    TunnelMessage, UnlockFailure, VideoCodec,
 };
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 use crate::agents::{AgentPlatform, ForeignPlatform};
-use crate::files::{Transfer, Transfers};
 use crate::trust::{ForeignLoginPassword, LoginPassword, PairingWindow};
 use crate::{Identity, RUNTIME, on_runtime};
 
@@ -231,121 +230,66 @@ pub trait HostDownloads: Send + Sync {
     fn keep(&self, path: String, name: String) -> Option<String>;
 }
 
-/// The files crossing a session's connection, either way.
-#[derive(uniffi::Object)]
-pub struct HostFiles {
-    link: Arc<SessionLink>,
-    downloads: Arc<dyn HostDownloads>,
-    transfers: std::sync::Mutex<Transfers>,
-    /// All that the device's pointer dragged here so far, which it may ask for: numbered from `HOST_TRANSFERS` on.
-    dragged: std::sync::Mutex<Vec<PathBuf>>,
-    /// What the device asked for, sent in turn.
-    asked: std::sync::mpsc::Sender<(Transfer, PathBuf)>,
+struct ForeignDownloads(Arc<dyn HostDownloads>);
+
+impl common::Downloads for ForeignDownloads {
+    fn is_open(&self) -> bool {
+        self.0.is_open()
+    }
+
+    fn keep(&self, path: &Path, name: String) -> Option<String> {
+        self.0.keep(path.to_string_lossy().into_owned(), name)
+    }
 }
+
+/// The files crossing a session's connection, either way (`pinnace_host_common::Files`).
+#[derive(uniffi::Object)]
+pub struct HostFiles(common::Files);
 
 #[uniffi::export]
 impl HostFiles {
     #[uniffi::constructor]
     pub fn new(link: Arc<SessionLink>, downloads: Arc<dyn HostDownloads>) -> Arc<Self> {
-        let (asked, queue) = std::sync::mpsc::channel::<(Transfer, PathBuf)>();
-        std::thread::spawn(move || {
-            for (transfer, path) in queue {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if let Err(error) = transfer.send(&path, &name) {
-                    log::warn!("A file wasn't sent: {error}");
-                }
-            }
-        });
-        Arc::new(HostFiles { link, downloads, transfers: Default::default(), dragged: Default::default(), asked })
+        Arc::new(HostFiles(common::Files::new(link.0.id, link.0.reply.clone(), Arc::new(ForeignDownloads(downloads)))))
     }
 
     /// Takes a step the device sent.
     pub fn receive(&self, message: FileMessage) {
-        match message {
-            FileMessage::Ask { transfer } => {
-                return match self.dragged(transfer) {
-                    Some(path) => drop(self.asked.send((self.open(transfer), path.into()))),
-                    None => self.link.0.reply.file(FileMessage::Cancel { transfer }),
-                };
-            }
-            // One that wasn't asked for.
-            FileMessage::Offer { transfer, .. } if !self.transfers().is_open(transfer) => self.take(transfer, None, |_| {}),
-            _ => {}
-        }
-        self.transfers().receive(message);
+        self.0.receive(message);
     }
 
     /// Tells the device that its pointer drags the files and folders at `paths` here. It is sent each it asks for.
     pub fn drag(&self, paths: Vec<String>) {
-        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-        let mut dragged = self.dragged.lock().unwrap_or_else(PoisonError::into_inner);
-        let items = (HOST_TRANSFERS + dragged.len() as u32..).zip(&paths).map(|(transfer, path)| DragItem {
-            transfer,
-            name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            is_folder: path.is_dir(),
-        });
-        self.link.control(ControlResponse::Dragging { items: items.collect() });
-        dragged.extend(paths);
+        self.0.drag(paths.into_iter().map(PathBuf::from).collect());
     }
 
-    /// Where the file is that `drag` told the device of as `transfer`; none for one of the device's own.
-    pub fn dragged(&self, transfer: u32) -> Option<String> {
-        let dragged = self.dragged.lock().unwrap_or_else(PoisonError::into_inner);
-        let path = dragged.get(transfer.checked_sub(HOST_TRANSFERS)? as usize)?;
-        Some(path.to_string_lossy().into_owned())
+    /// Tells the device that the files and folders at `paths` were copied here, with `text` for a pasteboard that takes no
+    /// files. It is sent each it asks for.
+    pub fn copy(&self, text: String, paths: Vec<String>) {
+        self.0.copy(text, paths.into_iter().map(PathBuf::from).collect());
+    }
+
+    /// Where the file is that the device was told of as `transfer`; none for one of the device's own.
+    pub fn offered(&self, transfer: u32) -> Option<String> {
+        Some(self.0.offered(transfer)?.to_string_lossy().into_owned())
+    }
+
+    /// Where the files are that the device sent to be pasted as `transfers`; none unless all of them came.
+    pub fn pasted(&self, transfers: Vec<u32>) -> Option<Vec<String>> {
+        Some(self.0.pasted(&transfers)?.iter().map(|path| path.to_string_lossy().into_owned()).collect())
     }
 
     /// Takes a file the device let go of here, by its number in the drag, to `path`, where nothing is yet, or without one
     /// to Downloads. Answers the name it has there, none if not all of it came.
     pub async fn fetch(&self, transfer: u32, path: Option<String>) -> Option<String> {
         let (answer, fetched) = oneshot::channel();
-        self.take(transfer, path, move |name| drop(answer.send(name)));
-        self.link.0.reply.file(FileMessage::Ask { transfer });
+        self.0.fetch(transfer, path.map(PathBuf::from), move |name| drop(answer.send(name)));
         fetched.await.ok().flatten()
     }
 
     /// Gives up every file still going, as the connection ended.
     pub fn stop(&self) {
-        self.transfers().clear();
-    }
-}
-
-impl HostFiles {
-    fn transfers(&self) -> std::sync::MutexGuard<'_, Transfers> {
-        self.transfers.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Takes a file to `path`, or to Downloads, on a thread of its own. `taken` hears the name it has there.
-    fn take(&self, id: u32, path: Option<String>, taken: impl FnOnce(Option<String>) + Send + 'static) {
-        let (transfer, downloads) = (self.open(id), self.downloads.clone());
-        let place = std::env::temp_dir().join(format!("Pinnace-{}-{}-{id}", std::process::id(), self.link.id()));
-        std::thread::spawn(move || {
-            let name = if let Some(path) = path {
-                transfer.receive(Path::new(&path), |name| {
-                    Some(Path::new(&path).file_name().map_or(name, |name| name.to_string_lossy().into_owned()))
-                })
-            } else if downloads.is_open() {
-                transfer.receive(&place, |name| downloads.keep(place.to_string_lossy().into_owned(), name))
-            } else {
-                (transfer.tell)(FileMessage::Cancel { transfer: id });
-                Err(std::io::ErrorKind::PermissionDenied.into())
-            };
-            match &name {
-                Ok(_) => log::info!("Kept a file the device sent"),
-                Err(error) => log::warn!("A file the device sent wasn't kept: {error}"),
-            }
-            taken(name.ok());
-        });
-    }
-
-    fn open(&self, transfer: u32) -> Transfer {
-        let reply = self.link.0.reply.clone();
-        Transfer {
-            id: transfer,
-            steps: self.transfers().open(transfer),
-            tell: Box::new(move |message| reply.file(message)),
-            progress: Box::new(|_| {}),
-        }
+        self.0.stop();
     }
 }
 

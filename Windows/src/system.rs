@@ -1,7 +1,7 @@
 //! What the host asks of Windows itself: where it keeps its files, sealing them to this user, the computer's and
 //! user's names, and checking the login password.
 
-use std::io::{PipeReader, PipeWriter};
+use std::io::{BufReader, PipeReader, PipeWriter};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -339,13 +339,18 @@ pub fn open_for_user(target: &str) -> Result<(), String> {
     open().map_err(|error| error.message())
 }
 
-/// The person signed in to this process's session, which only `SYSTEM`, as the host runs, may ask for.
+/// The person signed in to this process's session, which only `SYSTEM`, as the host runs, may ask for, or who this thread
+/// became (`become_person`).
 pub fn person() -> windows::core::Result<Owned<HANDLE>> {
+    use windows::Win32::Security::{TOKEN_IMPERSONATE, TOKEN_QUERY};
     use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
-    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThread, OpenThreadToken};
     let mut token = HANDLE::default();
-    // SAFETY: the token the call gives is closed as it drops.
+    // SAFETY: the token either call gives is closed as it drops.
     unsafe {
+        if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_IMPERSONATE, true, &mut token).is_ok() {
+            return Ok(Owned::new(token));
+        }
         let mut session = 0u32;
         ProcessIdToSessionId(GetCurrentProcessId(), &mut session)?;
         let asked = WTSQueryUserToken(session, &mut token);
@@ -359,6 +364,28 @@ pub fn person() -> windows::core::Result<Owned<HANDLE>> {
         asked?;
         Ok(Owned::new(token))
     }
+}
+
+/// Makes this thread the person signed in until it ends: what it reads and writes is what they may, in their name. Done
+/// again, it is whoever is signed in by then.
+pub fn become_person() -> windows::core::Result<()> {
+    use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
+    // SAFETY: both change only this thread, which goes on as `SYSTEM` for `person` to work.
+    unsafe {
+        RevertToSelf()?;
+        ImpersonateLoggedOnUser(*person()?)
+    }
+}
+
+/// Starts this program again as the person signed in, its first argument `argument`, and gives the pipes to and from it.
+/// Reading ends when that run does.
+pub fn start_own(argument: &str) -> anyhow::Result<(PipeWriter, BufReader<PipeReader>)> {
+    let (their_input, to) = std::io::pipe()?;
+    let (from, their_output) = std::io::pipe()?;
+    let program = std::env::current_exe()?;
+    let command = format!("\"{}\" {argument}", program.display());
+    start_as(*person()?, &program, &command, PROCESS_CREATION_FLAGS(0), Some((&their_input, &their_output)))?;
+    Ok((to, BufReader::new(from)))
 }
 
 /// The registry of the person using the PC, where `HKEY_CURRENT_USER` is `SYSTEM`'s to the host.

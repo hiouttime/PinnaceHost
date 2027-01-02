@@ -1,12 +1,12 @@
 import AppKit
 import PinnaceProtocol
 
-/// Keeps the Mac's pasteboard and the operating phone's in step while a display session runs: text copied on the Mac
-/// goes to the phone, and text and files the phone copied land on the Mac.
+/// Keeps the Mac's pasteboard and the operating phone's in step while a display session runs: what is copied on either
+/// reaches the other, text at once and files as they are pasted.
 @MainActor
 final class PasteboardFeed {
-  /// Sends to the session operating the Mac.
-  private let tellController: (ControlResponse) -> Void
+  /// Tells the session operating the Mac of the text copied here, and the paths of the files.
+  private let copied: (String, [String]) -> Void
   /// The pasteboard's count when it was last read or written here: a change since is something copied on the Mac.
   private var seen = NSPasteboard.general.changeCount
   /// The text last sent to the phone or written from it. With Universal Clipboard on, a copy reaches the other end that
@@ -14,8 +14,8 @@ final class PasteboardFeed {
   private var last: String?
   private var watch: Task<Void, Never>?
 
-  init(tellController: @escaping (ControlResponse) -> Void) {
-    self.tellController = tellController
+  init(copied: @escaping (String, [String]) -> Void) {
+    self.copied = copied
     // The pasteboard tells no one when it changes, so it is looked at twice a second.
     watch = Task { [weak self] in
       while !Task.isCancelled {
@@ -41,12 +41,12 @@ final class PasteboardFeed {
     seen = pasteboard.changeCount
   }
 
-  /// Puts files the phone sent to Downloads on the Mac's pasteboard, as copying them there would. They stay on this Mac:
-  /// Universal Clipboard would take them back to where they came from.
-  func write(filesNamed names: [String]) {
+  /// Puts files the phone sent on the Mac's pasteboard, as copying them would. They stay on this Mac: Universal Clipboard
+  /// would take them back to where they came from.
+  func write(filesAt paths: [String]) {
     let pasteboard = NSPasteboard.general
     pasteboard.prepareForNewContents(with: .currentHostOnly)
-    pasteboard.writeObjects(names.map { URL.downloadsDirectory.appending(path: $0, directoryHint: .notDirectory) as NSURL })
+    pasteboard.writeObjects(paths.map { NSURL(fileURLWithPath: $0) })
     seen = pasteboard.changeCount
   }
 
@@ -61,12 +61,12 @@ final class PasteboardFeed {
     guard !types.isEmpty, !types.contains(where: Self.skipped.contains) else { return }
     // Files that came by Universal Clipboard may be the phone's own, which their names would replace on its pasteboard.
     if types.contains(.fileURL), types.contains(Self.universal) { return }
-    guard let text = pasteboard.string(forType: .string), fitsPasteboard(text: text) else {
-      return tellController(.pasteboard(text: ""))
-    }
-    guard text != last else { return }
-    last = text
-    tellController(.pasteboard(text: text))
+    let text = pasteboard.string(forType: .string).flatMap { fitsPasteboard(text: $0) ? $0 : nil } ?? ""
+    let files = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    guard text.isEmpty || text != last || !files.isEmpty else { return }
+    if !text.isEmpty { last = text }
+    // The Finder may name them by number instead of by path.
+    copied(text, files.map { (($0 as NSURL).filePathURL ?? $0).path(percentEncoded: false) })
   }
 
   /// Marks what was copied on another of the person's devices.

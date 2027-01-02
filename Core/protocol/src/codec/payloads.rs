@@ -375,6 +375,9 @@ pub const MAX_FILE_NAME: usize = 255;
 /// The first of the numbers a host gives the files it has to send; the client's own begin at 1.
 pub const HOST_TRANSFERS: u32 = 1 << 31;
 
+/// The bit of a pointer event's `buttons` for the files of a drag.
+pub const HOLDS_FILES: u8 = 1 << 3;
+
 /// One step of a file or folder one end sends the other on the file channel (section 8): `[transfer: u32][op: u8][body]`.
 /// The end whose file it is numbers it; offer, data and end come from that one, ask, took and kept from the receiver,
 /// cancel from either.
@@ -382,8 +385,9 @@ pub const HOST_TRANSFERS: u32 = 1 << 31;
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FileMessage {
     /// A file of `size` bytes called `name` begins, or a folder, whose data is a tar archive of what is in it and whose
-    /// `size` is about how much that comes to. Body `[size: u64][is_folder: u8][name]`.
-    Offer { transfer: u32, size: u64, is_folder: bool, name: String },
+    /// `size` is about how much that comes to. It is `to_downloads`, or else for where the receiver asked for it, or to be
+    /// pasted there (`ControlRequest.copyFiles`). Body `[size: u64][is_folder: u8][to_downloads: u8][name]`.
+    Offer { transfer: u32, size: u64, is_folder: bool, to_downloads: bool, name: String },
     /// The file's next bytes, 1 to `MAX_FILE_DATA` of them.
     Data { transfer: u32, bytes: Vec<u8> },
     /// The sender sent all the offer's bytes. Empty body.
@@ -403,8 +407,8 @@ pub enum FileMessage {
 impl FileMessage {
     pub fn encode(&self) -> Vec<u8> {
         let (transfer, op, body): (u32, u8, [&[u8]; 3]) = match self {
-            FileMessage::Offer { transfer, size, is_folder, name } => {
-                (*transfer, 1, [&size.to_be_bytes(), &[*is_folder as u8], name.as_bytes()])
+            FileMessage::Offer { transfer, size, is_folder, to_downloads, name } => {
+                (*transfer, 1, [&size.to_be_bytes(), &[*is_folder as u8, *to_downloads as u8], name.as_bytes()])
             }
             FileMessage::Data { transfer, bytes } => (*transfer, 2, [bytes, &[], &[]]),
             FileMessage::End { transfer } => (*transfer, 3, [&[]; 3]),
@@ -435,9 +439,12 @@ impl FileMessage {
         let transfer = u32::from_be_bytes([*a, *b, *c, *d]);
         match (op, body) {
             (1, body) => {
-                let (size, [is_folder @ (0 | 1), name @ ..]) = body.split_at_checked(8)? else { return None };
+                let (size, [is_folder @ (0 | 1), to_downloads @ (0 | 1), name @ ..]) = body.split_at_checked(8)? else {
+                    return None;
+                };
                 let size = u64::from_be_bytes(size.try_into().ok()?);
-                Some(FileMessage::Offer { transfer, size, is_folder: *is_folder == 1, name: file_name(name)? })
+                let (is_folder, to_downloads) = (*is_folder == 1, *to_downloads == 1);
+                Some(FileMessage::Offer { transfer, size, is_folder, to_downloads, name: file_name(name)? })
             }
             (2, body) if (1..=MAX_FILE_DATA).contains(&body.len()) => Some(FileMessage::Data { transfer, bytes: body.to_vec() }),
             (3, []) => Some(FileMessage::End { transfer }),
@@ -601,13 +608,13 @@ mod tests {
 
     #[test]
     fn file_layout() {
-        let offer = FileMessage::Offer { transfer: 1, size: 1024, is_folder: false, name: "a.txt".into() };
-        assert_eq!(offer.encode(), vec![0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 4, 0, 0, b'a', b'.', b't', b'x', b't']);
+        let offer = FileMessage::Offer { transfer: 1, size: 1024, is_folder: false, to_downloads: true, name: "a.txt".into() };
+        assert_eq!(offer.encode(), vec![0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 4, 0, 0, 1, b'a', b'.', b't', b'x', b't']);
         let took = FileMessage::Took { transfer: 1, bytes: 65536 };
         assert_eq!(took.encode(), vec![0, 0, 0, 1, 5, 0, 0, 0, 0, 0, 1, 0, 0]);
         let messages = [
             offer,
-            FileMessage::Offer { transfer: 2, size: 0, is_folder: true, name: "b".into() },
+            FileMessage::Offer { transfer: 2, size: 0, is_folder: true, to_downloads: false, name: "b".into() },
             FileMessage::Data { transfer: 1, bytes: b"pair".to_vec() },
             FileMessage::End { transfer: 1 },
             FileMessage::Cancel { transfer: 2 },
@@ -622,7 +629,7 @@ mod tests {
 
     #[test]
     fn file_refuses_bad_payloads() {
-        let offer = |name: &[u8]| [&[0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 9, 0][..], name].concat();
+        let offer = |name: &[u8]| [&[0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0][..], name].concat();
         assert_eq!(FileMessage::decode(&offer(b"")), None);
         assert_eq!(FileMessage::decode(&offer(b"a/b")), None);
         assert_eq!(FileMessage::decode(&offer(b"a\0b")), None);
@@ -632,7 +639,8 @@ mod tests {
         assert_eq!(FileMessage::decode(&offer(&[b'a'; MAX_FILE_NAME + 1])), None);
         assert!(FileMessage::decode(&offer(&[b'a'; MAX_FILE_NAME])).is_some());
         assert!(FileMessage::decode(&offer(b"..a")).is_some());
-        assert_eq!(FileMessage::decode(&[0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 9, 2, b'a']), None);
+        assert_eq!(FileMessage::decode(&[0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 9, 2, 0, b'a']), None);
+        assert_eq!(FileMessage::decode(&[0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 9, 0, 2, b'a']), None);
         assert_eq!(FileMessage::decode(&[0, 0, 0, 1, 2]), None);
         assert_eq!(FileMessage::decode(&[0, 0, 0, 1, 3, 0]), None);
         assert_eq!(FileMessage::decode(&[0, 0, 0, 1, 5, 0, 0, 0]), None);

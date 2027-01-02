@@ -10,6 +10,7 @@ pub mod agents;
 mod audio;
 mod connections;
 mod cover;
+mod files;
 mod identity;
 mod remote;
 mod reply;
@@ -22,6 +23,7 @@ pub use admission::{ADMISSION_TIMEOUT, Admission, CLOSING_TIMEOUT, Step, request
 pub use audio::{CHANNELS, Packets, RATE};
 pub use connections::{Connected, Connections};
 pub use cover::{Cover, cover};
+pub use files::{Downloads, Files, new_folder};
 pub use identity::load_identity;
 pub use remote::{CloudflareAccess, Surroundings, TailnetAccess, TailnetPhase};
 pub use reply::{Reply, missing_icons};

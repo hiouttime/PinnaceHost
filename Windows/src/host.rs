@@ -144,6 +144,7 @@ fn features() -> Vec<HostFeature> {
         HostFeature::TextInput,
         HostFeature::Audio,
         HostFeature::Unlock,
+        HostFeature::Files,
     ];
     if crate::microphone::is_installed() {
         features.push(HostFeature::Microphone);

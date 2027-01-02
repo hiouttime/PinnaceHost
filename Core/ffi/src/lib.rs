@@ -9,7 +9,6 @@ pinnace_protocol::uniffi_reexport_scaffolding!();
 pub mod agents;
 pub mod client;
 pub mod cloudflare;
-mod files;
 #[cfg(feature = "host")]
 pub mod host;
 #[cfg(feature = "host")]

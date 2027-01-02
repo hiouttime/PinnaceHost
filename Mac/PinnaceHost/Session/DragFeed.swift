@@ -34,7 +34,7 @@ final class DragFeed {
     retry?.cancel()
     promised = []
     let writers = items.map { item -> any NSPasteboardWriting in
-      if let path = files.dragged(transfer: item.transfer) { return NSURL(fileURLWithPath: path) }
+      if let path = files.offered(transfer: item.transfer) { return NSURL(fileURLWithPath: path) }
       // What took a file may ask for it once the phone is gone.
       let file = PromisedFile(item) { [weak files] place in
         await files?.fetch(transfer: item.transfer, path: place?.path(percentEncoded: false))

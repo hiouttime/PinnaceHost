@@ -406,7 +406,7 @@ final class HostModel {
       tellController: { [weak self] in self?.tellController($0) }
     )
     authPrompt = AuthPromptFeed(tellController: { [weak self] in self?.tellController($0) })
-    pasteboard = PasteboardFeed(tellController: { [weak self] in self?.tellController($0) })
+    pasteboard = PasteboardFeed(copied: { [weak self] in self?.controller?.files.copy(text: $0, paths: $1) })
     focusWatcher.start()
   }
 
@@ -595,8 +595,8 @@ final class HostModel {
       screen.end()
     case .text(let text):
       keys.type(text)
-    case .copyFiles(let names):
-      pasteboard?.write(filesNamed: names)
+    case .copyFiles(let transfers):
+      if let paths = session.files.pasted(transfers: transfers) { pasteboard?.write(filesAt: paths) }
     case .drag(.enter(let x, let y, let items, let frames)):
       guard let area = stage?.area else { return }
       drags.enter(at: pointer.location(x, y, in: area), items: items, frames: frames.map { frame in

@@ -1,13 +1,14 @@
 //! One session as it runs on the PC: the screen and its sound out, input in, and the desktop as the device works it.
 //! The connection, admission and who may operate are the shared host's (`pinnace_host_common`).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use pinnace_host_common::agents::AgentReplySink;
-use pinnace_host_common::{Link, Start};
+use pinnace_host_common::{Files, Link, Start};
 use pinnace_protocol::codec::{
-    AudioCodec, Blob, CaptureSource, ControlRequest, ControlResponse, DisplayMode, Failure, InputEvent, MenuRequest,
-    MenuSource, ReceiverReport, SessionOptions, SessionRole, StageRequest, StreamOptions, UnlockTarget,
+    AudioCodec, Blob, CaptureSource, ControlRequest, ControlResponse, DisplayMode, Failure, FileMessage, InputEvent,
+    MenuRequest, MenuSource, ReceiverReport, SessionOptions, SessionRole, StageRequest, StreamOptions, UnlockTarget,
 };
 
 use crate::audio::Audio;
@@ -15,6 +16,7 @@ use crate::camera::Camera;
 use crate::capture::Stage;
 use crate::desk::{self, Desk};
 use crate::encode::Chosen;
+use crate::files::TheirDownloads;
 use crate::host::Pc;
 use crate::hub::Joined;
 use crate::input::Injector;
@@ -26,8 +28,8 @@ pub enum Event {
     /// The stage is `stage` now, shown as `mode`. `resized` when its shape in points changed, which every device hears
     /// as `display`.
     Stage { stage: Stage, mode: DisplayMode, resized: bool },
-    /// Text was copied on the PC, for the operating session's device.
-    Pasteboard(String),
+    /// Text or files were copied on the PC, for the operating session's device.
+    Pasteboard(String, Vec<PathBuf>),
     /// The pointer's shape as PNG, whenever the screen says it changed.
     Pointer(Vec<u8>),
 }
@@ -54,6 +56,8 @@ pub struct Session {
     microphone: Option<Microphone>,
     camera: Option<Camera>,
     desk: Option<Desk>,
+    /// What crosses the connection as files, either way.
+    files: Arc<Files>,
     /// The buttons the device's pointer last held, to tell a press.
     buttons: u8,
     /// The pointer's shape as the screen last showed it, which the operating device is sent (`Blob.cursor`).
@@ -92,6 +96,7 @@ impl Session {
             fixed_display: fixed,
             controller,
         };
+        let files = Arc::new(Files::new(link.id, link.reply.clone(), Arc::new(TheirDownloads)));
         let session = Session {
             pc,
             link,
@@ -110,6 +115,7 @@ impl Session {
             microphone: None,
             camera: None,
             desk: None,
+            files,
             buttons: 0,
             pointer: None,
         };
@@ -209,7 +215,7 @@ impl pinnace_host_common::Session for Session {
         if let Some(injector) = self.injector.take() {
             injector.stop();
         }
-        self.injector = operating.then(|| Injector::start(self.stage));
+        self.injector = operating.then(|| Injector::start(self.stage, Arc::clone(&self.files)));
         self.tell_desk(desk::Request::Controlling(operating));
         self.send_pointer();
     }
@@ -233,6 +239,16 @@ impl pinnace_host_common::Session for Session {
                 if let Some(injector) = &self.injector {
                     injector.text(text);
                     self.tell_desk(desk::Request::Acted);
+                }
+            }
+            ControlRequest::CopyFiles { transfers } => {
+                if let Some(injector) = &self.injector {
+                    injector.copy_files(transfers);
+                }
+            }
+            ControlRequest::Drag(request) => {
+                if let Some(injector) = &self.injector {
+                    injector.drag(request);
                 }
             }
             ControlRequest::TakeControl {} => self.pc.hub.take_control(self.link.id),
@@ -296,6 +312,10 @@ impl pinnace_host_common::Session for Session {
         }
     }
 
+    fn file(&mut self, message: FileMessage) {
+        self.files.receive(message);
+    }
+
     fn event(&mut self, event: Event) {
         match event {
             Event::Stage { stage, mode, resized } => {
@@ -303,7 +323,7 @@ impl pinnace_host_common::Session for Session {
                     self.stage = stage;
                     if let Some(injector) = self.injector.take() {
                         injector.stop();
-                        self.injector = Some(Injector::start(stage));
+                        self.injector = Some(Injector::start(stage, Arc::clone(&self.files)));
                     }
                     self.start_streaming();
                 }
@@ -312,9 +332,9 @@ impl pinnace_host_common::Session for Session {
                     self.link.reply.control(ControlResponse::Display(stage.points()));
                 }
             }
-            Event::Pasteboard(text) => {
+            Event::Pasteboard(text, files) => {
                 if self.operating {
-                    self.link.reply.control(ControlResponse::Pasteboard { text });
+                    self.files.copy(text, files);
                 }
             }
             Event::Pointer(png) => {
@@ -327,6 +347,7 @@ impl pinnace_host_common::Session for Session {
     }
 
     fn end(self, left: bool) {
+        self.files.stop();
         if let Some(streamer) = self.streamer {
             streamer.stop();
         }

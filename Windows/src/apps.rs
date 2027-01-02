@@ -2,11 +2,10 @@
 //! the person signed in alone: `SYSTEM` finds none, not even in that person's name. So the host starts this program
 //! again as them (`serve`) and asks that run, through pipes.
 
-use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write, pipe};
+use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
 use std::sync::{Mutex, PoisonError};
 
 use pinnace_protocol::codec::LauncherApp;
-use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
 
 use crate::hardware::Com;
 use crate::launcher::StartApp;
@@ -44,15 +43,7 @@ pub fn list() -> (Vec<LauncherApp>, Icons) {
 
 /// Starts this program as the person signed in and takes its list.
 fn ask_person() -> anyhow::Result<(Vec<StartApp>, Icons)> {
-    let (their_paths, paths) = pipe()?;
-    let (answers, their_answers) = pipe()?;
-    let program = std::env::current_exe()?;
-    let command = format!("\"{}\" {APPS}", program.display());
-    let pipes = Some((&their_paths, &their_answers));
-    system::start_as(*system::person()?, &program, &command, PROCESS_CREATION_FLAGS(0), pipes)?;
-    // Theirs alone from here on, so that reading ends when that run does.
-    drop((their_paths, their_answers));
-    let mut answers = BufReader::new(answers);
+    let (paths, mut answers) = system::start_own(APPS)?;
     let mut list = String::new();
     answers.read_line(&mut list)?;
     let apps = serde_json::from_str::<Result<_, String>>(&list)?.map_err(anyhow::Error::msg)?;

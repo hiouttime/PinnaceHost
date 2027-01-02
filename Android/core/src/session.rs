@@ -536,7 +536,7 @@ impl pinnace_host_common::Session for Session {
             Event::TextInput(input) => self.tell_text_input(input),
             Event::Copied(text) => {
                 if self.operating && fits_pasteboard(&text) {
-                    reply.control(ControlResponse::Pasteboard { text });
+                    reply.control(ControlResponse::Pasteboard { text, items: vec![] });
                 }
             }
         }

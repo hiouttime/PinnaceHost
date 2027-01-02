@@ -2,11 +2,16 @@
 //! does (QUIC and TCP raced), pairs through the code the PC shows and a password, fetches the preview, starts a session
 //! and records its video, and with `--input` plays a script of touches and keys while it marks checkpoints: at each
 //! one it asks for a keyframe and keeps it as a file of its own, to look at once decoded. With `--camera FILE` it is the
-//! PC's camera too, showing the pictures of an earlier run's `video.pkts`, one with `--h264`.
+//! PC's camera too, showing the pictures of an earlier run's `video.pkts`, one with `--h264`. With `--files FOLDER` it
+//! sends files, to be kept, pasted and dropped into that folder of the PC's, open on its screen, at `--drop-at X,Y`, in
+//! fractions of the picture, and drags what is at `--drag-from X,Y` there back, unless `--no-drag-back`; or with
+//! `--drag-to X,Y`, it only drags that there, on the PC. With `--copy-at X,Y` it only copies what is there on the PC, and
+//! fetches the files the PC then offers.
 //!
 //! Output in `--out`: `log.txt`, `preview.jpg`, `video.h264` (Annex B, for ffmpeg), `video.pkts` (each packet's
 //! length-prefixed units after a u32 length, for `vtdecode.swift`), and `cp-NN-label.pkts` per checkpoint.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,12 +22,14 @@ use anyhow::{Context, anyhow, bail};
 use pinnace_core::wire::Channel;
 use pinnace_ffi::codec::{
     AdmissionRequest, AdmissionResponse, AudioCodec, Blob, CaptureSource, ClientCodeExchange, ClientInfo, CodeEnd,
-    ControlRequest, ControlResponse, DeviceKind, DisplayMode, DisplayRequest, DisplaySize, InputEvent, Integer,
-    MagnifyPhase, MenuRequest, MenuSource, ScrollPhase, SessionOptions, SessionRole, StageRequest, StageWindow,
-    StreamOptions, VideoCodec, VideoHeader, decode_blob, decode_response, decode_video_header,
+    ControlRequest, ControlResponse, DeviceKind, DisplayMode, DisplayRequest, DisplaySize, DragItem, DragRequest,
+    FileMessage, HOLDS_FILES, InputEvent, Integer, MagnifyPhase, MenuRequest, MenuSource, ScrollPhase, SessionOptions, SessionRole,
+    StageRequest, StageWindow, StreamOptions, VideoCodec, VideoHeader, decode_blob, decode_file, decode_response,
+    decode_video_header,
 };
 use pinnace_ffi::{Connection, Frame, Identity, PathGroup, PinnaceError};
-use tokio::sync::{Notify, oneshot};
+use pinnace_protocol::files::{Transfer, Transfers};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 const CONTROL: u32 = 0xFFE3;
@@ -70,6 +77,9 @@ struct Args {
     camera: Arc<[Vec<u8>]>,
     /// The launcher, menus, text focus and windows (`desk_test`).
     desk: bool,
+    /// The PC's folder files go to (`files_test`), and where in it.
+    files: Option<String>,
+    places: Places,
     /// Offers only H.264, as a phone without HEVC does; else HEVC comes first.
     h264: bool,
     /// Says it decodes 4:4:4.
@@ -97,6 +107,8 @@ fn args() -> anyhow::Result<Args> {
         audio: false,
         camera: Arc::new([]),
         desk: false,
+        files: None,
+        places: Places { from: (0.3, 0.3), to: None, drop: (0.6, 0.75), back: true, copy: None },
         h264: false,
         full_chroma: false,
         fps: None,
@@ -123,6 +135,12 @@ fn args() -> anyhow::Result<Args> {
             "--audio" => args.audio = true,
             "--camera" => args.camera = pictures(&fs::read(value()?)?),
             "--desk" => args.desk = true,
+            "--files" => args.files = Some(value()?),
+            "--drag-from" => args.places.from = place(&value()?)?,
+            "--drag-to" => args.places.to = Some(place(&value()?)?),
+            "--drop-at" => args.places.drop = place(&value()?)?,
+            "--no-drag-back" => args.places.back = false,
+            "--copy-at" => args.places.copy = Some(place(&value()?)?),
             "--h264" => args.h264 = true,
             "--full-chroma" => args.full_chroma = true,
             "--fps" => args.fps = Some(value()?.parse()?),
@@ -136,6 +154,12 @@ fn args() -> anyhow::Result<Args> {
         );
     }
     Ok(args)
+}
+
+/// `X,Y`, in fractions of the picture.
+fn place(text: &str) -> anyhow::Result<(f64, f64)> {
+    let (x, y) = text.split_once(',').ok_or_else(|| anyhow!("a place is X,Y"))?;
+    Ok((x.parse()?, y.parse()?))
 }
 
 /// What the run saw, as it happened.
@@ -216,7 +240,7 @@ async fn reply(connection: &Connection, log: &Log) -> anyhow::Result<ControlResp
 
 fn short(response: &ControlResponse) -> String {
     let text = format!("{response:?}");
-    if text.len() > 300 { format!("{}…", &text[..300]) } else { text }
+    if text.len() > 300 { format!("{}…", &text[..text.floor_char_boundary(300)]) } else { text }
 }
 
 /// The code the PC shows, as a person reads it off the screen: here, from a file someone keeps current.
@@ -359,14 +383,15 @@ async fn main() -> anyhow::Result<()> {
     let pending: Arc<Mutex<Option<Pending>>> = Arc::default();
     let stats: Arc<Mutex<VideoStats>> = Arc::default();
     let told: Told = Arc::default();
+    let files = Files::new(&connection);
     let receiver = tokio::spawn({
         let connection = Arc::clone(&connection);
         let log = Arc::clone(&log);
         let pending = Arc::clone(&pending);
         let stats = Arc::clone(&stats);
         let told = Arc::clone(&told);
-        let (camera, out) = (Arc::clone(&args.camera), args.out.clone());
-        async move { receive(&connection, &log, &pending, &stats, &told, &camera, &out, session_asked).await }
+        let (camera, out, files) = (Arc::clone(&args.camera), args.out.clone(), Arc::clone(&files));
+        async move { receive(&connection, &log, &pending, &stats, &told, &files, &camera, &out, session_asked).await }
     });
 
     // Let the first pictures come.
@@ -392,6 +417,8 @@ async fn main() -> anyhow::Result<()> {
 
     if args.desk {
         desk_test(&connection, &log, &told, &args.out, &mut checkpoint).await?;
+    } else if let Some(folder) = args.files {
+        files_test(&connection, &log, &told, &files, &args.out, folder, args.places, &mut checkpoint).await?;
     } else if args.tap_shift {
         log.line("Shift, alone: switches Microsoft Pinyin between Chinese and English");
         key(&connection, 0xFFE1).await?;
@@ -492,6 +519,7 @@ async fn receive(
     pending: &Mutex<Option<Pending>>,
     stats: &Mutex<VideoStats>,
     told: &Told,
+    files: &Arc<Files>,
     camera: &Arc<[Vec<u8>]>,
     out: &Path,
     session_asked: Instant,
@@ -610,10 +638,259 @@ async fn receive(
                 Some(other) => log.line(format!("blob {:?}", std::mem::discriminant(&other))),
                 None => log.line("a blob off spec"),
             },
+            Channel::File => match decode_file(frame.payload) {
+                Some(message) => files.receive(message),
+                None => log.line("a file message off spec"),
+            },
             Channel::Bottle | Channel::Pong => {}
             other => log.line(format!("host sent {other:?} ({} bytes)", frame.payload.len())),
         }
     }
+}
+
+/// The files crossing the connection, as the client keeps them.
+struct Files {
+    steps: mpsc::UnboundedSender<FileMessage>,
+    transfers: Mutex<Transfers>,
+    /// What the host may ask for.
+    own: Mutex<HashMap<u32, PathBuf>>,
+    /// Each that came to its end, by number, with the name it was kept under.
+    over: Mutex<HashMap<u32, Result<String, String>>>,
+}
+
+impl Files {
+    fn new(connection: &Arc<Connection>) -> Arc<Self> {
+        let (steps, mut queue) = mpsc::unbounded_channel::<FileMessage>();
+        let connection = Arc::clone(connection);
+        tokio::spawn(async move {
+            while let Some(step) = queue.recv().await {
+                let _ = connection.send(Frame { channel: Channel::File, payload: step.encode(), took_us: 0, lost: 0 }).await;
+            }
+        });
+        Arc::new(Files { steps, transfers: Mutex::default(), own: Mutex::default(), over: Mutex::default() })
+    }
+
+    fn receive(self: &Arc<Self>, message: FileMessage) {
+        let FileMessage::Ask { transfer } = message else { return self.transfers.lock().unwrap().receive(message) };
+        self.send(transfer, false);
+    }
+
+    fn send(self: &Arc<Self>, id: u32, to_downloads: bool) {
+        let path = self.own.lock().unwrap()[&id].clone();
+        self.run(id, move |transfer| transfer.send(&path, &path.file_name().unwrap().to_string_lossy(), to_downloads));
+    }
+
+    fn fetch(self: &Arc<Self>, id: u32, place: PathBuf) {
+        self.run(id, move |transfer| transfer.receive(&place, Some));
+        let _ = self.steps.send(FileMessage::Ask { transfer: id });
+    }
+
+    fn run(self: &Arc<Self>, id: u32, work: impl FnOnce(Transfer) -> std::io::Result<String> + Send + 'static) {
+        let steps = self.steps.clone();
+        let transfer = Transfer {
+            id,
+            steps: self.transfers.lock().unwrap().open(id),
+            tell: Box::new(move |step| drop(steps.send(step))),
+            progress: Box::new(|_| {}),
+        };
+        let files = Arc::clone(self);
+        std::thread::spawn(move || {
+            let kept = work(transfer).map_err(|error| error.to_string());
+            files.over.lock().unwrap().insert(id, kept);
+        });
+    }
+
+    /// How transfer `id` ended, if it does within 20 seconds.
+    async fn ended(&self, id: u32) -> Result<String, String> {
+        for _ in 0..200 {
+            if let Some(kept) = self.over.lock().unwrap().remove(&id) {
+                return kept;
+            }
+            pause(100).await;
+        }
+        Err("nothing came of it".into())
+    }
+}
+
+/// Where the files are dragged, in fractions of the picture.
+#[derive(Clone, Copy)]
+struct Places {
+    from: (f64, f64),
+    to: Option<(f64, f64)>,
+    drop: (f64, f64),
+    /// Whether the files dragged out of the PC are dragged back to where they were.
+    back: bool,
+    /// Where a file is clicked and copied on the PC, to be fetched here, if any.
+    copy: Option<(f64, f64)>,
+}
+
+/// Carries `items` over the picture to `drop`, and holds them there.
+async fn carry(connection: &Connection, items: Vec<DragItem>, drop: (f64, f64)) -> anyhow::Result<()> {
+    send(connection, ControlRequest::Drag(DragRequest::Enter { x: 0.5, y: 0.6, items, frames: vec![] })).await?;
+    for step in 0..20 {
+        let x = drop.0 - 0.1 + 0.005 * f64::from(step);
+        input(connection, InputEvent::Pointer { x, y: drop.1, buttons: HOLDS_FILES }).await?;
+        pause(16).await;
+    }
+    Ok(())
+}
+
+/// Files both ways: kept in Downloads, pasted, dropped at `places.drop` with `folder` open, taken back out
+/// of the picture, and dragged from `places.from` to here and back; or only from there to `places.to`, on the PC.
+async fn files_test<F, Fut>(
+    connection: &Connection,
+    log: &Log,
+    told: &Told,
+    files: &Arc<Files>,
+    out: &Path,
+    folder: String,
+    places: Places,
+    checkpoint: &mut F,
+) -> anyhow::Result<()>
+where
+    F: FnMut(&'static str) -> Fut,
+    Fut: Future<Output = anyhow::Result<()>>,
+{
+    let own = out.join("own");
+    let _ = fs::remove_dir_all(&own);
+    fs::create_dir_all(own.join("夹/inner"))?;
+    let big: Vec<u8> = (0..3_000_000u32).map(|at| (at % 251) as u8).collect();
+    for name in ["kept 12:30?.bin", "dropped.bin", "夹/inner/a:b.bin", "left.bin"] {
+        fs::write(own.join(name), &big)?;
+    }
+    // Long enough on its way for the pointer to go on meanwhile.
+    fs::write(own.join("夹/long.bin"), big.repeat(50))?;
+    let names = ["kept 12:30?.bin", "dropped.bin", "夹", "left.bin"];
+    files.own.lock().unwrap().extend((1..).zip(names.map(|name| own.join(name))));
+    let item = |transfer: u32| DragItem {
+        transfer,
+        name: names[transfer as usize - 1].into(),
+        is_folder: own.join(names[transfer as usize - 1]).is_dir(),
+    };
+    let to = |x: f64, y: f64, buttons: u8| InputEvent::Pointer { x, y, buttons };
+    let drop = ControlRequest::Drag(DragRequest::Drop { x: places.drop.0, y: places.drop.1 });
+
+    log.line(format!("opening {folder}"));
+    send(connection, ControlRequest::Stage(StageRequest::OpenApp { path: folder.clone() })).await?;
+    pause(4000).await;
+    // A folder isn't an app, whose window the host would bring in front.
+    send(connection, ControlRequest::Stage(StageRequest::Launcher { cached_icons: vec![] })).await?;
+    let launcher = wait_for(told, 0, 20, |response| matches!(response, ControlResponse::Launcher(_))).await;
+    let Some(ControlResponse::Launcher(contents)) = launcher else { bail!("no launcher") };
+    let name = folder.rsplit('\\').next().unwrap_or_default();
+    if let Some(window) = contents.windows.iter().find(|window| window.title.contains(name)) {
+        send(connection, ControlRequest::Stage(StageRequest::ShowWindow { id: window.id })).await?;
+        pause(1500).await;
+    }
+    checkpoint("open").await?;
+
+    if let Some((at_x, at_y)) = places.copy {
+        // Copied on the PC: the device hears of the files, and asks for each as it pastes it.
+        click(connection, at_x, at_y, 1).await?;
+        pause(300).await;
+        let at = mark(told);
+        control(connection, 'c' as u32).await?;
+        let copied = wait_for(told, at, 5, |response| matches!(response, ControlResponse::Pasteboard { items, .. } if !items.is_empty())).await;
+        let Some(ControlResponse::Pasteboard { text, items }) = copied else {
+            log.line("copied: no files were heard of");
+            return checkpoint("copied").await;
+        };
+        log.line(format!("copied, text {text:?}, the PC offers {items:?}"));
+        for item in &items {
+            let place = own.join(format!("copied {}", item.transfer));
+            files.fetch(item.transfer, place.clone());
+            let kept = files.ended(item.transfer).await;
+            log.line(format!("came {}: {kept:?}, there {}", item.name, place.exists()));
+        }
+        pause(500).await;
+        return checkpoint("copied").await;
+    }
+
+    let (x, y) = places.from;
+    if let Some((to_x, to_y)) = places.to {
+        log.line(format!("dragging what is at {x}, {y} on the PC to {to_x}, {to_y}"));
+        input(connection, to(x, y, 0)).await?;
+        pause(200).await;
+        for step in 0..=40 {
+            let along = f64::from(step) / 40.0;
+            input(connection, to(x + (to_x - x) * along, y + (to_y - y) * along, 1)).await?;
+            pause(25).await;
+        }
+        pause(500).await;
+        input(connection, to(to_x, to_y, 0)).await?;
+        pause(2000).await;
+        return checkpoint("dragged-within").await;
+    }
+
+    files.send(1, true);
+    log.line(format!("sent, to be kept: {:?}", files.ended(1).await));
+    files.send(1, false);
+    let kept = files.ended(1).await;
+    log.line(format!("sent, to be pasted: {kept:?}"));
+    if kept.is_ok() {
+        click(connection, 0.6, 0.75, 1).await?;
+        send(connection, ControlRequest::CopyFiles { transfers: vec![1] }).await?;
+        control(connection, 'v' as u32).await?;
+        pause(2000).await;
+        checkpoint("pasted").await?;
+    }
+
+    log.line("a drag of a file and a folder over the picture, dropped");
+    carry(connection, vec![item(2), item(3)], places.drop).await?;
+    send(connection, drop.clone()).await?;
+    // On with the pointer while they come: they still go where they were dropped.
+    for step in 0..10 {
+        pause(16).await;
+        input(connection, to(0.7, 0.13 + 0.001 * f64::from(step), 0)).await?;
+    }
+    log.line(format!("dropped: {:?}, {:?}", files.ended(2).await, files.ended(3).await));
+    pause(2000).await;
+    checkpoint("dropped").await?;
+
+    log.line("another, which leaves again");
+    carry(connection, vec![item(4)], places.drop).await?;
+    send(connection, ControlRequest::Drag(DragRequest::Leave {})).await?;
+    pause(1500).await;
+    log.line(format!("left: asked for {}", files.over.lock().unwrap().contains_key(&4)));
+    checkpoint("left").await?;
+    if !places.back {
+        return Ok(());
+    }
+
+    log.line(format!("dragging what is at {x}, {y} on the PC"));
+    told.lock().unwrap().clear();
+    input(connection, to(x, y, 0)).await?;
+    pause(200).await;
+    // Fast, out of the picture before the PC can tell of the files, which it does with the pointer held at the edge.
+    for step in 0..=20 {
+        input(connection, to(x + (1.0 - x) * f64::from(step) / 20.0, y, 1)).await?;
+        pause(8).await;
+    }
+    wait_for(told, 0, 3, |told| matches!(told, ControlResponse::Dragging { .. })).await;
+    let dragged = || {
+        let told = told.lock().unwrap();
+        told.iter().find_map(|told| if let ControlResponse::Dragging { items } = told { Some(items.clone()) } else { None })
+    };
+    send(connection, ControlRequest::Drag(DragRequest::Leave {})).await?;
+    input(connection, to(1.0, y, 0)).await?;
+    let items = dragged().unwrap_or_default();
+    log.line(format!("the PC tells of {items:?}"));
+    for item in &items {
+        let place = own.join(format!("back {}", item.transfer));
+        files.fetch(item.transfer, place.clone());
+        let kept = files.ended(item.transfer).await;
+        log.line(format!("took {}: {kept:?}, whole {}", item.name, fs::read(&place).is_ok_and(|bytes| bytes == big)));
+    }
+    pause(500).await;
+    checkpoint("dragged-out").await?;
+    if !items.is_empty() {
+        log.line("and back over the picture, dropped");
+        carry(connection, items, places.drop).await?;
+        send(connection, drop).await?;
+        pause(2000).await;
+        checkpoint("came-back").await?;
+    }
+    Ok(())
 }
 
 fn split_units(mut bytes: &[u8]) -> Option<Vec<&[u8]>> {
