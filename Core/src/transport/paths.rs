@@ -49,8 +49,14 @@ const RTT_SAMPLES: usize = 4;
 /// A way takes over from the one in use only when it is clearly faster (see `clearly_faster`).
 const SWITCH_MARGIN: Duration = Duration::from_millis(10);
 /// Where the host is, to quinn: every connection goes to this address, and a datagram to it takes the best confirmed
-/// way. The handshake that confirms a way goes to an address of its own (see `State::issue`), which is never this one.
-const HOME: SocketAddr = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0xfd50, 0x494e, 0, 0, 0, 0, 0, 0)), PORT);
+/// way.
+const HOME: SocketAddr = address(0);
+
+/// Where the handshake that confirms way `id` goes, to quinn: a datagram to it takes that way alone. The ways count
+/// from 1, so none has `HOME`.
+const fn address(id: u64) -> SocketAddr {
+    SocketAddr::new(IpAddr::V6(Ipv6Addr::from_bits(0xfd50_494e << 96 | id as u128)), PORT)
+}
 
 /// One way a client's datagrams reach the host.
 pub(crate) trait Way: Send + Sync + 'static {
@@ -81,7 +87,7 @@ pub struct Active {
 #[derive(Clone)]
 pub(crate) struct Sink {
     mux: Weak<Mux>,
-    id: u16,
+    id: u64,
 }
 
 impl Sink {
@@ -172,7 +178,7 @@ impl Paths {
     /// edited or deleted one: the host isn't looked for there again, over UDP or TCP. An address two saved hosts
     /// lead to stays while one of them does.
     pub fn keep_addresses(&self, kept: &[(String, u16)]) {
-        let gone: Vec<u16> = {
+        let gone: Vec<u64> = {
             let mut st = self.0.mux.lock();
             st.addresses.retain(|(address, host)| kept.iter().any(|(kept, port)| kept == host && *port == address.port()));
             let remaining: Vec<String> = st.addresses.iter().map(|(address, _)| format!("{address} over ")).collect();
@@ -190,7 +196,7 @@ impl Paths {
         kind: PathKind,
         exit: Exit,
         saved: bool,
-    ) -> Result<u16, Error> {
+    ) -> Result<u64, Error> {
         let key = format!("{remote} over {exit}");
         if let Some(id) = self.again(&key) {
             return Ok(id);
@@ -202,9 +208,9 @@ impl Paths {
 
     /// Adds a way and starts confirming it. `key` tells the way from every other, so `again` finds it. A way that
     /// isn't `saved` was found for now, as an ICE pair is: it is taken out again when the host doesn't answer over it.
-    pub(crate) fn add(&self, key: String, label: String, way: Arc<dyn Way>, saved: bool) -> u16 {
+    pub(crate) fn add(&self, key: String, label: String, way: Arc<dyn Way>, saved: bool) -> u64 {
         let mux = &self.0.mux;
-        let (id, address) = mux.lock().issue();
+        let id = mux.lock().issue();
         // Outside the lock: a way may take a lock of its own to start receiving.
         let receiving = Arc::clone(&way).receive(Sink { mux: Arc::downgrade(mux), id });
         let now = Instant::now();
@@ -214,7 +220,6 @@ impl Paths {
             label,
             way,
             saved,
-            address,
             probing: false,
             confirmed: false,
             refused: false,
@@ -228,7 +233,7 @@ impl Paths {
     }
 
     /// The way added under `key`, if it is still there, confirmed anew unless the host is known to answer over it.
-    pub(crate) fn again(&self, key: &str) -> Option<u16> {
+    pub(crate) fn again(&self, key: &str) -> Option<u64> {
         let id = self.0.mux.lock().legs.iter().find(|leg| leg.key == key)?.id;
         self.0.recheck("added again", |leg| leg.id == id && !leg.answers());
         Some(id)
@@ -236,7 +241,7 @@ impl Paths {
 
     /// The first of the ways `ids` the host answers over, once one has; none when every one is gone or was not
     /// answered.
-    pub(crate) async fn first_confirmed(&self, ids: &[u16]) -> Option<u16> {
+    pub(crate) async fn first_confirmed(&self, ids: &[u64]) -> Option<u64> {
         let mut changed = self.0.mux.changed.subscribe();
         loop {
             {
@@ -254,7 +259,7 @@ impl Paths {
     }
 
     /// Whether the host answered over way `id`, once its handshake has ended either way.
-    pub(crate) async fn probed(&self, id: u16) -> bool {
+    pub(crate) async fn probed(&self, id: u64) -> bool {
         self.first_confirmed(&[id]).await.is_some()
     }
 
@@ -379,7 +384,7 @@ impl Paths {
 impl Shared {
     /// Takes each way `which` picks for unconfirmed and confirms it anew, `why` saying what for in the log.
     fn recheck(self: &Arc<Self>, why: &str, which: impl Fn(&Leg) -> bool) {
-        let picked: Vec<u16> = {
+        let picked: Vec<u64> = {
             let mut st = self.mux.lock();
             let legs = st.legs.iter_mut().filter(|leg| !leg.probing && which(leg));
             legs.map(|leg| {
@@ -394,23 +399,20 @@ impl Shared {
         picked.into_iter().for_each(|id| self.probe(id));
     }
 
-    /// Confirms way `id` by a handshake over it alone, at an address made up for the attempt. The handshake has done
-    /// its work once the host has answered, and closes: what is kept of it is the host's key.
-    fn probe(self: &Arc<Self>, id: u16) {
-        let address = {
+    /// Confirms way `id` by a handshake over it alone. The handshake has done its work once the host has answered, and
+    /// closes: what is kept of it is the host's key.
+    fn probe(self: &Arc<Self>, id: u64) {
+        {
             let mut st = self.mux.lock();
-            let (_, address) = st.issue();
             let Some(leg) = st.legs.iter_mut().find(|leg| leg.id == id && !leg.probing) else { return };
             leg.probing = true;
-            leg.address = address;
             leg.rtts.clear();
-            address
-        };
+        }
         self.mux.changed.send_modify(|count| *count += 1);
         let shared = Arc::clone(self);
         let began = Instant::now();
         tokio::spawn(async move {
-            let handshake = quic::handshake(shared.endpoint.clone(), address, shared.config.clone());
+            let handshake = quic::handshake(shared.endpoint.clone(), address(id), shared.config.clone());
             let outcome = tokio::time::timeout(PROBE_TIMEOUT, handshake).await.ok();
             let outcome = outcome.map(|answered| answered.map(quic::Handshake::into_key));
             let failed = {
@@ -483,7 +485,7 @@ async fn tend(shared: Weak<Shared>) {
             ways.iter().for_each(|way| way.send(&datagram));
         }
         if idle_since.elapsed() >= IDLE {
-            let costly: Vec<u16> =
+            let costly: Vec<u64> =
                 shared.mux.lock().legs.iter().filter(|leg| leg.way.upkeep()).map(|leg| leg.id).collect();
             costly.into_iter().for_each(|id| shared.mux.remove(id));
         }
@@ -492,13 +494,11 @@ async fn tend(shared: Weak<Shared>) {
 
 /// One way and how it stands.
 struct Leg {
-    id: u16,
+    id: u64,
     key: String,
     label: String,
     way: Arc<dyn Way>,
     saved: bool,
-    /// The address the handshake that confirms it goes to.
-    address: SocketAddr,
     probing: bool,
     confirmed: bool,
     /// Whether a host answered its last handshake with a key the paths don't accept.
@@ -552,7 +552,7 @@ pub(crate) fn clearly_faster(new: Duration, old: Duration) -> bool {
 /// The way a datagram takes, of the confirmed ways each with its kind and round trip. The direct kinds are one class
 /// and each other kind its own; the best class wins. Of its ways, one whose round trip is clearly longer than the
 /// fastest one's gives way, and of the rest the lower kind is taken, then `current`.
-fn pick(ways: impl Iterator<Item = (u16, PathKind, Duration)> + Clone, current: Option<u16>) -> Option<u16> {
+fn pick(ways: impl Iterator<Item = (u64, PathKind, Duration)> + Clone, current: Option<u64>) -> Option<u64> {
     let class = |kind: PathKind| match kind {
         PathKind::Direct | PathKind::Lan | PathKind::Punched => 0,
         kind => kind as u8,
@@ -575,15 +575,15 @@ impl Drop for Leg {
 }
 
 struct State {
-    issued: u16,
+    issued: u64,
     legs: Vec<Leg>,
     /// The way the connections' datagrams took last.
-    current: Option<u16>,
+    current: Option<u64>,
     kind: PathKind,
     /// The way a connection's handshake takes and when it last did: the host drops a handshake's datagrams from any
     /// other address, so one under way when a better way is confirmed stays where it began. Sessions, checks and feeds
     /// all connect the moment the first way is confirmed, which is just when a second one tends to be.
-    handshaking: Option<(u16, Instant)>,
+    handshaking: Option<(u64, Instant)>,
     /// The key of the host the confirmed ways lead to.
     key: Option<String>,
     watchers: Vec<PathUpdater>,
@@ -605,15 +605,15 @@ impl State {
         }
     }
 
-    /// A number no way or attempt had, and the address made up for it.
-    fn issue(&mut self) -> (u16, SocketAddr) {
+    /// A number no way had: a way keeps its own for as long as it is there, however often it is confirmed.
+    fn issue(&mut self) -> u64 {
         self.issued += 1;
-        (self.issued, SocketAddr::new(Ipv6Addr::new(0xfd50, 0x494e, 0, 0, 0, 0, 0, self.issued).into(), PORT))
+        self.issued
     }
 
     /// The way a datagram to `HOME` takes: the best confirmed one (see `pick`), or the one in use while none is
     /// confirmed. A way in use that stopped answering is confirmed anew.
-    fn route(&mut self, handshake: bool, stale: &mpsc::UnboundedSender<u16>) -> Option<Arc<dyn Way>> {
+    fn route(&mut self, handshake: bool, stale: &mpsc::UnboundedSender<u64>) -> Option<Arc<dyn Way>> {
         let now = Instant::now();
         let current = self.current;
         if let Some(leg) = self.legs.iter_mut().find(|leg| Some(leg.id) == current && leg.confirmed) {
@@ -662,7 +662,7 @@ struct Mux {
     inbound: InboundQueue,
     queue: mpsc::Sender<Inbound>,
     /// The ways that stopped answering, to be confirmed anew.
-    stale: mpsc::UnboundedSender<u16>,
+    stale: mpsc::UnboundedSender<u64>,
     /// What an echo's stamp counts from.
     epoch: Instant,
     /// Counts the ways that came, went, or began or ended a handshake.
@@ -688,7 +688,7 @@ impl Mux {
     /// A datagram that came by way `id`, as quinn is to see it. A way being confirmed gets its handshake's datagrams
     /// at its own address; everything else is the connections', at `HOME`. None for a way that is gone. An echo is
     /// none too: it times the way it came by.
-    fn inbound(&self, id: u16, payload: Bytes) -> Option<Inbound> {
+    fn inbound(&self, id: u64, payload: Bytes) -> Option<Inbound> {
         let mut st = self.lock();
         let leg = st.legs.iter_mut().find(|leg| leg.id == id)?;
         if let Some(sent) = echoed(&payload) {
@@ -699,7 +699,7 @@ impl Mux {
             return None;
         }
         let from = if leg.probing && is_handshake(&payload) {
-            leg.address
+            address(id)
         } else {
             leg.unanswered_since = Instant::now();
             HOME
@@ -707,7 +707,7 @@ impl Mux {
         Some(Inbound { payload, from, to: None })
     }
 
-    fn remove(&self, id: u16) {
+    fn remove(&self, id: u64) {
         let removed = {
             let mut st = self.lock();
             let at = st.legs.iter().position(|leg| leg.id == id);
@@ -744,7 +744,7 @@ impl AsyncUdpSocket for Mux {
             if transmit.destination == HOME {
                 st.route(is_handshake(transmit.contents), &self.stale)
             } else {
-                st.legs.iter().find(|leg| leg.address == transmit.destination).map(|leg| Arc::clone(&leg.way))
+                st.legs.iter().find(|leg| address(leg.id) == transmit.destination).map(|leg| Arc::clone(&leg.way))
             }
         };
         if let Some(way) = way {
@@ -891,9 +891,26 @@ mod tests {
         }
     }
 
+    /// A way is confirmed anew at its own address, also while its last handshake still closes, and takes no number for
+    /// it: only a way added takes one.
+    #[tokio::test]
+    async fn a_way_confirmed_anew_keeps_its_number() {
+        let (host, client) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let config = server_config(&host, AcceptedKeys::only([client.key()])).unwrap();
+        let listener = Listener::bind("127.0.0.1:0".parse().unwrap(), Arc::new(config)).await.unwrap();
+        let paths = Paths::new(client_config(&client, AcceptedKeys::only([host.key()])).unwrap()).unwrap();
+        paths.add_address(listener.local_addr(), "saved".into()).await.unwrap();
+        for _ in 0..20 {
+            paths.settled().await;
+            assert_eq!(paths.best(), Some(PathKind::Direct));
+            paths.0.recheck("asked again", |_| true);
+        }
+        assert_eq!(paths.0.mux.lock().issued, 1);
+    }
+
     #[test]
     fn a_way_is_taken_by_its_round_trip_within_its_class() {
-        let taken = |ways: [(u16, PathKind, u64); 2], current: u16| {
+        let taken = |ways: [(u64, PathKind, u64); 2], current: u64| {
             let timed = ways.into_iter().map(|(id, kind, rtt)| (id, kind, Duration::from_millis(rtt)));
             pick(timed, Some(current))
         };

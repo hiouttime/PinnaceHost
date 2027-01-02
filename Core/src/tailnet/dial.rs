@@ -49,15 +49,15 @@ impl TailnetNode {
     /// Adds each peer in `ips` to `paths`, and gives the first the host answers at. The ways it doesn't answer over
     /// leave `paths` by themselves.
     async fn join_first(self: &Arc<Self>, paths: &Paths, ips: &[IpAddr], label: &str) -> Option<IpAddr> {
-        let ways: Vec<(u16, IpAddr)> = ips.iter().filter_map(|ip| Some((self.add_way(paths, *ip, label)?, *ip))).collect();
-        let ids: Vec<u16> = ways.iter().map(|(id, _)| *id).collect();
+        let ways: Vec<(u64, IpAddr)> = ips.iter().filter_map(|ip| Some((self.add_way(paths, *ip, label)?, *ip))).collect();
+        let ids: Vec<u64> = ways.iter().map(|(id, _)| *id).collect();
         let confirmed = paths.first_confirmed(&ids).await?;
         ways.into_iter().find(|(id, _)| *id == confirmed).map(|(_, ip)| ip)
     }
 
     /// Adds the peer at `ip` to `paths` as a way; none when the Tailnet has no such peer, or this node no address of
     /// the peer's kind.
-    fn add_way(self: &Arc<Self>, paths: &Paths, ip: IpAddr, label: &str) -> Option<u16> {
+    fn add_way(self: &Arc<Self>, paths: &Paths, ip: IpAddr, label: &str) -> Option<u64> {
         let key = format!("tailnet {ip}");
         if let Some(id) = paths.again(&key) {
             return Some(id);
