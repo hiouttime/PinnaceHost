@@ -157,15 +157,14 @@ impl Session {
         }
     }
 
-    /// The lock screen takes the password only from the system service's process (`service`), which `hello` offers
-    /// `unlock` from; the screen unlocking is the answer, which the desktop tells. No prompt the phone is told of takes
-    /// a password: UAC's asks for a yes.
+    /// Types the password into the lock screen; the screen unlocking is the answer, which the desktop tells. No prompt
+    /// the phone is told of takes a password: UAC's asks for a yes.
     fn unlock(&self, target: UnlockTarget, password: String) {
         let reply = self.link.reply.clone();
         let user = self.pc.locked_user();
         match target {
             UnlockTarget::Prompt => reply.control(ControlResponse::AuthPrompt { prompt: None }),
-            UnlockTarget::Screen if user.is_some() && crate::system::is_agent() => {
+            UnlockTarget::Screen if user.is_some() => {
                 let (trust, key) = (Arc::clone(&self.pc.common.trust), self.link.key.clone());
                 tokio::spawn(async move {
                     if let Err(reason) = trust.check_unlock(&key, password).await {

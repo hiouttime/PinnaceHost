@@ -144,9 +144,7 @@ fn options() -> anyhow::Result<Options> {
                 );
                 std::process::exit(0);
             }
-            // Said where there is a console to read it, and the program opens all the same: one that only ended would look
-            // broken to whoever opened it, as from a shortcut, or by an update of a host from before it ran by the service.
-            other => eprintln!("unknown argument {other}; see --help"),
+            other => anyhow::bail!("unknown argument {other}; see --help"),
         }
     }
     Ok(options)
@@ -202,7 +200,7 @@ fn open() -> anyhow::Result<()> {
     // SAFETY: a plain call. The host runs as `SYSTEM`, which may otherwise not bring its panel to the front.
     let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     if system::set_event(ui::SHOW) {
-        // A host on its way out, as one just quit or one an update takes the place of, hears this and shows nothing.
+        // A host the person just quit hears this on its way out, and shows nothing.
         std::thread::sleep(Duration::from_secs(1));
         if system::has_event(ui::SHOW) {
             return Ok(());
@@ -219,14 +217,13 @@ fn open() -> anyhow::Result<()> {
 /// Runs the host as the system service started it: it serves devices, its icon in the tray, until the person quits it
 /// or the service ends it.
 fn serve(background: bool) -> anyhow::Result<()> {
-    system::set_agent();
     log_to("host");
     // The host the service ended, as it restarts or the console moves, may still be quitting.
-    if !first_instance(Duration::from_secs(10)) {
+    if !first_instance() {
         log::info!("Pinnace Host is running already");
         return Ok(());
     }
-    let (runtime, started) = start(PORT, true, system::PasswordCheck(system::is_login_password))?;
+    let (runtime, started) = start(PORT, system::PasswordCheck(system::is_login_password))?;
     let _entered = runtime.enter();
     updater::clean_up();
     Arc::clone(&started.host.updater).run();
@@ -285,11 +282,11 @@ fn see_physical_pixels() {
     }
 }
 
-/// Whether no other Pinnace Host runs in this session, which would hold the port, waiting up to `wait` for one to quit.
-fn first_instance(wait: Duration) -> bool {
+/// Whether no other Pinnace Host runs in this session, which would hold the port, waiting 10 seconds for one to quit.
+fn first_instance() -> bool {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
-    let until = Instant::now() + wait;
+    let until = Instant::now() + Duration::from_secs(10);
     loop {
         // SAFETY: the mutex is left open for the life of the process, which is the point; one the other host made is
         // closed again, or it would outlive that host.
@@ -311,7 +308,7 @@ fn first_instance(wait: Duration) -> bool {
 
 /// Starts the host, on the runtime it gives back: loads this PC's key and paired devices, which `password` lets
 /// another pair with, and starts listening on `port` and advertising.
-fn start(port: u16, patient: bool, password: system::PasswordCheck) -> anyhow::Result<(Runtime, Started)> {
+fn start(port: u16, password: system::PasswordCheck) -> anyhow::Result<(Runtime, Started)> {
     see_physical_pixels();
     // The virtual display adapter is enabled only while a phone streams; one left enabled, as by a host that was ended
     // mid-session, is disabled again.
@@ -324,13 +321,13 @@ fn start(port: u16, patient: bool, password: system::PasswordCheck) -> anyhow::R
         let key = identity.key().to_owned();
         let trust = Trust::load(Arc::new(system::Sealed), Arc::new(password));
         let computer_name = system::computer_name();
-        let host = Pc::new(key.clone(), Arc::clone(&trust), computer_name.clone(), system::user_name());
+        let host = Pc::new(key.clone(), Arc::clone(&trust), computer_name.clone());
         clipboard::watch({
             let hub = Arc::clone(&host.hub);
             move |text| hub.copied(text)
         });
         let mut answerer = None;
-        let listening = match bind(&identity, port, patient).await {
+        let listening = match bind(&identity, port).await {
             Ok(listener) => {
                 let port = listener.local_addr().port();
                 answerer = Some(listener.answerer());
@@ -350,13 +347,12 @@ fn start(port: u16, patient: bool, password: system::PasswordCheck) -> anyhow::R
     Ok((runtime, started))
 }
 
-/// Listens on `port`. A `patient` host waits for it, as the system service's does: the host it takes over from may
-/// still hold it.
-async fn bind(identity: &Identity, port: u16, patient: bool) -> Result<Listener, transport::Error> {
+/// Listens on `port`, waiting a minute for it: the host of the session the console moved from may still hold it.
+async fn bind(identity: &Identity, port: u16) -> Result<Listener, transport::Error> {
     let mut tries = 0;
     loop {
         match pinnace_host_common::listen(identity, port).await {
-            Err(error) if patient && tries < 30 => {
+            Err(error) if tries < 30 => {
                 tries += 1;
                 log::info!("Port {port} isn't free yet ({error}); trying again");
                 tokio::time::sleep(Duration::from_secs(2)).await;

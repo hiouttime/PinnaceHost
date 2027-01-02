@@ -1,6 +1,6 @@
-//! Checking a Windows Hello PIN. Windows has no call that takes one: only its own prompt does. So the system service's
-//! host starts this program again as the person signed in (`ask`), which has Windows ask for the PIN, types the PIN a
-//! device sent into that prompt, and takes the prompt's answer (`verify`).
+//! Checking a Windows Hello PIN. Windows has no call that takes one: only its own prompt does. So the host starts this
+//! program again as the person signed in (`ask`), which has Windows ask for the PIN, types the PIN a device sent into
+//! that prompt, and takes the prompt's answer (`verify`).
 //!
 //! The prompt also passes on a face or a fingerprint, which would let a wrong PIN through while the person sits at the
 //! PC, so a PC that can read either isn't asked this way.
@@ -45,13 +45,13 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Whether a device may pair with this PC's PIN, if it has one. Asked once: listing the readers may start a service.
 pub fn takes_pin() -> bool {
-    static TAKES: LazyLock<bool> = LazyLock::new(|| system::is_agent() && !reads_biometrics());
+    static TAKES: LazyLock<bool> = LazyLock::new(|| !reads_biometrics());
     *TAKES
 }
 
 /// Whether `pin` is the signed-in person's Windows Hello PIN; `None` where Windows can't be asked for the PIN alone.
-/// Every wrong one counts toward Windows' own limit on wrong PINs. Only for the system service's host, with the screen
-/// unlocked: Windows lets no lesser program type into the prompt. Takes some seconds.
+/// Every wrong one counts toward Windows' own limit on wrong PINs. Only with the screen unlocked. Windows lets no
+/// program below `SYSTEM` type into the prompt. Takes some seconds.
 pub fn verify(pin: &str) -> Option<bool> {
     crate::input_desktop::follow();
     if prompt().is_some() {
@@ -60,7 +60,7 @@ pub fn verify(pin: &str) -> Option<bool> {
     }
     let started = std::env::current_exe().map_err(windows::core::Error::from).and_then(|program| {
         let command = format!("\"{}\" {HELLO}", program.display());
-        system::start_as(*system::console_user()?, &program, &command, PROCESS_CREATION_FLAGS(0), None)
+        system::start_as(*system::person()?, &program, &command, PROCESS_CREATION_FLAGS(0), None)
     });
     let asking = match started {
         Ok(asking) => asking,

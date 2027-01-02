@@ -563,18 +563,16 @@ pub fn icon_png(path: &str) -> Option<Vec<u8>> {
 /// Store app's logo in one colour for the theme of the moment, dark on a PC set to light. So a picture without
 /// colour, and with nothing lighter than mid-grey, becomes its negative, which is how the dark theme has it.
 fn lighten_dark_logo(bgra: &mut [u8]) {
-    let mut drawn = bgra.chunks(4).filter(|pixel| pixel[3] != 0).peekable();
-    let is_dark_logo = drawn.peek().is_some()
-        && drawn.all(|pixel| {
-            let &[blue, green, red, alpha] = pixel else { return false };
-            let (lightest, darkest) = (blue.max(green).max(red), blue.min(green).min(red));
-            // Premultiplied: a colour is at most its alpha.
-            u16::from(lightest) * 2 < u16::from(alpha) && u16::from(lightest - darkest) * 16 <= u16::from(alpha)
-        });
-    if is_dark_logo {
+    // Premultiplied: a colour is at most its alpha, and nothing where the picture is clear.
+    let is_dark_grey = |pixel: &[u8]| {
+        let [blue, green, red, alpha] = [0, 1, 2, 3].map(|at| u16::from(pixel[at]));
+        let (lightest, darkest) = (blue.max(green).max(red), blue.min(green).min(red));
+        lightest * 2 <= alpha && (lightest - darkest) * 16 <= alpha
+    };
+    if bgra.chunks(4).all(is_dark_grey) {
         for pixel in bgra.chunks_mut(4) {
             let alpha = pixel[3];
-            pixel[..3].iter_mut().for_each(|color| *color = alpha.saturating_sub(*color));
+            pixel[..3].iter_mut().for_each(|color| *color = alpha - *color);
         }
     }
 }

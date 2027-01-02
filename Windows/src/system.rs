@@ -15,14 +15,12 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
-use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
 use windows::Win32::Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
 use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
 use windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
-use windows::Win32::System::WindowsProgramming::GetUserNameW;
 use windows::core::{BSTR, HSTRING, Interface, Owned, PCWSTR, PWSTR};
 
 /// `%APPDATA%\Pinnace`, made if missing.
@@ -48,11 +46,9 @@ fn roaming_app_data() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The roaming application data of the person using the PC: for the system service's process, the user signed in at the
-/// console, whose folder it isn't `roaming_app_data`'s.
+/// The roaming application data of the person using the PC, where `roaming_app_data` is `SYSTEM`'s to the host.
 pub fn user_app_data() -> Option<PathBuf> {
-    let user = if is_agent() { Some(console_user().ok()?) } else { None };
-    known_folder(&FOLDERID_RoamingAppData, user.as_deref().copied())
+    known_folder(&FOLDERID_RoamingAppData, Some(*person().ok()?))
 }
 
 pub fn windows_folder() -> PathBuf {
@@ -91,8 +87,7 @@ pub fn registry_text(key: &str, name: &str) -> Option<String> {
     }
 }
 
-/// Whether this process runs as an administrator, as the system service's host does: what it installs, Windows asks
-/// no one to approve.
+/// Whether this process runs as an administrator, as the host does: what it installs, Windows asks no one to approve.
 pub fn is_elevated() -> bool {
     // SAFETY: a plain query.
     unsafe { windows::Win32::UI::Shell::IsUserAnAdmin() }.as_bool()
@@ -194,18 +189,6 @@ pub fn has_event(name: PCWSTR) -> bool {
     }
 }
 
-/// Whether this process is the one the system service starts (`--agent`): running as `SYSTEM` in the console's
-/// session, for the user signed in there.
-static AGENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn set_agent() {
-    AGENT.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-pub fn is_agent() -> bool {
-    AGENT.load(std::sync::atomic::Ordering::SeqCst)
-}
-
 /// Mixed into every seal, so a blob another app sealed for this user doesn't open as one of ours.
 const ENTROPY: &[u8] = b"pinnace-host-windows-v1";
 
@@ -302,42 +285,15 @@ pub fn computer_name() -> String {
     }
 }
 
-/// The signed-in user's account name, which their login password goes with. For the system service's process, the
-/// user signed in at the console, if any.
+/// The account name of the person signed in to this session, which their login password goes with; empty while no one
+/// is.
 pub fn user_name() -> String {
-    if is_agent() {
-        return session_account().map(|(_, user)| user).unwrap_or_default();
-    }
-    let mut buffer = [0u16; 257];
-    let mut size = buffer.len() as u32;
-    // SAFETY: `buffer` holds `size` units.
-    match unsafe { GetUserNameW(Some(PWSTR(buffer.as_mut_ptr())), &mut size) } {
-        Ok(()) => wide_to_string(&buffer),
-        Err(_) => std::env::var("USERNAME").unwrap_or_default(),
-    }
+    account().1
 }
 
-/// The signed-in account as `DOMAIN\user`: the computer's name for a local account (a Microsoft account included),
-/// the domain's for a domain account, so its password is checked where it lives.
+/// The account of the person signed in to this session: the computer's name for a local account (a Microsoft account
+/// included), the domain's for a domain account, so its password is checked where it lives, and its own name.
 fn account() -> (String, String) {
-    if is_agent() {
-        return session_account().unwrap_or_default();
-    }
-    let mut buffer = [0u16; 512];
-    let mut size = buffer.len() as u32;
-    // SAFETY: `buffer` holds `size` units.
-    let named = unsafe { GetUserNameExW(NameSamCompatible, Some(PWSTR(buffer.as_mut_ptr())), &mut size) };
-    if named {
-        let full = wide_to_string(&buffer[..size as usize]);
-        if let Some((domain, user)) = full.split_once('\\') {
-            return (domain.to_owned(), user.to_owned());
-        }
-    }
-    (".".to_owned(), user_name())
-}
-
-/// The domain (the computer's name for a local account) and name of the user signed in to this process's session.
-fn session_account() -> Option<(String, String)> {
     use windows::Win32::System::RemoteDesktop::{
         WTS_CURRENT_SESSION, WTS_INFO_CLASS, WTSDomainName, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
     };
@@ -349,16 +305,16 @@ fn session_account() -> Option<(String, String)> {
             WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, class, &mut buffer, &mut bytes).ok()?;
             let text = buffer.to_string().ok();
             WTSFreeMemory(buffer.0.cast());
-            text.filter(|text| !text.is_empty())
+            text
         }
     };
-    Some((query(WTSDomainName)?, query(WTSUserName)?))
+    (query(WTSDomainName).unwrap_or_default(), query(WTSUserName).unwrap_or_default())
 }
 
 /// Opens `target` (an app, a page or a file) for the user, by asking the shell to. Explorer runs as the person signed
-/// in, whoever this process runs as, so what it opens is theirs also when the host is the system service's, which is
-/// `SYSTEM`. The shell's own object is asked, the one behind the desktop, as Microsoft's "Execute in Explorer" sample
-/// does: starting `explorer.exe` with `target` opens it too, but only the first 259 characters of it, a path's length.
+/// in, so what it opens is theirs, where what the host itself started would be `SYSTEM`'s. The shell's own object is
+/// asked, the one behind the desktop, as Microsoft's "Execute in Explorer" sample does: starting `explorer.exe` with
+/// `target` opens it too, but only the first 259 characters of it, a path's length.
 pub fn open_for_user(target: &str) -> Result<(), String> {
     use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch, IServiceProvider};
     use windows::Win32::System::Variant::VARIANT;
@@ -383,35 +339,39 @@ pub fn open_for_user(target: &str) -> Result<(), String> {
     open().map_err(|error| error.message())
 }
 
-/// The user signed in to this process's session, which only `SYSTEM` may ask for.
-pub fn console_user() -> windows::core::Result<Owned<HANDLE>> {
+/// The person signed in to this process's session, which only `SYSTEM`, as the host runs, may ask for.
+pub fn person() -> windows::core::Result<Owned<HANDLE>> {
     use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
     use windows::Win32::System::Threading::GetCurrentProcessId;
+    let mut token = HANDLE::default();
     // SAFETY: the token the call gives is closed as it drops.
     unsafe {
         let mut session = 0u32;
         ProcessIdToSessionId(GetCurrentProcessId(), &mut session)?;
-        let mut token = HANDLE::default();
-        WTSQueryUserToken(session, &mut token)?;
+        let asked = WTSQueryUserToken(session, &mut token);
+        // A test's host is run by that person.
+        #[cfg(any(test, feature = "probe"))]
+        let asked = asked.or_else(|_| {
+            use windows::Win32::Security::TOKEN_ALL_ACCESS;
+            use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut token)
+        });
+        asked?;
         Ok(Owned::new(token))
     }
 }
 
-/// The registry of the person using the PC, which isn't `HKEY_CURRENT_USER` to the service's host.
+/// The registry of the person using the PC, where `HKEY_CURRENT_USER` is `SYSTEM`'s to the host.
 pub fn user_registry() -> windows::core::Result<Owned<HKEY>> {
     use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
     use windows::Win32::System::Registry::{KEY_QUERY_VALUE, KEY_SET_VALUE, RegOpenCurrentUser};
-    let user = if is_agent() { Some(console_user()?) } else { None };
+    let person = person()?;
     let mut key = HKEY::default();
     // SAFETY: the thread is the user only for the call that opens their registry; the key is closed as it drops.
     unsafe {
-        if let Some(user) = &user {
-            ImpersonateLoggedOnUser(**user)?;
-        }
+        ImpersonateLoggedOnUser(*person)?;
         let opened = RegOpenCurrentUser((KEY_QUERY_VALUE | KEY_SET_VALUE).0, &mut key).ok();
-        if user.is_some() {
-            RevertToSelf()?;
-        }
+        RevertToSelf()?;
         opened?;
         Ok(Owned::new(key))
     }
@@ -475,15 +435,15 @@ pub fn start_as(
 ///
 /// The empty one is the password of an account that has none (`login_method`).
 ///
-/// One of digits alone is taken for the user's Windows Hello PIN where Windows can be asked for that (`hello`), as
-/// the system service's host can with the screen unlocked.
+/// One of digits alone is taken for the user's Windows Hello PIN where Windows can be asked for that (`hello`), as it
+/// can with the screen unlocked.
 ///
 /// Slow (it asks the security subsystem, or shows a prompt), so it runs off the async threads.
 pub fn is_login_password(password: &str) -> bool {
     if password.is_empty() {
         return login_method() == UnlockMethod::Nothing;
     }
-    let may_be_pin = is_agent() && !screen_locked() && password.bytes().all(|byte| byte.is_ascii_digit());
+    let may_be_pin = !screen_locked() && password.bytes().all(|byte| byte.is_ascii_digit());
     may_be_pin.then(|| crate::hello::verify(password)).flatten().unwrap_or_else(|| logon(password).is_ok())
 }
 
@@ -500,7 +460,7 @@ pub fn login_method() -> UnlockMethod {
         return UnlockMethod::Password;
     }
     let domain = &account.0;
-    let local = domain == "." || std::env::var("COMPUTERNAME").is_ok_and(|name| name.eq_ignore_ascii_case(domain));
+    let local = std::env::var("COMPUTERNAME").is_ok_and(|name| name.eq_ignore_ascii_case(domain));
     let refused_as_empty = |error: windows::core::Error| error.code() == ERROR_ACCOUNT_RESTRICTION.to_hresult();
     if local && logon("").map_or_else(refused_as_empty, |()| true) {
         return UnlockMethod::Nothing;
@@ -614,9 +574,8 @@ mod tests {
     }
 
     #[test]
-    fn names_are_known() {
+    fn the_computer_has_a_name() {
         assert!(!computer_name().is_empty());
-        assert!(!user_name().is_empty());
     }
 
     /// Ignored by default: it is a real failed sign-in, which counts toward this account's lockout.

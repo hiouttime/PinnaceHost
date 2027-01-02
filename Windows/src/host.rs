@@ -22,29 +22,30 @@ use crate::updater::Updater;
 pub struct Pc {
     pub common: Common,
     pub computer_name: String,
-    user_name: String,
     /// The stage every session shows, and who operates the PC.
     pub hub: Arc<Hub>,
     pub updater: Arc<Updater>,
 }
 
 impl Pc {
-    pub fn new(key: String, trust: Arc<Trust>, computer_name: String, user_name: String) -> Arc<Self> {
+    pub fn new(key: String, trust: Arc<Trust>, computer_name: String) -> Arc<Self> {
         let hub = Hub::new();
         Arc::new(Pc {
             updater: Updater::new(Arc::clone(&hub), Arc::clone(&trust)),
             common: Common::new(key, trust, Arc::new(DefaultAgentPlatform)),
             computer_name,
-            user_name,
             hub,
         })
     }
 
-    /// Whose login password the PC takes. The system service's host serves whoever is signed in at the console, which
-    /// changes as people sign in and out.
+    /// Whose login password the PC takes: whoever is signed in at the console, which changes as people sign in and out.
     pub fn signed_in_user(&self) -> HostUser {
-        let name = if system::is_agent() { system::user_name() } else { self.user_name.clone() };
-        HostUser { name, picture: None, computer_name: self.computer_name.clone(), method: system::login_method() }
+        HostUser {
+            name: system::user_name(),
+            picture: None,
+            computer_name: self.computer_name.clone(),
+            method: system::login_method(),
+        }
     }
 
     pub fn locked_user(&self) -> Option<HostUser> {
@@ -134,14 +135,16 @@ impl Surroundings for Pc {
     }
 }
 
-/// What this host offers in `hello`: unlocking the screen only from the system service's process, which alone reaches
-/// the lock screen, the microphone only while there is a virtual USB controller to plug it into, and the camera only
-/// where the installer registered what shows it.
+/// What this host offers in `hello`: the microphone only while there is a virtual USB controller to plug it into, and the
+/// camera only where the installer registered what shows it.
 fn features() -> Vec<HostFeature> {
-    let mut features = vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TextInput, HostFeature::Audio];
-    if system::is_agent() {
-        features.push(HostFeature::Unlock);
-    }
+    let mut features = vec![
+        HostFeature::Launcher,
+        HostFeature::MenuBar,
+        HostFeature::TextInput,
+        HostFeature::Audio,
+        HostFeature::Unlock,
+    ];
     if crate::microphone::is_installed() {
         features.push(HostFeature::Microphone);
     }

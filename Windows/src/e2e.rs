@@ -101,7 +101,7 @@ async fn start_host() -> (Arc<Pc>, Arc<Trust>, String, u16) {
     let identity = pinnace_core::identity::Identity::generate().unwrap();
     let key = identity.key().to_owned();
     let trust = Trust::load(Arc::new(Nowhere), Arc::new(PasswordCheck(|password| password == PASSWORD)));
-    let host = Pc::new(key.clone(), Arc::clone(&trust), "Test PC".into(), "tester".into());
+    let host = Pc::new(key.clone(), Arc::clone(&trust), "Test PC".into());
     let listener = pinnace_host_common::listen(&identity, 0).await.unwrap();
     let port = listener.local_addr().port();
     tokio::spawn(pinnace_host_common::serve(Arc::clone(&host), listener));

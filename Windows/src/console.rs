@@ -73,7 +73,7 @@ pub fn run(mut arguments: impl Iterator<Item = String>) -> anyhow::Result<()> {
         }
         None => system::PasswordCheck(system::is_login_password),
     };
-    let (runtime, started) = crate::start(port, false, password)?;
+    let (runtime, started) = crate::start(port, password)?;
     let port = started.listening.clone().map_err(|error| anyhow::anyhow!(error))?;
     runtime.block_on(async {
         tokio::spawn(show_pairing(Arc::clone(&started.trust)));

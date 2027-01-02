@@ -1,7 +1,6 @@
 //! Start's apps, and the icons the shell draws for them and for everything else that opens. Windows lists the apps to
-//! the person signed in alone: `SYSTEM` finds none, not even in that person's name. So the system service's host starts
-//! this program again as them (`serve`) and asks that run, through pipes; a test's host, run by that person from a
-//! console, asks the shell itself.
+//! the person signed in alone: `SYSTEM` finds none, not even in that person's name. So the host starts this program
+//! again as them (`serve`) and asks that run, through pipes.
 
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write, pipe};
 use std::sync::{Mutex, PoisonError};
@@ -29,16 +28,13 @@ pub fn find(path: &str) -> Option<StartApp> {
     LISTED.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(app, _)| app.path == path).cloned()
 }
 
-/// Who draws the icons: the run of this program as the person signed in, by its pipes, or this process itself.
+/// Who draws the icons: the run of this program as the person signed in, by its pipes, or, with none, this process
+/// itself.
 pub struct Icons(Option<(PipeWriter, BufReader<PipeReader>)>);
 
 /// Every app in Start, sorted by name, and who draws their icons. Call on a thread with COM.
 pub fn list() -> (Vec<LauncherApp>, Icons) {
-    let answer = match system::is_agent() {
-        true => ask_person(),
-        false => launcher::apps().map(|apps| (apps, Icons(None))).map_err(Into::into),
-    };
-    let (apps, icons) = answer.unwrap_or_else(|error| {
+    let (apps, icons) = ask_person().unwrap_or_else(|error| {
         log::warn!("Start's apps can't be listed: {error}");
         (vec![], Icons(None))
     });
@@ -53,7 +49,7 @@ fn ask_person() -> anyhow::Result<(Vec<StartApp>, Icons)> {
     let program = std::env::current_exe()?;
     let command = format!("\"{}\" {APPS}", program.display());
     let pipes = Some((&their_paths, &their_answers));
-    system::start_as(*system::console_user()?, &program, &command, PROCESS_CREATION_FLAGS(0), pipes)?;
+    system::start_as(*system::person()?, &program, &command, PROCESS_CREATION_FLAGS(0), pipes)?;
     // Theirs alone from here on, so that reading ends when that run does.
     drop((their_paths, their_answers));
     let mut answers = BufReader::new(answers);
@@ -76,8 +72,8 @@ impl Icons {
     }
 }
 
-/// Answers the system service's host as the person signed in: the apps as a line of JSON, then for each line it sends,
-/// a path, the icon as PNG after its length, 0 for none. Ends when that host closes its pipe.
+/// Answers the host as the person signed in: the apps as a line of JSON, then for each line it sends, a path, the icon
+/// as PNG after its length, 0 for none. Ends when that host closes its pipe.
 pub fn serve() -> anyhow::Result<()> {
     let _com = Com::single_threaded();
     let mut answers = std::io::stdout().lock();

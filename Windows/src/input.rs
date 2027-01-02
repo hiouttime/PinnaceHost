@@ -446,7 +446,7 @@ impl Keys {
 /// Ctrl, which lifts the lock screen's picture to show the field without typing into it, then, once it shows, the
 /// password a character at a time. The field takes the PIN or the account's password, whichever Windows asks for.
 /// An account without a password has a button in the field's place, which the Enter presses.
-/// Only the system service's process can reach the lock screen (`input_desktop`), on a thread that ends with it.
+/// Only `SYSTEM` can reach the lock screen (`input_desktop`), on a thread that ends with it.
 pub fn type_into_lock_screen(mut password: String) -> bool {
     send(&[key(VK_LCONTROL, true), key(VK_LCONTROL, false)]);
     std::thread::sleep(Duration::from_millis(900));
