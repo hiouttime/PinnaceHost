@@ -21,14 +21,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_TAB, VK_UP, VkKeyScanW,
 };
 use windows::Win32::Foundation::POINT;
-use windows::Win32::System::Registry::{RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 use windows::core::w;
 
 use crate::capture::Stage;
-use crate::system::{screen_locked, user_registry};
+use crate::system::{screen_locked, user_setting};
 
 /// Wheel units per point scrolled: a notch is 120, and scrolls about 60 points.
 const WHEEL_PER_POINT: f64 = 2.0;
@@ -273,14 +272,7 @@ impl Pointer {
 /// Whether the person using the PC has the wheel's direction reversed in Windows' settings. Windows then reverses
 /// `SendInput`'s wheel too, and has no public call that tells.
 fn wheel_reversed() -> bool {
-    let Ok(user) = user_registry() else { return false };
-    let mut reversed = 0u32;
-    let mut size = size_of::<u32>() as u32;
-    let (key, name) = (w!(r"Control Panel\Mouse"), w!("ReverseMouseWheelDirection"));
-    let into = Some((&raw mut reversed).cast());
-    // SAFETY: at most `size` bytes are written into a value that large.
-    let read = unsafe { RegGetValueW(*user, key, name, RRF_RT_REG_DWORD, None, into, Some(&mut size)) };
-    read.is_ok() && reversed != 0
+    user_setting(w!(r"Control Panel\Mouse"), w!("ReverseMouseWheelDirection")).is_some_and(|reversed| reversed != 0)
 }
 
 /// Keys by X11 keysym (section 8), with modifiers held across them.

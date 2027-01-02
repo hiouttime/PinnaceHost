@@ -19,6 +19,7 @@ use pinnace_protocol::nat::NatKind;
 use pinnace_protocol::trust::pairing_code_interval;
 use pinnace_host_common::{CloudflareAccess, Connections, Service, TailnetAccess, TailnetPhase, Trust};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use slint::language::ColorScheme;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, PhysicalPosition, PhysicalSize, Rgba8Pixel,
@@ -42,7 +43,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, FindWindowExW, GetIconInfo, ICONINFO, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible, SW_HIDE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, STYLESTRUCT,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_STYLECHANGING, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_SETTINGCHANGE, WM_STYLECHANGING, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
     WS_SYSMENU, WS_THICKFRAME, ChangeWindowMessageFilterEx, MSGFLT_ALLOW,
 };
 use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
@@ -564,6 +565,20 @@ fn refresh(app: &App) {
     }
 }
 
+/// Has the panel and the guide in the colours the person has apps in, light or dark: what Slint itself reads is
+/// `SYSTEM`'s, always light. Done as either opens, and as Windows says that its settings changed (`panel_messages`).
+fn follow_theme(app: &App) {
+    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let scheme = match crate::system::user_setting(key, w!("AppsUseLightTheme")) {
+        Some(0) => ColorScheme::Dark,
+        _ => ColorScheme::Light,
+    };
+    app.ui.global::<Palette>().set_color_scheme(scheme);
+    if let Some(guide) = app.guide.borrow().as_ref() {
+        guide.global::<Palette>().set_color_scheme(scheme);
+    }
+}
+
 /// Brings what shows up to date as it changes while the panel or the guide is on screen, until neither is.
 fn keep_fresh(app: &App) {
     if app.ticker.running() {
@@ -833,6 +848,7 @@ fn open(app: &App) {
     probe_nat(app);
     *app.hidden.borrow_mut() = advertise::hidden();
     app.looked_at.set(None);
+    follow_theme(app);
     refresh(app);
     keep_fresh(app);
     let Some(window) = app.window.get() else { return };
@@ -1004,8 +1020,9 @@ fn overflow_at(point: POINT) -> Option<RECT> {
 /// The styles that make DWM draw caption buttons or a resizing frame: a flyout has none.
 const NO_FRAME: u32 = WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0 | WS_THICKFRAME.0;
 
-/// Keeps the frame's styles off the window, as winit puts its own styles back now and then.
-unsafe extern "system" fn keep_off_frame(
+/// Keeps the frame's styles off the panel's window, as winit puts its own styles back now and then, and hears for all
+/// of the host's windows that Windows' settings changed: this one is there, hidden or not, as long as the host runs.
+unsafe extern "system" fn panel_messages(
     window: HWND,
     message: u32,
     wparam: WPARAM,
@@ -1018,6 +1035,9 @@ unsafe extern "system" fn keep_off_frame(
         let change = unsafe { &mut *(lparam.0 as *mut STYLESTRUCT) };
         change.styleNew &= !NO_FRAME;
     }
+    if message == WM_SETTINGCHANGE {
+        with_app(follow_theme);
+    }
     // SAFETY: the message as it came, to the window procedure under this one.
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
@@ -1026,7 +1046,7 @@ unsafe extern "system" fn keep_off_frame(
 fn make_plain(window: HWND) {
     // SAFETY: styles and attributes of this process's own window, on its own thread, each value living for its call.
     unsafe {
-        let _ = SetWindowSubclass(window, Some(keep_off_frame), 1, 0);
+        let _ = SetWindowSubclass(window, Some(panel_messages), 1, 0);
         let style = GetWindowLongPtrW(window, GWL_STYLE);
         SetWindowLongPtrW(window, GWL_STYLE, style & !(NO_FRAME as isize));
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
@@ -1101,6 +1121,7 @@ fn open_guide(app: &App) {
         CloseRequestResponse::HideWindow
     });
     *app.guide.borrow_mut() = Some(guide.clone_strong());
+    follow_theme(app);
     refresh(app);
     keep_fresh(app);
     if let Err(error) = guide.show() {

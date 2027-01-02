@@ -377,6 +377,18 @@ pub fn user_registry() -> windows::core::Result<Owned<HKEY>> {
     }
 }
 
+/// A number Windows keeps in the registry of the person using the PC, as its settings are.
+pub fn user_setting(key: PCWSTR, name: PCWSTR) -> Option<u32> {
+    use windows::Win32::System::Registry::RRF_RT_REG_DWORD;
+    let user = user_registry().ok()?;
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let into = Some((&raw mut value).cast());
+    // SAFETY: at most `size` bytes are written into a value that large.
+    unsafe { RegGetValueW(*user, key, name, RRF_RT_REG_DWORD, None, into, Some(&mut size)) }.ok().ok()?;
+    Some(value)
+}
+
 /// Starts `program` with the command line `command` as `token`'s user, on the desktop of the token's session and with
 /// that user's environment, and gives its process. It reads the first of `pipes` as its standard input and writes the
 /// second as its output.
