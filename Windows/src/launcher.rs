@@ -545,7 +545,7 @@ pub fn bitmap_pixels(dc: HDC, bitmap: HBITMAP) -> Option<(i32, i32, Vec<u8>)> {
 /// The icon of whatever `path` opens, 160 px square, as PNG.
 pub fn icon_png(path: &str) -> Option<Vec<u8>> {
     // SAFETY: COM and GDI calls; the bitmap and the DC made here are released on every path.
-    let (width, height, bgra) = unsafe {
+    let (width, height, mut bgra) = unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&wide(path), None).ok()?;
         let factory: IShellItemImageFactory = item.cast().ok()?;
         let bitmap = factory.GetImage(SIZE { cx: ICON, cy: ICON }, SIIGBF_ICONONLY).ok()?;
@@ -555,7 +555,28 @@ pub fn icon_png(path: &str) -> Option<Vec<u8>> {
         let _ = DeleteObject(bitmap.into());
         pixels?
     };
+    lighten_dark_logo(&mut bgra);
     png(width as u32, height as u32, &bgra)
+}
+
+/// A device shows icons on black and keeps each one, whatever the PC's theme is or becomes. But the shell draws a
+/// Store app's logo in one colour for the theme of the moment, dark on a PC set to light. So a picture without
+/// colour, and with nothing lighter than mid-grey, becomes its negative, which is how the dark theme has it.
+fn lighten_dark_logo(bgra: &mut [u8]) {
+    let mut drawn = bgra.chunks(4).filter(|pixel| pixel[3] != 0).peekable();
+    let is_dark_logo = drawn.peek().is_some()
+        && drawn.all(|pixel| {
+            let &[blue, green, red, alpha] = pixel else { return false };
+            let (lightest, darkest) = (blue.max(green).max(red), blue.min(green).min(red));
+            // Premultiplied: a colour is at most its alpha.
+            u16::from(lightest) * 2 < u16::from(alpha) && u16::from(lightest - darkest) * 16 <= u16::from(alpha)
+        });
+    if is_dark_logo {
+        for pixel in bgra.chunks_mut(4) {
+            let alpha = pixel[3];
+            pixel[..3].iter_mut().for_each(|color| *color = alpha.saturating_sub(*color));
+        }
+    }
 }
 
 /// Premultiplied BGRA, as the shell draws, to a PNG. A picture with no alpha at all is opaque.
@@ -695,6 +716,24 @@ mod tests {
         let mut pixel = vec![0; reader.output_buffer_size()];
         reader.next_frame(&mut pixel).unwrap();
         assert_eq!(pixel, [32, 64, 128, 128]);
+    }
+
+    #[test]
+    fn a_logo_drawn_dark_for_the_light_theme_comes_out_light() {
+        // Premultiplied BGRA: nothing, black at full and at half strength, then dark grey.
+        let mut logo = [0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 128, 40, 40, 40, 255];
+        lighten_dark_logo(&mut logo);
+        assert_eq!(logo, [0, 0, 0, 0, 255, 255, 255, 255, 128, 128, 128, 128, 215, 215, 215, 255]);
+
+        let kept = |pixels: &[u8]| {
+            let mut drawn = pixels.to_vec();
+            lighten_dark_logo(&mut drawn);
+            assert_eq!(drawn, pixels);
+        };
+        kept(&[0, 0, 0, 255, 255, 255, 255, 255]); // A white mark on a black tile shows as it is.
+        kept(&[96, 16, 0, 255, 0, 0, 0, 80]); // A dark blue one has a colour, whatever its shadow.
+        kept(&[200, 200, 200, 255]); // A light one is the dark theme's already.
+        kept(&[0, 0, 0, 0, 0, 0, 0, 0]); // A picture with no alpha at all is opaque, not a logo.
     }
 
     /// Needs the PC's desktop, so it runs only when asked: `cargo test -- --ignored`.
