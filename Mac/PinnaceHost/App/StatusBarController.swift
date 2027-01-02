@@ -30,9 +30,11 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
   private let popover = NSPopover()
   private var outsideClickMonitor: Any?
   private var pollTask: Task<Void, Never>?
+  /// From the panel being asked for until it closes.
+  private var wantsPanel = false
   /// Keeps the status item out of the menu bar, except while its panel is open.
   var hidesItem: Bool {
-    didSet { statusItem.isVisible = !hidesItem || popover.isShown }
+    didSet { statusItem.isVisible = !hidesItem || wantsPanel }
   }
 
   init(model: HostModel, permissions: HostPermissions, updater: HostUpdater, hidesItem: Bool) {
@@ -57,6 +59,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
       button.target = self
       button.action = #selector(togglePopover(_:))
     }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(windowMoved(_:)), name: NSWindow.didMoveNotification, object: nil
+    )
     observeStatus()
   }
 
@@ -71,20 +76,25 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
   /// Opens the panel under the status item, as a click on it does. A hidden item shows for as long as its panel does.
   func showPanel() {
-    guard !popover.isShown, let button = statusItem.button else { return }
-    Task {
-      if !statusItem.isVisible {
-        statusItem.isVisible = true
-        // It reaches its place in the menu bar in several steps, done within 60 ms, and a popover opened earlier fails or
-        // stays where the item was.
-        try? await Task.sleep(for: .milliseconds(200))
-      }
-      popover.animates = true
-      NSApp.activate()
-      popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-      popover.contentViewController?.view.window?.makeKey()
-      installOutsideClickMonitor()
-    }
+    guard !popover.isShown else { return }
+    wantsPanel = true
+    statusItem.isVisible = true
+    popover.animates = true
+    NSApp.activate()
+    placePanel()
+    installOutsideClickMonitor()
+  }
+
+  /// A status item just made or shown reaches its place in the menu bar in several moves. Until then a popover doesn't
+  /// open, or stays where the item was, so the panel goes along with each.
+  @objc private func windowMoved(_ notification: Notification) {
+    guard wantsPanel, notification.object as? NSWindow === statusItem.button?.window else { return }
+    placePanel()
+  }
+
+  private func placePanel() {
+    guard let button = statusItem.button else { return }
+    popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
   }
 
   func popoverWillShow(_ notification: Notification) {
@@ -109,6 +119,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
   }
 
   func popoverDidShow(_ notification: Notification) {
+    popover.contentViewController?.view.window?.makeKey()
     // Let SwiftUI drive in-place accordion/tab resizing directly without competing AppKit window animations.
     popover.animates = false
   }
@@ -116,6 +127,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
   func popoverDidClose(_ notification: Notification) {
     pollTask?.cancel()
     pollTask = nil
+    wantsPanel = false
     panelState.isShown = false
     popover.animates = true
     statusItem.isVisible = !hidesItem

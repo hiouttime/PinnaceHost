@@ -8,6 +8,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
   static var beforeQuit: (() -> Task<Void, Never>?)?
   static let remoteControlKey = "remoteControlEnabled"
   static let hidesIconKey = "hidesMenuBarIcon"
+  private static let lastVersionKey = "lastVersion"
 
   /// Schedules `terminate:` on the run loop so a caller inside a `@MainActor` `Task` or dispatch block doesn't wedge
   /// the main queue while `applicationShouldTerminate` waits for `beforeQuit`.
@@ -35,6 +36,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     updater.start()
     // An update puts back a bundle without the flag, so an enabled app sets it again at each launch.
     if UserDefaults.standard.bool(forKey: Self.remoteControlKey) { hideFromApplications(true) }
+    showPanelAfterUpdate()
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -84,6 +86,14 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
       sender.reply(toApplicationShouldTerminate: true)
     }
     return .terminateLater
+  }
+
+  /// Opens the panel at the first launch of another version, for the person to see that the app is back, whether the
+  /// updater or they put it there.
+  private func showPanelAfterUpdate() {
+    let last = UserDefaults.standard.string(forKey: Self.lastVersionKey)
+    UserDefaults.standard.set(HostUpdater.currentVersion, forKey: Self.lastVersionKey)
+    if let last, last != HostUpdater.currentVersion { statusBar?.showPanel() }
   }
 
   private func setRemoteControl(_ on: Bool, hidesIcon: Bool) {
