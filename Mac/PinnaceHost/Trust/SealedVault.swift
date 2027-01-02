@@ -43,8 +43,8 @@ nonisolated final class SealedVault: HostVault {
     if status == errSecSuccess, let data = found as? Data { return SymmetricKey(data: data) }
     // Only a key that isn't there is made anew: one the keychain holds but won't give now still seals the files.
     guard status == errSecItemNotFound else { return nil }
-    let fresh = Pairing.random()
-    guard SecItemAdd(item.merging([kSecValueData: fresh]) { $1 } as CFDictionary, nil) == errSecSuccess else { return nil }
-    return SymmetricKey(data: fresh)
+    let fresh = SymmetricKey(size: .bits256)
+    let bytes = fresh.withUnsafeBytes { Data($0) }
+    return SecItemAdd(item.merging([kSecValueData: bytes]) { $1 } as CFDictionary, nil) == errSecSuccess ? fresh : nil
   }
 }

@@ -1,11 +1,9 @@
-import CryptoKit
 import Foundation
 @testable import PinnaceProtocol
 import Testing
 
 /// The shared vectors, `Host/Protocol/vectors/v1.json`, read through the bindings: every example decodes and encodes back
-/// to its bytes on this side of UniFFI too, and the pairing and device-key derivations agree. The Rust codec writes the
-/// file; regenerate it after a deliberate protocol change with
+/// to its bytes on this side of UniFFI too. The Rust codec writes the file; regenerate it after a deliberate protocol change with
 /// `PINNACE_WRITE_VECTORS=1 cargo test -p pinnace-ffi --test vectors vectors_file_is_what_the_encoders_write` in
 /// `Host/Core`.
 private let vectorsFile = URL(filePath: #filePath)
@@ -62,30 +60,7 @@ private let vectorsFile = URL(filePath: #filePath)
   }
 }
 
-@Test func vectorPairingAndKeysMatch() throws {
-  let vectors = try Vectors.load()
-  let secret = try #require(Data(hex: vectors.pairing.secret))
-  for code in vectors.pairing.codes {
-    #expect(Pairing.code(secret: secret, index: code.index) == code.code)
-  }
-  // The Mac's end picks its own random numbers, so of the exchange only what it refuses can be checked here.
-  let exchange = vectors.pairing.exchange
-  let clientMessage = try #require(Data(hex: exchange.clientMessage))
-  let host = try #require(answerCodeExchange(
-    code: exchange.code, clientKey: exchange.clientKey, hostKey: exchange.hostKey, clientMessage: clientMessage
-  ))
-  #expect(host.message().count == 33)
-  #expect(host.confirm(clientConfirmation: try #require(Data(hex: exchange.clientConfirmation))) == nil)
-  #expect(answerCodeExchange(
-    code: exchange.code, clientKey: exchange.clientKey, hostKey: exchange.hostKey, clientMessage: clientMessage.dropLast()
-  ) == nil)
-  for identity in vectors.identities {
-    let point = try #require(Data(hex: identity.point))
-    #expect(Data(SHA256.hash(data: point)) == Data(hex: identity.key))
-  }
-}
-
-/// The parts of the file read here; the frames and deflated frames are the Rust core's to check.
+/// The parts of the file read here; the rest is the Rust core's to check.
 private struct Vectors: Decodable {
   struct Message: Decodable {
     var direction: String
@@ -101,30 +76,6 @@ private struct Vectors: Decodable {
     var payload: String
   }
 
-  struct Identity: Decodable {
-    var point: String
-    var key: String
-  }
-
-  struct Code: Decodable {
-    var index: UInt64
-    var code: String
-  }
-
-  struct CodeExchange: Decodable {
-    var code: String
-    var clientKey: String
-    var hostKey: String
-    var clientMessage: String
-    var clientConfirmation: String
-  }
-
-  struct PairingVectors: Decodable {
-    var secret: String
-    var codes: [Code]
-    var exchange: CodeExchange
-  }
-
   var messages: [Message]
   var simulators: [PortholeMessage]
   var inputs: [Payload]
@@ -132,8 +83,6 @@ private struct Vectors: Decodable {
   var tunnels: [Payload]
   var files: [Payload]
   var videoPackets: [Payload]
-  var identities: [Identity]
-  var pairing: PairingVectors
 
   static func load() throws -> Vectors {
     try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: vectorsFile))

@@ -258,7 +258,7 @@ fn make() -> Value {
         encoded.into_iter().map(|payload| json!({ "payload": hex::encode(payload) })).collect()
     };
     let secret: Vec<u8> = (0..32).collect();
-    let codes = [0, 1, 1_000_000].map(|index: u64| json!({ "index": index, "code": pairing_code(secret.clone(), index) }));
+    let codes = [0, 1, 1_000_000].map(|index: u64| json!({ "index": index, "code": pairing_code(&secret, index) }));
     json!({
         "version": wire::VERSION,
         "preamble": hex::encode(wire::PREAMBLE),
@@ -286,7 +286,7 @@ fn code_exchange() -> Value {
         answer_code_exchange_with_rng(code, &client_key, &host_key, &client_message, FixedRandom(host_random)).unwrap();
     let key = client.finish(&host.message()).unwrap();
     let client_confirmation = key.confirmation(CodeEnd::Client);
-    let host_confirmation = host.confirm(client_confirmation.clone()).unwrap();
+    let host_confirmation = host.confirm(&client_confirmation).unwrap();
     assert!(key.confirms(CodeEnd::Host, &host_confirmation));
     json!({
         "code": code,

@@ -54,7 +54,7 @@ impl Approved {
 
 pub struct Trust {
     approved: Mutex<Vec<Approved>>,
-    gate: Arc<PairingGate>,
+    gate: PairingGate,
     vault: Arc<dyn Vault>,
     /// The pairing window as it was last looked at: sessions end pairings still going when it closes, and the host
     /// advertises itself on the network only while it is open.
@@ -196,7 +196,7 @@ impl Trust {
 
     /// Starts connection `connection`'s attempt at the code showing now; see `PairingGate::begin_code_attempt`.
     pub(crate) fn begin_code_attempt(&self, connection: u64) -> CodeAttempt {
-        let attempt = self.gate.begin_code_attempt(connection.to_string());
+        let attempt = self.gate.begin_code_attempt(connection);
         self.look();
         attempt
     }
@@ -204,14 +204,14 @@ impl Trust {
     /// Ends an attempt that didn't pass, or was given up on. Returns whether no attempts are left; the window closed
     /// then.
     pub(crate) fn code_attempt_failed(&self, connection: u64) -> bool {
-        let exhausted = self.gate.code_attempt_failed(connection.to_string());
+        let exhausted = self.gate.code_attempt_failed(connection);
         self.look();
         exhausted
     }
 
     /// Ends an attempt that passed every round. Returns false if it is no longer the attempt running.
     pub(crate) fn code_attempt_passed(&self, connection: u64) -> bool {
-        let passed = self.gate.code_attempt_passed(connection.to_string());
+        let passed = self.gate.code_attempt_passed(connection);
         self.look();
         passed
     }

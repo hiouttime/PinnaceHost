@@ -143,7 +143,7 @@ async fn admit(
     let mut admitting = Admitting {
         control,
         admitter,
-        client: ClientInfo { name: device_name(client.name), kind: client.kind },
+        client: ClientInfo { name: device_name(&client.name), kind: client.kind },
         password,
         own_key,
         host_key,
@@ -347,7 +347,7 @@ mod tests {
     struct HostState {
         replies: VecDeque<ControlResponse>,
         sent: Vec<ControlRequest>,
-        exchange: Option<Arc<HostCodeExchange>>,
+        exchange: Option<HostCodeExchange>,
         round_trips: u32,
         heard: bool,
     }
@@ -386,13 +386,13 @@ mod tests {
                 AdmissionRequest::CodeExchange { message } => {
                     let code = if self.honest { self.code } else { "000000" };
                     let exchange =
-                        answer_code_exchange(code.into(), PHONE_KEY.into(), HOST_KEY.into(), message.clone()).unwrap();
+                        answer_code_exchange(code, PHONE_KEY, HOST_KEY, message).unwrap();
                     let reply = ControlResponse::Admission(AdmissionResponse::CodeExchange { message: exchange.message() });
                     state.exchange = Some(exchange);
                     vec![reply]
                 }
                 AdmissionRequest::CodeConfirm { confirmation } => {
-                    let own = state.exchange.take().unwrap().confirm(confirmation.clone());
+                    let own = state.exchange.take().unwrap().confirm(confirmation);
                     if self.honest && own.is_none() {
                         return vec![ControlResponse::Admission(AdmissionResponse::CodeRejected {
                             reason: CodeRejection::Wrong,

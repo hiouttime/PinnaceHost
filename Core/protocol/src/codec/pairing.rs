@@ -2,8 +2,6 @@
 //! both TLS keys as its identities, then a confirmation from each end. Whoever is at the other end, a device in between
 //! included, gets one guess at the code per exchange, and nothing to try codes against afterwards.
 
-use std::sync::Arc;
-
 use rand_core::{CryptoRng, OsRng, RngCore};
 use ring::hmac;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
@@ -24,9 +22,8 @@ pub fn framed(tag: &str, parts: &[&[u8]]) -> Vec<u8> {
 
 /// The six digits a host shows for the `index`th code from `secret`: the first 8 bytes of HMAC-SHA256 over the framed
 /// index, as a big-endian number, mod 1,000,000.
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn pairing_code(secret: Vec<u8>, index: u64) -> String {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
+pub fn pairing_code(secret: &[u8], index: u64) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
     let tag = hmac::sign(&key, &framed("pinnace-code-v1", &[&index.to_be_bytes()]));
     let value = u64::from_be_bytes(tag.as_ref()[..8].try_into().unwrap()) % 1_000_000;
     format!("{value:06}")
@@ -68,6 +65,7 @@ pub enum CodeEnd {
 }
 
 /// The key an exchange came to at one end.
+#[derive(Clone)]
 pub struct CodeKey(hmac::Key);
 
 impl CodeKey {
@@ -94,7 +92,7 @@ impl CodeKey {
 
 /// The host's end of a check of the code it shows. It gives the host's confirmation only for the client's, so a device
 /// that doesn't know the code gets nothing to try codes against.
-#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
+#[derive(Clone)]
 pub struct HostCodeExchange {
     message: Vec<u8>,
     key: CodeKey,
@@ -102,14 +100,13 @@ pub struct HostCodeExchange {
 
 /// Answers `client_message`, which starts a client's exchange, for the code the host shows. None if it isn't a client's
 /// message.
-#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn answer_code_exchange(
-    code: String,
-    client_key: String,
-    host_key: String,
-    client_message: Vec<u8>,
-) -> Option<Arc<HostCodeExchange>> {
-    answer_code_exchange_with_rng(&code, &client_key, &host_key, &client_message, OsRng)
+    code: &str,
+    client_key: &str,
+    host_key: &str,
+    client_message: &[u8],
+) -> Option<HostCodeExchange> {
+    answer_code_exchange_with_rng(code, client_key, host_key, client_message, OsRng)
 }
 
 /// `answer_code_exchange` with the random numbers of `rng`, for the test vectors.
@@ -119,14 +116,13 @@ pub fn answer_code_exchange_with_rng(
     host_key: &str,
     client_message: &[u8],
     rng: impl CryptoRng + RngCore,
-) -> Option<Arc<HostCodeExchange>> {
+) -> Option<HostCodeExchange> {
     let (client, host) = (Identity::new(client_key.as_bytes()), Identity::new(host_key.as_bytes()));
     let (exchange, message) = Spake2::<Ed25519Group>::start_b_with_rng(&Password::new(code), &client, &host, rng);
     let key = CodeKey::new(exchange.finish(client_message).ok()?);
-    Some(Arc::new(HostCodeExchange { message, key }))
+    Some(HostCodeExchange { message, key })
 }
 
-#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl HostCodeExchange {
     /// The host's message.
     pub fn message(&self) -> Vec<u8> {
@@ -135,15 +131,14 @@ impl HostCodeExchange {
 
     /// The host's confirmation, once `client_confirmation` shows that the client's person typed the code. None if it
     /// doesn't.
-    pub fn confirm(&self, client_confirmation: Vec<u8>) -> Option<Vec<u8>> {
-        self.key.confirms(CodeEnd::Client, &client_confirmation).then(|| self.key.confirmation(CodeEnd::Host))
+    pub fn confirm(&self, client_confirmation: &[u8]) -> Option<Vec<u8>> {
+        self.key.confirms(CodeEnd::Client, client_confirmation).then(|| self.key.confirmation(CodeEnd::Host))
     }
 }
 
 /// A device's name as it goes in a message: without control characters, and cut to 48 bytes of UTF-8 between
 /// characters as a person sees them.
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn device_name(name: String) -> String {
+pub fn device_name(name: &str) -> String {
     let plain: String = name.chars().filter(|character| !character.is_control()).collect();
     let mut shortened = String::new();
     // By whole characters as a person sees them, so a family emoji isn't left half a family.
@@ -171,14 +166,14 @@ mod tests {
         let input = [&b"pinnace-code-v1"[..], &[0, 0, 0, 8], &3u64.to_be_bytes()].concat();
         let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &secret), &input);
         let value = tag.as_ref()[..8].iter().fold(0u64, |value, byte| value << 8 | u64::from(*byte)) % 1_000_000;
-        assert_eq!(pairing_code(secret.to_vec(), 3), format!("{value:06}"));
-        assert_ne!(pairing_code(secret.to_vec(), 0), pairing_code(secret.to_vec(), 1));
+        assert_eq!(pairing_code(&secret, 3), format!("{value:06}"));
+        assert_ne!(pairing_code(&secret, 0), pairing_code(&secret, 1));
     }
 
     /// One exchange: the client's key, and the host's end.
-    fn exchange(typed: &str, shown: &str, client_sees: [&str; 2], host_sees: [&str; 2]) -> (CodeKey, Arc<HostCodeExchange>) {
+    fn exchange(typed: &str, shown: &str, client_sees: [&str; 2], host_sees: [&str; 2]) -> (CodeKey, HostCodeExchange) {
         let (client, message) = ClientCodeExchange::start(typed, client_sees[0], client_sees[1]);
-        let host = answer_code_exchange(shown.into(), host_sees[0].into(), host_sees[1].into(), message).unwrap();
+        let host = answer_code_exchange(shown, host_sees[0], host_sees[1], &message).unwrap();
         (client.finish(&host.message()).unwrap(), host)
     }
 
@@ -186,7 +181,7 @@ mod tests {
     fn both_ends_confirm_the_same_code() {
         let keys = ["client", "host"];
         let (client, host) = exchange("042917", "042917", keys, keys);
-        let confirmation = host.confirm(client.confirmation(CodeEnd::Client)).unwrap();
+        let confirmation = host.confirm(&client.confirmation(CodeEnd::Client)).unwrap();
         assert!(client.confirms(CodeEnd::Host, &confirmation));
         // One end's confirmation doesn't stand for the other's.
         assert!(!client.confirms(CodeEnd::Host, &client.confirmation(CodeEnd::Client)));
@@ -203,14 +198,14 @@ mod tests {
             ("042917", keys, ["between", "host"]),
         ] {
             let (client, host) = exchange(typed, "042917", client_sees, host_sees);
-            assert_eq!(host.confirm(client.confirmation(CodeEnd::Client)), None);
+            assert_eq!(host.confirm(&client.confirmation(CodeEnd::Client)), None);
             assert!(!client.confirms(CodeEnd::Host, &host.key.confirmation(CodeEnd::Host)));
         }
     }
 
     #[test]
     fn a_message_that_isnt_the_other_ends_is_refused() {
-        let answer = |message: Vec<u8>| answer_code_exchange("042917".into(), "client".into(), "host".into(), message);
+        let answer = |message: Vec<u8>| answer_code_exchange("042917", "client", "host", &message);
         let start = || ClientCodeExchange::start("042917", "client", "host");
         let host = answer(start().1).unwrap();
         assert!(answer(Vec::new()).is_none());
@@ -224,14 +219,14 @@ mod tests {
 
     #[test]
     fn device_names_fit_48_bytes_without_control_characters() {
-        assert_eq!(device_name("iPhone".into()), "iPhone");
-        assert_eq!(device_name("a\u{0}b\nc\u{7f}\u{85}d".into()), "abcd");
+        assert_eq!(device_name("iPhone"), "iPhone");
+        assert_eq!(device_name("a\u{0}b\nc\u{7f}\u{85}d"), "abcd");
         // Sixteen three-byte characters fit; the seventeenth doesn't, and isn't cut in half.
-        assert_eq!(device_name("时".repeat(20)), "时".repeat(16));
-        assert_eq!(device_name(format!("ab{}", "时".repeat(20))), format!("ab{}", "时".repeat(15)));
-        assert_eq!(device_name("a".repeat(60)).len(), MAX_DEVICE_NAME);
+        assert_eq!(device_name(&"时".repeat(20)), "时".repeat(16));
+        assert_eq!(device_name(&format!("ab{}", "时".repeat(20))), format!("ab{}", "时".repeat(15)));
+        assert_eq!(device_name(&"a".repeat(60)).len(), MAX_DEVICE_NAME);
         // A character of several scalars goes whole or not at all.
-        assert_eq!(device_name(format!("{}👨‍👩‍👧", "a".repeat(40))), "a".repeat(40));
-        assert_eq!(device_name(format!("{}e\u{301}", "a".repeat(47))), "a".repeat(47));
+        assert_eq!(device_name(&format!("{}👨‍👩‍👧", "a".repeat(40))), "a".repeat(40));
+        assert_eq!(device_name(&format!("{}e\u{301}", "a".repeat(47))), "a".repeat(47));
     }
 }

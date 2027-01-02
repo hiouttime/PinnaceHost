@@ -643,7 +643,7 @@ pub enum AuthenticationFailure {
     /// The code passed too late, after the window or its attempt ended, or the phone is no longer on the Mac's iCloud
     /// account.
     Denied,
-    /// The window's codes ran out (`Pairing.CodeSchedule.maxFailures`), and it closed: someone has to open it again at
+    /// The window's codes ran out (`CodeSchedule::MAX_FAILURES`), and it closed: someone has to open it again at
     /// the Mac.
     CodesUsedUp,
     /// The host doesn't know the client and its pairing window is closed: someone has to open it at the Mac first. Sent

@@ -18,6 +18,8 @@ const PASSWORD_TIME: Duration = Duration::from_secs(60);
 const MAX_WRONG_PASSWORDS: u32 = 3;
 /// Wrong unlock passwords in a row a device may give before it has to wait.
 const FREE_UNLOCK_SLIPS: u32 = 3;
+/// How long a password waits for the one being checked.
+const TURN_WAIT: Duration = Duration::from_secs(10);
 
 /// Whether a password is the host's user's login password, checked as the login window checks it, so every wrong one
 /// counts toward locking the account. A user without one has the empty password, which no client sends unless the host
@@ -48,7 +50,6 @@ pub struct PairingWindow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CodeAttempt {
     /// Check the client against `code`, once.
     Check { code: String },
@@ -69,14 +70,14 @@ pub fn pairing_code_interval() -> Duration {
 /// is relaunched, which is how the person at it lifts the lock.
 pub struct PairingGate {
     state: Mutex<Gate>,
+    /// Held while a password is checked.
+    checking: tokio::sync::Mutex<()>,
     login: Arc<dyn LoginPassword>,
 }
 
 #[derive(Default)]
 struct Gate {
     window: Option<Window>,
-    /// A password is being checked; others wait for it.
-    checking: bool,
     /// Wrong `authenticate` passwords since the last right one, from all devices together.
     wrong_in_a_row: u32,
     /// Wrong unlock passwords since the last right one, by device key, with when the last one was.
@@ -91,8 +92,8 @@ struct Window {
 }
 
 impl PairingGate {
-    pub fn new(login: Arc<dyn LoginPassword>) -> Arc<Self> {
-        Arc::new(PairingGate { state: Mutex::default(), login })
+    pub fn new(login: Arc<dyn LoginPassword>) -> Self {
+        PairingGate { state: Mutex::default(), checking: tokio::sync::Mutex::default(), login }
     }
 
     /// Lets devices the host doesn't know pair for the next two minutes, with new codes, in place of any window open.
@@ -146,7 +147,7 @@ impl PairingGate {
 
     /// Starts `owner`'s attempt, one connection's, at the code showing now. Every attempt that starts ends with
     /// `code_attempt_failed` or `code_attempt_passed`, and uses its code up either way.
-    pub fn begin_code_attempt(&self, owner: String) -> CodeAttempt {
+    pub fn begin_code_attempt(&self, owner: u64) -> CodeAttempt {
         let now = Instant::now();
         let mut gate = self.gate();
         let Some(window) = gate.open_window(now) else { return CodeAttempt::Closed };
@@ -159,10 +160,10 @@ impl PairingGate {
 
     /// Ends `owner`'s attempt that didn't pass, or was given up on. Returns whether no attempts are left; the window
     /// closed then.
-    pub fn code_attempt_failed(&self, owner: String) -> bool {
+    pub fn code_attempt_failed(&self, owner: u64) -> bool {
         let mut gate = self.gate();
         let Some(window) = gate.window.as_mut() else { return false };
-        let exhausted = window.codes.fail(&owner, Instant::now());
+        let exhausted = window.codes.fail(owner, Instant::now());
         if exhausted {
             gate.window = None;
         }
@@ -172,11 +173,11 @@ impl PairingGate {
     /// Ends `owner`'s attempt that passed, and keeps the window open long enough to type the password.
     /// Returns false if it is no longer the attempt running, as after it ran out of time, or the window closed; it
     /// doesn't count as passed then.
-    pub fn code_attempt_passed(&self, owner: String) -> bool {
+    pub fn code_attempt_passed(&self, owner: u64) -> bool {
         let now = Instant::now();
         let mut gate = self.gate();
         let Some(window) = gate.open_window(now) else { return false };
-        if !window.codes.succeed(&owner, now) {
+        if !window.codes.succeed(owner, now) {
             return false;
         }
         window.end = window.end.max(now + PASSWORD_TIME);
@@ -196,40 +197,31 @@ impl PairingGate {
     /// right; a paired client's window closes then, as the next one needs the person at the host to open it again.
     pub async fn check_password(&self, password: String, paired: bool) -> Option<AuthenticationFailure> {
         if paired && self.gate().open_window(Instant::now()).is_none() {
-                return Some(AuthenticationFailure::PairingClosed);
+            return Some(AuthenticationFailure::PairingClosed);
+        }
+        let Some(_turn) = self.turn().await else { return Some(AuthenticationFailure::PasswordBusy) };
+        // Looked at after the wait, as the password checked meanwhile may have been the last wrong one.
+        if self.gate().wrong_in_a_row >= MAX_WRONG_PASSWORDS {
+            return Some(AuthenticationFailure::PasswordLocked);
+        }
+        let right = self.login.is_right(password).await;
+        let mut gate = self.gate();
+        if right {
+            gate.wrong_in_a_row = 0;
+            if paired {
+                gate.window = None;
             }
-            self.wait_for_check().await;
-            {
-                let mut gate = self.gate();
-                // Looked at after the wait, as the password checked meanwhile may have been the last wrong one.
-                if gate.wrong_in_a_row >= MAX_WRONG_PASSWORDS {
-                    return Some(AuthenticationFailure::PasswordLocked);
-                }
-                if gate.checking {
-                    return Some(AuthenticationFailure::PasswordBusy);
-                }
-                gate.checking = true;
-            }
-            let right = self.login.is_right(password).await;
-            let now = Instant::now();
-            let mut gate = self.gate();
-            gate.checking = false;
-            if right {
-                gate.wrong_in_a_row = 0;
-                if paired {
-                    gate.window = None;
-                }
-                return None;
-            }
-            gate.wrong_in_a_row += 1;
-            // Said now rather than after the person typed it again.
-            if gate.wrong_in_a_row >= MAX_WRONG_PASSWORDS {
-                return Some(AuthenticationFailure::PasswordLocked);
-            }
-            // Time to type it again.
-            if let Some(window) = gate.window.as_mut().filter(|_| paired) {
-                window.end = window.end.max(now + PASSWORD_TIME);
-            }
+            return None;
+        }
+        gate.wrong_in_a_row += 1;
+        // Said now rather than after the person typed it again.
+        if gate.wrong_in_a_row >= MAX_WRONG_PASSWORDS {
+            return Some(AuthenticationFailure::PasswordLocked);
+        }
+        // Time to type it again.
+        if let Some(window) = gate.window.as_mut().filter(|_| paired) {
+            window.end = window.end.max(Instant::now() + PASSWORD_TIME);
+        }
         Some(AuthenticationFailure::WrongPassword)
     }
 
@@ -237,23 +229,18 @@ impl PairingGate {
     /// one's: one at a time, and not at all while the device has to wait after wrong ones. Returns why not, or none
     /// once it is right.
     pub async fn check_unlock(&self, key: String, password: String) -> Option<UnlockFailure> {
-        self.wait_for_check().await;
-            {
-                let mut gate = self.gate();
-                if gate.checking || !gate.unlock_wait_left(&key, Instant::now()).is_zero() {
-                    return Some(UnlockFailure::TooManyAttempts);
-                }
-                gate.checking = true;
-            }
-            let right = self.login.unlocks(password).await;
-            let mut gate = self.gate();
-            gate.checking = false;
-            if right {
-                gate.unlock_strikes.remove(&key);
-                return None;
-            }
-            let count = gate.unlock_strikes.get(&key).map_or(0, |(count, _)| *count);
-            gate.unlock_strikes.insert(key, (count + 1, Instant::now()));
+        let Some(_turn) = self.turn().await else { return Some(UnlockFailure::TooManyAttempts) };
+        if !self.gate().unlock_wait_left(&key, Instant::now()).is_zero() {
+            return Some(UnlockFailure::TooManyAttempts);
+        }
+        let right = self.login.unlocks(password).await;
+        let mut gate = self.gate();
+        if right {
+            gate.unlock_strikes.remove(&key);
+            return None;
+        }
+        let strikes = gate.unlock_strikes.entry(key).or_insert((0, Instant::now()));
+        *strikes = (strikes.0 + 1, Instant::now());
         Some(UnlockFailure::WrongPassword)
     }
 }
@@ -263,14 +250,9 @@ impl PairingGate {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for the password being checked, if one is, a few seconds at most.
-    async fn wait_for_check(&self) {
-        for _ in 0..50 {
-            if !self.gate().checking {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+    /// The turn to check a password, held while it is; none if the one being checked takes longer than `TURN_WAIT`.
+    async fn turn(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        tokio::time::timeout(TURN_WAIT, self.checking.lock()).await.ok()
     }
 }
 
@@ -302,7 +284,7 @@ struct CodeSchedule {
     index: u64,
     shown_at: Instant,
     last_start: Option<Instant>,
-    running: Option<(String, Instant)>,
+    running: Option<(u64, Instant)>,
     failures: u32,
 }
 
@@ -320,16 +302,16 @@ impl CodeSchedule {
     /// The code showing at `now`, and until when.
     fn current(&self, now: Instant) -> (String, Instant) {
         let (index, shown_at) = self.advanced(now);
-        (pairing_code(self.secret.clone(), index), shown_at + Self::INTERVAL)
+        (pairing_code(&self.secret, index), shown_at + Self::INTERVAL)
     }
 
     /// Starts `owner`'s attempt, and says which code to check it against; never `Closed`.
-    fn begin(&mut self, owner: String, now: Instant) -> CodeAttempt {
+    fn begin(&mut self, owner: u64, now: Instant) -> CodeAttempt {
         self.advance(now);
-        if let Some((running, started)) = self.running.clone()
+        if let Some((running, started)) = self.running
             && now.duration_since(started) >= Self::ATTEMPT_TIMEOUT
         {
-            self.fail(&running, now);
+            self.fail(running, now);
         }
         if self.failures >= Self::MAX_FAILURES {
             return CodeAttempt::Exhausted;
@@ -339,11 +321,11 @@ impl CodeSchedule {
         }
         self.last_start = Some(now);
         self.running = Some((owner, now));
-        CodeAttempt::Check { code: pairing_code(self.secret.clone(), self.index) }
+        CodeAttempt::Check { code: pairing_code(&self.secret, self.index) }
     }
 
     /// Ends `owner`'s attempt as failed and moves to a new code. Returns whether no more attempts are allowed.
-    fn fail(&mut self, owner: &str, now: Instant) -> bool {
+    fn fail(&mut self, owner: u64, now: Instant) -> bool {
         if self.is_running(owner) {
             self.running = None;
             self.failures += 1;
@@ -353,7 +335,7 @@ impl CodeSchedule {
     }
 
     /// Ends `owner`'s attempt as passed, its code used up too. Returns false if it isn't the attempt running.
-    fn succeed(&mut self, owner: &str, now: Instant) -> bool {
+    fn succeed(&mut self, owner: u64, now: Instant) -> bool {
         if !self.is_running(owner) {
             return false;
         }
@@ -362,8 +344,8 @@ impl CodeSchedule {
         true
     }
 
-    fn is_running(&self, owner: &str) -> bool {
-        self.running.as_ref().is_some_and(|(running, _)| running == owner)
+    fn is_running(&self, owner: u64) -> bool {
+        self.running.is_some_and(|(running, _)| running == owner)
     }
 
     fn use_up(&mut self, now: Instant) {
@@ -403,10 +385,10 @@ mod tests {
     fn codes_change_every_thirty_seconds() {
         let (codes, start) = schedule();
         let (first, until) = codes.current(start);
-        assert_eq!(first, pairing_code(vec![7; 32], 0));
+        assert_eq!(first, pairing_code(&[7; 32], 0));
         assert_eq!(until, start + Duration::from_secs(30));
         assert_eq!(codes.current(start + Duration::from_secs(29)).0, first);
-        assert_eq!(codes.current(start + Duration::from_secs(30)), (pairing_code(vec![7; 32], 1), start + Duration::from_secs(60)));
+        assert_eq!(codes.current(start + Duration::from_secs(30)), (pairing_code(&[7; 32], 1), start + Duration::from_secs(60)));
         assert_eq!(codes.current(start + Duration::from_secs(95)).1, start + Duration::from_secs(120));
     }
 
@@ -417,47 +399,47 @@ mod tests {
         let at = start + Duration::from_secs(31);
         let shown = codes.current(at).0;
         assert_ne!(shown, codes.current(start).0);
-        assert_eq!(check(codes.begin("a".into(), at)), shown);
+        assert_eq!(check(codes.begin(1, at)), shown);
     }
 
     #[test]
     fn every_attempt_uses_its_code_up_and_the_next_gets_its_whole_time() {
         let (mut codes, start) = schedule();
         let shown = codes.current(start).0;
-        assert_eq!(check(codes.begin("a".into(), start)), shown);
+        assert_eq!(check(codes.begin(1, start)), shown);
         let after = start + Duration::from_millis(100);
-        assert!(!codes.fail("a", after));
+        assert!(!codes.fail(1, after));
         let (next, until) = codes.current(after);
         assert_ne!(next, shown);
         assert_eq!(until, after + Duration::from_secs(30));
-        assert_eq!(check(codes.begin("a".into(), start + Duration::from_millis(1500))), next);
-        assert!(codes.succeed("a", start + Duration::from_secs(2)));
+        assert_eq!(check(codes.begin(1, start + Duration::from_millis(1500))), next);
+        assert!(codes.succeed(1, start + Duration::from_secs(2)));
         assert_ne!(codes.current(start + Duration::from_secs(2)).0, next, "a passed code is used up too");
     }
 
     #[test]
     fn attempts_go_one_at_a_time_a_second_apart_and_run_out_after_five() {
         let (mut codes, start) = schedule();
-        check(codes.begin("a".into(), start));
-        assert_eq!(codes.begin("b".into(), start + Duration::from_secs(5)), CodeAttempt::TooSoon, "one runs");
-        codes.fail("a", start + Duration::from_millis(200));
-        assert_eq!(codes.begin("b".into(), start + Duration::from_millis(500)), CodeAttempt::TooSoon, "too soon after the last");
+        check(codes.begin(1, start));
+        assert_eq!(codes.begin(2, start + Duration::from_secs(5)), CodeAttempt::TooSoon, "one runs");
+        codes.fail(1, start + Duration::from_millis(200));
+        assert_eq!(codes.begin(2, start + Duration::from_millis(500)), CodeAttempt::TooSoon, "too soon after the last");
         let mut at = start;
         for attempt in 1..=4 {
             at += Duration::from_secs(2);
-            check(codes.begin("b".into(), at));
-            assert_eq!(codes.fail("b", at), attempt == 4);
+            check(codes.begin(2, at));
+            assert_eq!(codes.fail(2, at), attempt == 4);
         }
-        assert_eq!(codes.begin("c".into(), at + Duration::from_secs(60)), CodeAttempt::Exhausted);
+        assert_eq!(codes.begin(3, at + Duration::from_secs(60)), CodeAttempt::Exhausted);
     }
 
     #[test]
     fn an_attempt_that_never_ends_counts_as_failed_when_the_next_asks() {
         let (mut codes, start) = schedule();
-        check(codes.begin("a".into(), start));
-        check(codes.begin("b".into(), start + Duration::from_secs(16)));
+        check(codes.begin(1, start));
+        check(codes.begin(2, start + Duration::from_secs(16)));
         assert_eq!(codes.failures, 1);
-        assert!(!codes.succeed("a", start + Duration::from_secs(17)));
+        assert!(!codes.succeed(1, start + Duration::from_secs(17)));
     }
 
     #[test]
@@ -485,7 +467,7 @@ mod tests {
         }
     }
 
-    fn gate() -> (Arc<PairingGate>, Arc<Login>) {
+    fn gate() -> (PairingGate, Arc<Login>) {
         let login = Arc::new(Login { checks: AtomicUsize::new(0) });
         (PairingGate::new(login.clone()), login)
     }
@@ -509,6 +491,28 @@ mod tests {
         assert_eq!(gate.request_code(client()), Some(AuthenticationFailure::PasswordLocked));
     }
 
+    /// A second password waits for the first one's check, and is checked only if that one wasn't the last wrong one.
+    #[tokio::test]
+    async fn passwords_are_checked_one_at_a_time() {
+        struct Slow(AtomicUsize);
+        #[async_trait::async_trait]
+        impl LoginPassword for Slow {
+            async fn is_right(&self, _: String) -> bool {
+                assert_eq!(self.0.fetch_add(1, Ordering::SeqCst) % 2, 0, "another is being checked");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                self.0.fetch_add(1, Ordering::SeqCst);
+                false
+            }
+        }
+        let login = Arc::new(Slow(AtomicUsize::new(0)));
+        let gate = PairingGate::new(login.clone());
+        let check = || gate.check_password("wrong".into(), false);
+        let (a, b, c, d) = tokio::join!(check(), check(), check(), check());
+        let (wrong, locked) = (Some(AuthenticationFailure::WrongPassword), Some(AuthenticationFailure::PasswordLocked));
+        assert_eq!([a, b, c, d], [wrong.clone(), wrong, locked.clone(), locked]);
+        assert_eq!(login.0.load(Ordering::SeqCst), 6, "the fourth isn't checked");
+    }
+
     #[tokio::test]
     async fn one_device_pairs_per_window() {
         let (gate, _) = gate();
@@ -516,8 +520,8 @@ mod tests {
         gate.open();
         assert_eq!(gate.request_code(client()), None);
         assert_eq!(gate.window().unwrap().typing_client, Some(client()));
-        check(gate.begin_code_attempt("a".into()));
-        assert!(gate.code_attempt_passed("a".into()));
+        check(gate.begin_code_attempt(1));
+        assert!(gate.code_attempt_passed(1));
         assert!(gate.window().unwrap().code_passed);
         assert_eq!(gate.check_password("wrong".into(), true).await, Some(AuthenticationFailure::WrongPassword));
         assert_eq!(gate.check_password("right".into(), true).await, None);

@@ -57,7 +57,7 @@ enum State {
     /// `enterCode` or `codeRejected` went out; waiting for the `codeExchange` of an attempt.
     AwaitingCode,
     /// The host's `codeExchange` went out; waiting for `codeConfirm`.
-    CheckingCode(Arc<HostCodeExchange>),
+    CheckingCode(HostCodeExchange),
     /// `passwordRequired` went out, after the typed code passed when `paired`, else to a device on the owner's account;
     /// waiting for `authenticate`.
     AwaitingPassword { paired: bool },
@@ -106,10 +106,10 @@ impl Admission {
                 self.offer_code(client)
             }
             (State::AwaitingCode, AdmissionRequest::CodeExchange { message }) => {
-                self.begin_code_attempt(message.clone())
+                self.begin_code_attempt(message)
             }
             (State::CheckingCode(exchange), AdmissionRequest::CodeConfirm { confirmation }) => {
-                self.confirm_code(&exchange, confirmation.clone())
+                self.confirm_code(&exchange, confirmation)
             }
             (State::AwaitingPassword { paired }, AdmissionRequest::Authenticate { password, client })
                 if is_own_name(client) =>
@@ -201,7 +201,7 @@ impl Admission {
 
     /// Starts an attempt: the host picks the code to check, which the attempt uses up, and answers with its own message
     /// of the exchange.
-    fn begin_code_attempt(&mut self, client_message: Vec<u8>) -> Step {
+    fn begin_code_attempt(&mut self, client_message: &[u8]) -> Step {
         let code = match self.trust.begin_code_attempt(self.id) {
             CodeAttempt::Check { code } => code,
             CodeAttempt::TooSoon => {
@@ -212,7 +212,7 @@ impl Admission {
             CodeAttempt::Closed => return self.refuse(AuthenticationFailure::PairingClosed),
             CodeAttempt::Exhausted => return self.refuse(AuthenticationFailure::CodesUsedUp),
         };
-        let Some(exchange) = answer_code_exchange(code, self.peer_key.clone(), self.host_key.clone(), client_message) else {
+        let Some(exchange) = answer_code_exchange(&code, &self.peer_key, &self.host_key, client_message) else {
             return self.fail_code_attempt("its message of the exchange is malformed");
         };
         let message = exchange.message();
@@ -221,7 +221,7 @@ impl Admission {
     }
 
     /// The client's confirmation, which is right only if its person typed the code.
-    fn confirm_code(&mut self, exchange: &HostCodeExchange, client_confirmation: Vec<u8>) -> Step {
+    fn confirm_code(&mut self, exchange: &HostCodeExchange, client_confirmation: &[u8]) -> Step {
         let Some(confirmation) = exchange.confirm(client_confirmation) else {
             return self.fail_code_attempt("another code was typed");
         };
@@ -253,7 +253,7 @@ impl Admission {
 
 /// A device names itself as `device_name` would: anything else is a violation.
 fn is_own_name(client: &ClientInfo) -> bool {
-    device_name(client.name.clone()) == client.name
+    device_name(&client.name) == client.name
 }
 
 /// The request's case, for the log: never its fields, as an `authenticate` or an `unlock` carries a password, which is

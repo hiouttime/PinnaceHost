@@ -87,17 +87,17 @@ fn pair(
     key: &str,
     code: &str,
     user: &HostUser,
-    exchange: &Mutex<Option<Arc<HostCodeExchange>>>,
+    exchange: &Mutex<Option<HostCodeExchange>>,
 ) -> Option<Vec<AdmissionResponse>> {
     let mut exchange = exchange.lock().unwrap();
     Some(match step {
         AdmissionRequest::RequestPairing {} => vec![AdmissionResponse::PairingRequired {}],
         AdmissionRequest::RequestCode { .. } => vec![AdmissionResponse::EnterCode {}],
         AdmissionRequest::CodeExchange { message } => {
-            *exchange = answer_code_exchange(code.into(), CLIENT_KEY.into(), key.into(), message.clone());
+            *exchange = answer_code_exchange(code, CLIENT_KEY, key, message);
             vec![AdmissionResponse::CodeExchange { message: exchange.as_ref()?.message() }]
         }
-        AdmissionRequest::CodeConfirm { confirmation } => match exchange.take()?.confirm(confirmation.clone()) {
+        AdmissionRequest::CodeConfirm { confirmation } => match exchange.take()?.confirm(confirmation) {
             Some(confirmation) => {
                 vec![AdmissionResponse::CodeConfirm { confirmation }, AdmissionResponse::PasswordRequired { user: user.clone() }]
             }
