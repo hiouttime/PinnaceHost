@@ -36,7 +36,8 @@ We open-sourced Pinnace Host and its wire protocol so you can use it with peace 
 | **Privacy screen & unlock** | ✓ | ✓ | ✓ |
 | **Microphone** | ✓ (`PinnaceMic` driver) | ✓ (emulated USB microphone) | — |
 | **Camera** | ✓ (Camera Extension) | ✓ (Windows 11) | — |
-| **Files, Touch Bar, Simulators** | ✓ | — | — |
+| **File transfer** | ✓ | ✓ | — |
+| **Touch Bar, Simulators** | ✓ | — | — |
 | **Coding agents** | ✓ | ✓ | — |
 | **Remote access** | iCloud, Tailscale / Headscale, Cloudflare | Tailscale / Headscale, Cloudflare | Tailscale / Headscale, Cloudflare |
 
@@ -44,7 +45,7 @@ We open-sourced Pinnace Host and its wire protocol so you can use it with peace 
 
 - **A display fitted to your device.** On desktop hosts, Pinnace creates a virtual display sized to your device's screen (with Window, Mirror, and Extend modes), so text stays sharp without pinch-zooming, terminal lines wrap naturally, and your physical monitors keep their layout. In Picture in Picture, video steps down smoothly to 1 fps while keeping audio live.
 - **Menus, windows, and Simulators.** The front app's menu bar, Dock menus, open window thumbnails, Touch Bar controls, and running Xcode Simulators come across as native touch controls on your device. The cursor is omitted from the video stream and drawn locally by the client in the host's own cursor shape.
-- **Native input and clipboard.** Type with your device's own keyboard, autocorrect, voice dictation, and CJK input methods; keyboard focus follows text fields automatically, and copied text syncs both ways. Files sent from your device land straight in Downloads.
+- **Native input and clipboard.** Type with your device's own keyboard, autocorrect, voice dictation, and CJK input methods; keyboard focus follows text fields automatically, and copied text syncs both ways. Files sent from your device land straight in Downloads, and from the Mac client you can drag, copy, and paste files and folders both ways with a Mac or Windows host.
 - **Official coding-agent clients.** Connects directly to official coding-agent clients installed on your Mac or PC, keeping their own prompt harnesses, local tools, workspace context, and sign-ins intact while letting you read diffs, answer questions, and approve actions from anywhere.
 - **Camera, microphone, and unlock.** Use your phone's lenses and microphone as a webcam and audio input on your computer—turned on strictly while an app is actively recording. Unlock a locked screen remotely, autofill macOS Touch ID / password prompts with Face ID, and keep physical monitors blacked out with a privacy screen while connected.
 - **Connect from anywhere.** Devices find each other automatically on the local network. Away from home, connect over iCloud P2P hole-punching, an embedded userspace **Tailscale / Headscale** node (no system VPN required), or a mailbox and TURN relay in your own **Cloudflare** account. Where a network drops or slows UDP, it connects directly over TCP or relays over TLS instead.

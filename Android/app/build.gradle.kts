@@ -21,7 +21,7 @@ android {
         // The screen capture mirrors the display with a hidden API from Android 14.
         minSdk = 34
         targetSdk = 37
-        versionCode = 1
+        versionCode = 2
         // The host tells clients its crate's version, so the app shows the same one.
         versionName = Regex("(?m)^version = \"(.+)\"").find(file("../core/Cargo.toml").readText())!!.groupValues[1]
         ndk {
