@@ -3,9 +3,8 @@
 //! loses focus, as a popover does. The icon's menu opens it, adds a device, opens the guide and quits. On a PC without
 //! the host, the guide's first steps are all the program shows, to install it (`setup`).
 //!
-//! The panel's window is made once, at the size of the tallest panel and its shadow, and drawn once out of sight; from
-//! then on it is only shown and hidden by hand, behind Slint's back, so that Slint keeps it, and its last frame (a clear
-//! one, the panel gone), ready: it never shows a frame of the wrong size or a white one.
+//! The panel's window is made once, at the size of the tallest panel and its shadow, clear but for the panel, and only
+//! shown and hidden from then on.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -29,8 +28,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateRectRgn, DeleteDC, DeleteObject, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -41,9 +39,9 @@ use windows::Win32::UI::Shell::{
     DefSubclassProc, SHGSI_ICON, SHGSI_SMALLICON, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_SHIELD, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, FindWindowExW, GetIconInfo, ICONINFO, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible, SW_HIDE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, STYLESTRUCT,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_SETTINGCHANGE, WM_STYLECHANGING, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    DestroyIcon, FindWindowExW, GetIconInfo, ICONINFO, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, STYLESTRUCT,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WM_SETTINGCHANGE, WM_STYLECHANGING, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
     WS_SYSMENU, WS_THICKFRAME, ChangeWindowMessageFilterEx, MSGFLT_ALLOW,
 };
 use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
@@ -122,10 +120,6 @@ struct App {
     tray: TrayIcon,
     /// The welcome guide, while it shows.
     guide: RefCell<Option<Guide>>,
-    /// The panel's window, once drawn once out of sight.
-    window: Cell<Option<HWND>>,
-    /// The window is on screen: the panel showing, coming or going.
-    on_screen: Cell<bool>,
     blurred_at: Cell<Option<Instant>>,
     /// The top of the window's click region, in pixels.
     reach: Cell<i32>,
@@ -189,6 +183,7 @@ fn select_backend() -> Result<(), slint::PlatformError> {
                 .with_skip_taskbar(true)
                 .with_undecorated_shadow(false)
                 .with_corner_preference(CornerPreference::DoNotRound)
+                .with_border_color(None)
         })
         .select()
 }
@@ -206,10 +201,8 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
     let ui = made?;
     let tray = tray(&panel.computer_name)?;
 
-    // Made at the size it keeps, out of sight, to be drawn once there.
     let place = placement(&tray, &ui).ok_or_else(|| anyhow::anyhow!("no monitor for the tray icon"))?;
     ui.window().set_size(PhysicalSize::new(place.width as u32, place.height as u32));
-    ui.window().set_position(PhysicalPosition::new(-32000, -32000));
 
     ui.on_dismiss(|| with_app(close));
     ui.on_quit(|| {
@@ -225,33 +218,17 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
     let takes_over = crate::system::has_event(HANDED_OVER);
     let guide_opens = takes_over || !finished_marker().exists();
     let opens = !panel.background && !guide_opens;
-    // Once drawn out of sight, the window is hidden, and from then on shown and hidden by hand. Its first redraw is
-    // the sign, as the software renderer has no rendering notifier; and should that never come either, it is hidden
-    // after a while all the same.
-    let mut drawn = false;
-    ui.window().on_winit_window_event(move |_, event| {
-        match event {
-            winit::event::WindowEvent::RedrawRequested if !drawn => {
-                drawn = true;
-                Timer::single_shot(Duration::from_millis(100), move || with_app(|app| primed(app, opens)));
-            }
-            // A popover closes when something else is clicked.
-            winit::event::WindowEvent::Focused(false) => with_app(|app| {
+    ui.window().on_winit_window_event(|_, event| {
+        // A popover closes when something else is clicked.
+        if let winit::event::WindowEvent::Focused(false) = event {
+            with_app(|app| {
                 if app.ui.get_open() {
                     app.blurred_at.set(Some(Instant::now()));
                     close(app);
                 }
-            }),
-            _ => {}
+            });
         }
         EventResult::Propagate
-    });
-    Timer::single_shot(Duration::from_secs(2), move || {
-        with_app(|app| {
-            if app.window.get().is_none() {
-                primed(app, opens);
-            }
-        })
     });
 
     let app = Rc::new(App {
@@ -260,8 +237,6 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
         ui: ui.clone_strong(),
         tray,
         guide: RefCell::new(None),
-        window: Cell::new(None),
-        on_screen: Cell::new(false),
         blurred_at: Cell::new(None),
         reach: Cell::new(i32::MAX),
         away: Timer::default(),
@@ -283,7 +258,6 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
     speak(&ui.global::<Words>());
     wire(&ui.global::<Host>(), &app);
     APP.with_borrow_mut(|slot| *slot = Some(Rc::clone(&app)));
-    refresh(&app);
     if guide_opens {
         open_guide(&app);
         // Where the program that installed this host left its own: at Install, now done.
@@ -298,7 +272,18 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
     }
     drop(app);
     std::thread::spawn(watch_events);
-    ui.show()?;
+    // The window is made, hidden, as the event loop starts.
+    slint::spawn_local(async move {
+        if let Err(error) = ui.window().winit_window().await {
+            return log::warn!("The panel has no window: {error}");
+        }
+        with_app(|app| {
+            window_of(app.ui.window()).into_iter().for_each(make_plain);
+            if opens {
+                open(app);
+            }
+        });
+    })?;
     slint::run_event_loop_until_quit()?;
     APP.with_borrow_mut(Option::take);
     Ok(())
@@ -579,14 +564,16 @@ fn follow_theme(app: &App) {
     }
 }
 
-/// Brings what shows up to date as it changes while the panel or the guide is on screen, until neither is.
+/// Brings what shows up to date, now and as it changes while the panel or the guide is on screen, until neither is.
 fn keep_fresh(app: &App) {
+    follow_theme(app);
+    refresh(app);
     if app.ticker.running() {
         return;
     }
     app.ticker.start(TimerMode::Repeated, TICK, || {
         with_app(|app| {
-            if !app.on_screen.get() && app.guide.borrow().is_none() {
+            if !app.ui.window().is_visible() && app.guide.borrow().is_none() {
                 app.ticker.stop();
                 return;
             }
@@ -804,26 +791,6 @@ fn sync<Row: Clone + PartialEq + 'static>(model: &VecModel<Row>, rows: Vec<Row>)
 
 // MARK: The panel's window
 
-fn primed(app: &App, opens: bool) {
-    if app.window.get().is_some() {
-        return;
-    }
-    let Some(window) = window_of(app.ui.window()) else {
-        log::warn!("The panel's window has no Win32 handle");
-        return;
-    };
-    make_plain(window);
-    // SAFETY: hides this process's own window.
-    unsafe {
-        let _ = ShowWindow(window, SW_HIDE);
-    }
-    app.window.set(Some(window));
-    app.ui.set_drawn(true);
-    if opens {
-        open(app);
-    }
-}
-
 fn toggle(app: &App) {
     if app.ui.get_open() {
         close(app);
@@ -840,32 +807,33 @@ fn open_from_menu(app: &App) {
     open(app);
 }
 
-/// Brings the panel in by the tray icon: the window, hidden, goes where the panel rests, made active (so it is never
-/// seen inactive), then shows just under the taskbar, which the panel comes up from behind.
+/// Brings the panel in by the tray icon: the window, hidden and clear, goes where the panel rests, made active (so it is
+/// never seen inactive), then shows just under the taskbar, which the panel comes up from behind.
 fn open(app: &App) {
     app.away.stop();
     // The network may have changed since the panel last opened, as the Mac's.
     probe_nat(app);
     *app.hidden.borrow_mut() = advertise::hidden();
     app.looked_at.set(None);
-    follow_theme(app);
-    refresh(app);
     keep_fresh(app);
-    let Some(window) = app.window.get() else { return };
-    if !app.on_screen.get() {
+    let Some(window) = window_of(app.ui.window()) else { return };
+    if !app.ui.window().is_visible() {
         let Some(place) = placement(&app.tray, &app.ui) else { return };
-        let under = taskbar_on(place.monitor).unwrap_or(HWND_TOPMOST);
-        // The window keeps the size it was drawn at: resting higher, above the overflow flyout, it moves up instead.
+        // The window keeps the size it was made at: resting higher, above the overflow flyout, it moves up instead.
         let height = app.ui.window().size().height as i32;
         let y = place.y + place.height - height;
-        // SAFETY: moves, activates and shows this process's own window.
+        // SAFETY: moves and activates this process's own window.
         unsafe {
-            let _ = SetWindowPos(window, Some(under), place.x, y, place.width, height, SWP_NOACTIVATE);
+            let _ = SetWindowPos(window, None, place.x, y, place.width, height, SWP_NOZORDER | SWP_NOACTIVATE);
             let _ = SetForegroundWindow(window);
-            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-            let _ = SetWindowPos(window, Some(under), 0, 0, 0, 0, flags);
         }
-        app.on_screen.set(true);
+        if let Err(error) = app.ui.show() {
+            return log::warn!("The panel won't show: {error}");
+        }
+        // Shown, it is above all else.
+        let under = taskbar_on(place.monitor).unwrap_or(HWND_TOPMOST);
+        // SAFETY: as above.
+        let _ = unsafe { SetWindowPos(window, Some(under), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
         app.reach.set(i32::MAX);
         clip(app);
     }
@@ -881,16 +849,7 @@ fn close(app: &App) {
     app.ui.set_renaming(SharedString::new());
     app.away.start(TimerMode::SingleShot, GOING, || {
         with_app(|app| {
-            if app.ui.get_open() {
-                return;
-            }
-            if let Some(window) = app.window.get() {
-                // SAFETY: hides this process's own window.
-                unsafe {
-                    let _ = ShowWindow(window, SW_HIDE);
-                }
-            }
-            app.on_screen.set(false);
+            let _ = app.ui.hide();
         })
     });
 }
@@ -898,7 +857,7 @@ fn close(app: &App) {
 /// Lets clicks reach the window only from the panel's shadow down, so that what is above the panel takes its own.
 /// Growing, the region grows at once; shrinking, it waits for the panel to have shrunk.
 fn clip(app: &App) {
-    let Some(window) = app.window.get() else { return };
+    let Some(window) = window_of(app.ui.window()) else { return };
     let scale = app.ui.window().scale_factor();
     let top = (((app.ui.get_reach() - app.ui.get_margin()) * scale).floor() as i32).max(0);
     let set = move || {
@@ -1042,7 +1001,8 @@ unsafe extern "system" fn panel_messages(
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
-/// A window DWM draws nothing of its own on: no rounding, border, shadow or caption buttons. The panel draws them.
+/// Has DWM draw no shadow or caption buttons on the panel's window, as winit has it draw no border or round corners
+/// (`select_backend`): the panel draws its own.
 fn make_plain(window: HWND) {
     // SAFETY: styles and attributes of this process's own window, on its own thread, each value living for its call.
     unsafe {
@@ -1051,15 +1011,6 @@ fn make_plain(window: HWND) {
         SetWindowLongPtrW(window, GWL_STYLE, style & !(NO_FRAME as isize));
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
         let _ = SetWindowPos(window, None, 0, 0, 0, 0, flags);
-        let corners = DWMWCP_DONOTROUND;
-        let _ = DwmSetWindowAttribute(
-            window,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&raw const corners).cast(),
-            size_of_val(&corners) as u32,
-        );
-        let border = DWMWA_COLOR_NONE;
-        let _ = DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, (&raw const border).cast(), size_of::<u32>() as u32);
         let policy = DWMNCRP_DISABLED;
         let _ =
             DwmSetWindowAttribute(window, DWMWA_NCRENDERING_POLICY, (&raw const policy).cast(), size_of_val(&policy) as u32);
@@ -1121,8 +1072,6 @@ fn open_guide(app: &App) {
         CloseRequestResponse::HideWindow
     });
     *app.guide.borrow_mut() = Some(guide.clone_strong());
-    follow_theme(app);
-    refresh(app);
     keep_fresh(app);
     if let Err(error) = guide.show() {
         log::warn!("The welcome guide won't show: {error}");

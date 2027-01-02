@@ -486,9 +486,6 @@ export component Flyout inherits Window {
     forward-focus: keys;
 
     in property <bool> open;
-    // Set once the window has been drawn. Slint 1.19.1 empties its text layout cache as it makes the window's surface,
-    // and a size measured before then no longer follows its text: the tabs are not measured until then.
-    in property <bool> drawn;
     in-out property <int> tab;
     in-out property <int> expanded: -1;
     in-out property <string> renaming;
@@ -515,8 +512,8 @@ export component Flyout inherits Window {
     property <float> weight1: root.tab == 1 ? 1 : 0;
     property <float> weight2: root.tab == 2 ? 1 : 0;
     animate weight0, weight1, weight2 { duration: Theme.resize; easing: Theme.decelerate; }
-    property <length> selected-height: !root.drawn ? 0 : root.tab == 0 ? connections.preferred-height : root.tab == 1 ? devices.preferred-height : settings.preferred-height;
-    property <length> natural: !root.drawn ? 0 : root.weight0 * connections.preferred-height + root.weight1 * devices.preferred-height + root.weight2 * settings.preferred-height;
+    property <length> selected-height: root.tab == 0 ? connections.preferred-height : root.tab == 1 ? devices.preferred-height : settings.preferred-height;
+    property <length> natural: root.weight0 * connections.preferred-height + root.weight1 * devices.preferred-height + root.weight2 * settings.preferred-height;
     property <length> panel-height: root.chrome + min(root.natural, root.content-max);
 
     // Where the panel's top is, resting: the click region's bound.
@@ -653,7 +650,7 @@ export component Flyout inherits Window {
                 Flickable {
                     y: header.height + root.content-padding;
                     height: lift.height - root.chrome;
-                    // The tabs are as wide as the panel: the default, their widest minimum, would measure them early.
+                    // The tabs are as wide as the panel, not as their widest minimum, the default.
                     content-width: self.width;
                     content-height: root.selected-height;
                     interactive: root.selected-height > root.content-max;
