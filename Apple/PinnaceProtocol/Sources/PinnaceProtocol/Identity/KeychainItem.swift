@@ -15,21 +15,10 @@ public struct KeychainItem<Value: Codable>: Sendable {
     self.account = account
   }
 
-  public func load() -> Value? {
-    keychain.sync {
-      var data: CFTypeRef?
-      let found = query(service, account).merging([kSecReturnData: true]) { $1 }
-      guard SecItemCopyMatching(found as CFDictionary, &data) == errSecSuccess, let data = data as? Data else {
-        return nil
-      }
-      return try? JSONDecoder().decode(Value.self, from: data)
-    }
-  }
-
   /// The value kept, or what `make` gives when nothing is yet, kept from now on. Nil when the Keychain won't read the
   /// item or keep the new one: a value that is there but can't be read, as before a phone's first unlock, is never
   /// replaced.
-  func load(orMake make: () -> Value?) -> Value? {
+  public func load(orMake make: () -> Value? = { nil }) -> Value? {
     keychain.sync {
       let item = query(service, account)
       var data: CFTypeRef?

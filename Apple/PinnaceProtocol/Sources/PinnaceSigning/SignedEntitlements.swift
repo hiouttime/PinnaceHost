@@ -30,17 +30,16 @@ public struct SignedEntitlements: Sendable {
       }
       return section.map { Data(bytes: $0, count: Int(size)) }
     #else
-      // Where the file's first byte would be in memory, going by the segment last passed. The signature is at the end of
-      // the last one, __LINKEDIT, and its command comes after all the segments'.
-      var file = UnsafeRawPointer(image)
+      // The signature is at the end of the last segment, __LINKEDIT, and its command comes after all the segments'.
+      var last = segment_command_64()
       var command = UnsafeRawPointer(image) + MemoryLayout<mach_header_64>.size
       for _ in 0..<image.pointee.ncmds {
         let header = command.load(as: load_command.self)
         if header.cmd == LC_SEGMENT_64 {
-          let segment = command.load(as: segment_command_64.self)
-          file = UnsafeRawPointer(bitPattern: Int(segment.vmaddr) + _dyld_get_image_vmaddr_slide(0) - Int(segment.fileoff))!
+          last = command.load(as: segment_command_64.self)
         } else if header.cmd == LC_CODE_SIGNATURE {
-          return entitlements(in: file + Int(command.load(as: linkedit_data_command.self).dataoff))
+          let offset = Int(command.load(as: linkedit_data_command.self).dataoff) - Int(last.fileoff)
+          return UnsafeRawPointer(bitPattern: Int(last.vmaddr) + _dyld_get_image_vmaddr_slide(0) + offset).flatMap(entitlements)
         }
         command += Int(header.cmdsize)
       }

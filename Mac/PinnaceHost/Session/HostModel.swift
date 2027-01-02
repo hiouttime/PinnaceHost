@@ -112,7 +112,7 @@ final class HostModel {
     LocalMac.hiddenIPs = ips
     listener?.updateAdvert()
     remote?.relist()
-    Task { await trust?.account?.sync() }
+    Task { await trust?.account.sync() }
   }
 
   init(updater: HostUpdater = HostUpdater()) {
@@ -152,7 +152,7 @@ final class HostModel {
       let responder = AfarResponder { [weak self] agent, ufrag, pwd in
         try await self?.listener?.answer(agent, remoteUfrag: ufrag, remotePwd: pwd)
       }
-      if trust.account != nil { responder.answerICloud(as: trust.identity.key()) }
+      if trust.account.state != .unavailable { responder.answerICloud(as: trust.identity.key()) }
       remote = RemoteAccess(
         trust: trust,
         hasSessions: { [weak self] in self?.hasSessions ?? false },

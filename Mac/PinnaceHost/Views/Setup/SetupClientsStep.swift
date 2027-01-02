@@ -35,7 +35,7 @@ struct SetupClientsStep: View {
     // frequent looks cost little.
     .task {
       while !Task.isCancelled {
-        await model.trust?.account?.sync()
+        await model.trust?.account.sync()
         try? await Task.sleep(for: .seconds(3))
       }
     }
@@ -84,7 +84,7 @@ struct SetupClientsStep: View {
           .frame(width: 18, height: 18)
       }
     }
-    if let failure = trust.account?.failure {
+    if let failure = trust.account.failure {
       WarningText(text: failure)
     }
     if trust.isPairingOpen, let window = trust.pairingWindow {

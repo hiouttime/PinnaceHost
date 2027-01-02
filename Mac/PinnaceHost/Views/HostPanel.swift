@@ -78,7 +78,7 @@ struct HostPanel: View {
         expanded = .permissions
       }
       if tab == .devices {
-        Task { await model.trust?.account?.sync() }
+        Task { await model.trust?.account.sync() }
       }
       if expanded == .cloudflare {
         model.remote?.refreshUsage()
@@ -98,7 +98,7 @@ struct HostPanel: View {
     }
     .onChange(of: tab) { _, newTab in
       if newTab == .devices, state.isShown {
-        Task { await model.trust?.account?.sync() }
+        Task { await model.trust?.account.sync() }
       }
     }
     .onChange(of: model.trust?.isPairingOpen, initial: true) { _, isOpen in
@@ -161,7 +161,7 @@ struct HostPanel: View {
   private var connectionsTab: some View {
     PanelBox {
       lanRow
-      if let account = model.trust?.account {
+      if let account = model.trust?.account, account.state != .unavailable {
         Divider()
         icloudRow(account)
       }
@@ -213,7 +213,9 @@ struct HostPanel: View {
   /// them on, or with no internet to connect over.
   private var reachLimit: (rating: LocalizedStringResource, explanation: LocalizedStringResource)? {
     guard !model.relays, let kind = nat?.kind, kind != .blocked, kind != .unknown else { return nil }
-    guard model.trust?.account != nil else { return (.Panel.reachLanOnly, .Panel.reachLanOnlyDetail) }
+    guard let account = model.trust?.account, account.state != .unavailable else {
+      return (.Panel.reachLanOnly, .Panel.reachLanOnlyDetail)
+    }
     guard model.services.contains(.icloud) else {
       return (.Panel.reachLanOnly, .Panel.reachLanOnlyDetailWithICloud)
     }
@@ -391,7 +393,7 @@ struct HostPanel: View {
           }
         }
 
-        if let failure = trust.account?.failure {
+        if let failure = trust.account.failure {
           WarningText(text: failure)
         }
 

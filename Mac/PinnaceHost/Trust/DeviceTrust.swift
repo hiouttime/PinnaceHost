@@ -21,22 +21,18 @@ final class DeviceTrust {
   private(set) var pairingWindow: PairingWindow?
   /// This Mac's own key.
   let identity: Identity
-  /// This Mac's iCloud account; nil in a build without the iCloud entitlement, as anyone's own build of the host is.
-  let account: ICloudAccount?
+  let account: ICloudAccount
   /// Told whether the pairing window is open whenever it opens or closes, so the Mac's advertisement says so.
   @ObservationIgnored var onPairingWindowChanged: ((_ isOpen: Bool) -> Void)?
 
   init(identity: Identity) {
     self.identity = identity
     core = HostTrust.load(vault: SealedVault(), login: LoginWindow())
-    // Read from the signature rather than written here, so the open-source host names no one's container.
-    account = ICloudAccount.containers.first.map { container in
-      ICloudAccount(container: container) {
-        ICloudAccount.Device(
-          key: identity.key(), role: .host, name: LocalMac.name, addresses: LocalMac.addresses, kind: .mac,
-          machine: ICloudAccount.machine
-        )
-      }
+    account = ICloudAccount {
+      ICloudAccount.Device(
+        key: identity.key(), role: .host, name: LocalMac.name, addresses: LocalMac.addresses, kind: .mac,
+        machine: ICloudAccount.machine
+      )
     }
     refresh()
     Task { [weak self, core] in
@@ -45,13 +41,12 @@ final class DeviceTrust {
         self?.refresh()
       }
     }
-    Task { [account] in await account?.start() }
+    Task { [account] in await account.start() }
   }
 
   /// Whether the unapproved phone with `key` is on this Mac's iCloud account. A key that isn't looks at iCloud again
   /// first, for a phone that joined the account since the last look.
   func isOnAccount(_ key: String) async -> Bool {
-    guard let account else { return false }
     if account.devices.contains(where: { $0.key == key }) { return true }
     let asked = ContinuousClock.now
     await account.sync()
@@ -109,7 +104,7 @@ final class DeviceTrust {
   /// The keys of the account's hosts that answer on the local network now.
   func answeringHosts() async -> Set<String> {
     await withTaskGroup(of: String?.self) { group in
-      for host in account?.devices ?? [] where host.role == .host {
+      for host in account.devices where host.role == .host {
         group.addTask { [identity] in
           let sources = PathSources(addresses: host.addresses.map { SavedAddress(host: $0) }, choice: .automatic)
           let paths = try? HostPaths(identity: identity, hostKey: host.key, sources: sources)

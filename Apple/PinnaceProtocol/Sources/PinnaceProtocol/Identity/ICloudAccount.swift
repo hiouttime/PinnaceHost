@@ -69,7 +69,8 @@ public final class ICloudAccount {
   }
 
   public enum State: Equatable, Sendable {
-    /// The app isn't signed for the container, as when someone signed it again to install it themselves.
+    /// The app isn't signed for the container, as anyone's own build of the host, or a client someone signed again to
+    /// install it themselves.
     case unavailable
     /// Not read yet.
     case looking
@@ -124,14 +125,15 @@ public final class ICloudAccount {
   @ObservationIgnored private var nextLook: Task<Void, Never>?
   @ObservationIgnored private var isStarted = false
 
-  /// The containers the app is signed for.
-  public static var containers: [String] { SignedEntitlements.current.cloudContainers }
-
+  /// A client names the hosts' `container`. A host takes the one it is signed for, as the open-source host names no one's.
   /// `cache` keeps the list for the next launch; a host has none, as the list says whom it trusts.
-  public init(container: String, cache: UserDefaults? = nil, own: @escaping () throws -> Device) {
+  public init(
+    container: String? = SignedEntitlements.current.cloudContainers.first, cache: UserDefaults? = nil,
+    own: @escaping () throws -> Device
+  ) {
     self.cache = cache
     self.own = own
-    guard Self.containers.contains(container) else {
+    guard let container, SignedEntitlements.current.cloudContainers.contains(container) else {
       zone = nil
       devices = []
       state = .unavailable
