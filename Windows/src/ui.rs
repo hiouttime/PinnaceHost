@@ -225,8 +225,8 @@ pub fn run(panel: Panel) -> anyhow::Result<()> {
     let guide_opens = takes_over || !finished_marker().exists();
     let opens = !panel.background && !guide_opens;
     // Once drawn out of sight, the window is hidden, and from then on shown and hidden by hand. Its first redraw is
-    // the sign, as the rendering notifier is never called on some of Skia's surfaces (the software one); and should
-    // that never come either, it is hidden after a while all the same.
+    // the sign, as the software renderer has no rendering notifier; and should that never come either, it is hidden
+    // after a while all the same.
     let mut drawn = false;
     ui.window().on_winit_window_event(move |_, event| {
         match event {
