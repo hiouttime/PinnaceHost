@@ -22,8 +22,10 @@ private let log = Logger.host("ScreenStreamer")
 /// once frames queue, follows the link's steady speed, as large frames show it, down as well as up, and climbs back
 /// whenever a large frame shows room. How long one frame may take to cross is the phone's `frameSpread`: at one frame
 /// interval the encoder keeps every frame close to what the bitrate carries in it, so a sudden scroll blurs rather than
-/// lags; above it low-latency rate control spends what motion needs, and a scroll's first frames run to a few
-/// intervals. The frame rate follows the bitrate; the video's size and chroma only step down once it has stayed low.
+/// lags, and a picture it can't make that small gets twice as long each time the encoder drops it, so it comes late
+/// rather than never; above it low-latency rate control spends what motion needs, and a scroll's first frames run to
+/// a few intervals. The frame rate follows the bitrate; the video's size and chroma only step down once it has stayed
+/// low.
 /// For a phone with an HDR screen the video is 10-bit BT.2100 HLG, from ScreenCaptureKit's canonical HDR capture, while
 /// anything on the display is HDR (see `HDRContentWatcher`), and names only its BT.2020 primaries (see `encoder(for:)`).
 /// Everything runs on `queue`, the session's own, which callers must be on too.
@@ -91,11 +93,22 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var pending: CVPixelBuffer?
   /// When `pending` came from the capture, or nil for a picture sent again, which waited for nothing.
   private var captured: ContinuousClock.Instant?
-  /// The last frame encoded, encoded again a few times once the screen stops changing, each pass sharper than the
-  /// one before at the same bitrate.
-  private var last: (frame: CVPixelBuffer, time: ContinuousClock.Instant, passes: Int)?
+  /// The newest frame given to the encoder, when, and how often a picture of it went out to the phone since. Until one
+  /// has, it goes again, also on a screen that stands still: at once while the phone is `owed` it, as the encoder
+  /// dropped it or failed at it and gave no picture, and a fifth of a second on when the link took no more. Then it is
+  /// encoded again a few times while the screen stays as it is, each pass sharper than the one before at the same
+  /// bitrate.
+  private var last: (frame: CVPixelBuffer, time: ContinuousClock.Instant, sent: Int, owed: Bool)?
+  /// How many times its usual share of the bitrate the next frame may take (`followQuality`): twice as many each time
+  /// the encoder drops the frame it was given, and one again once it gives a picture.
+  private var leeway = 1.0
   /// Frames in the encoder. At two the next waits in `pending`, so one that never reported back would hold them all.
   private var encoding = 0
+  /// How many encoders were made. What a frame reports back counts for its encoder only while that is still the
+  /// newest: one let go of reports its last frames after.
+  private var encodersMade = 0
+  /// Encoders let go of for failing since one last gave a picture. The second ends the stream.
+  private var failedEncoders = 0
   /// When the last frame went to the encoder. Capture always runs at 60 frames a second, and a lower rate is kept by
   /// skipping frames here: changing the capture's rate stalls its queue, which is the session's, for up to 100 ms.
   private var lastEncode = ContinuousClock.now - .seconds(1)
@@ -131,9 +144,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     /// From the display showing it to the capture handing it over, from there to the encoder, and through the encoder.
     case capture, wait, encode
   }
-  /// Retries a held frame, encodes a still screen's sharper passes and writes the log, every 8 ms (100 ms when capped
-  /// to a few frames a second) while any of them has work; suspended, `isTicking` false, while the screen stays still,
-  /// and woken by the next frame.
+  /// Retries a held frame, gives the encoder an owed one again, encodes a still screen's sharper passes and writes the
+  /// log, every 8 ms (100 ms when capped to a few frames a second) while any of them has work; suspended, `isTicking`
+  /// false, while the screen stays still, and woken by the next frame.
   private var timer: DispatchSourceTimer?
   private var isTicking = false
   private var isReconfiguring = false
@@ -464,14 +477,16 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       second = Second()
       sent = (now, 0)
     }
-    // A still screen gets sharper passes, one only when fitting content, and none while throttled to a few frames a second.
-    // A picture the encoder dropped, which counts as less than none, goes again at once.
+    // A frame the encoder gave no picture of goes again at once. One that went out gets sharper passes on a still
+    // screen, one only when fitting content, and none while throttled to a few frames a second; one the link refused
+    // goes again as they do, until it is out.
     let passes = quality.fps <= 5 ? 0 : options.fitsContent ? 1 : 3
-    if pending == nil, let last, last.passes < passes, now - last.time > .milliseconds(last.passes < 0 ? 16 : 200) {
+    if pending == nil, let last, last.owed || last.sent <= passes && now - last.time > .milliseconds(200) {
       pending = last.frame
     }
     encodePending()
-    guard pending == nil, (last?.passes ?? passes) >= passes, second.frames == 0, second.skipped.isEmpty else { return }
+    let settled = last.map { !$0.owed && $0.sent > passes } ?? true
+    guard pending == nil, settled, second.frames == 0, second.skipped.isEmpty else { return }
     isTicking = false
     timer?.suspend()
   }
@@ -518,20 +533,21 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     if let captured { second.took[.wait, default: []].append((now - captured) / .milliseconds(1)) }
     captured = nil
     lastEncode = now
-    last = (frame, now, last.map { $0.frame === frame ? $0.passes + 1 : 0 } ?? 0)
+    last = (frame, now, last.map { $0.frame === frame ? $0.sent : 0 } ?? 0, false)
     let picture = if let device { frames.upright(frame, from: device.orientation, size: quality.size) } else { frame }
     guard let picture else {
       second.skipped[.dropped, default: 0] += 1
       return
     }
-    guard let encoder = encoder(for: picture) else { return }
+    guard let session = encoder(for: picture) else { return }
+    let number = encodersMade
     let keyframe = needsKeyframe
     needsKeyframe = false
     encoding += 1
     let pts = CMClockGetTime(CMClockGetHostTimeClock())
     let entered = ContinuousClock.now
-    VTCompressionSessionEncodeFrame(
-      encoder, imageBuffer: picture, presentationTimeStamp: pts,
+    let taken = VTCompressionSessionEncodeFrame(
+      session, imageBuffer: picture, presentationTimeStamp: pts,
       duration: .invalid, frameProperties: keyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil,
       infoFlagsOut: nil
     ) { [weak self] status, _, sample in
@@ -542,17 +558,14 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       self?.queue.async { [weak self] in
         guard let self else { return }
         encoding -= 1
-        guard !dropped else {
-          second.skipped[.dropped, default: 0] += 1
-          needsKeyframe = needsKeyframe || keyframe
-          // A new picture that never went is still owed to the phone, also by a screen that stands still from here on.
-          if last?.time == now, last?.passes == 0 {
-            last?.passes = -1
-            wake()
-          }
-          return
-        }
         guard status == noErr, let packet else {
+          // Whatever kept a picture from coming out, the phone is still owed it, as the keyframe it was to be.
+          needsKeyframe = needsKeyframe || keyframe
+          owe(now)
+          if dropped {
+            second.skipped[.dropped, default: 0] += 1
+            return widenLimit(ofEncoder: number)
+          }
           #if arch(x86_64)
           if status == kVTPropertyNotSupportedErr, !useIntelGPUEncoder {
             log.notice("Default HEVC encoder failed with \(status); switching to Intel GPU encoder")
@@ -562,23 +575,75 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
             return
           }
           #endif
-          log.error("Encoding failed: \(status)")
-          needsKeyframe = true
-          // VideoToolbox let go of the encoder, as when its process went: the next picture gets a new one.
-          if status == kVTInvalidSessionErr { self.encoder = nil }
-          return
+          return letGo(ofEncoder: number, because: "Encoding failed: \(status)")
+        }
+        if number == encodersMade {
+          // The encoder gave a picture, so the next has its usual share again.
+          failedEncoders = 0
+          if leeway > 1 {
+            leeway = 1
+            if let encoder = self.encoder { followQuality(encoder.session) }
+          }
         }
         second.frames += 1
         second.took[.encode, default: []].append(took)
         if packet.keyframe { second.keyframes += 1 }
         sent.bytes += packet.nalUnits.count
         rate.sent(bytes: Int64(packet.nalUnits.count))
-        // Refused while two pictures wait already: the ones after it build on it.
-        if !link.sendVideo(keyframe: packet.keyframe, units: packet.nalUnits) { needsKeyframe = true }
+        if link.sendVideo(keyframe: packet.keyframe, units: packet.nalUnits) {
+          if last?.time == now { last?.sent += 1 }
+        } else {
+          // Refused while two pictures wait already: the ones after it build on it. It didn't go out, so it goes again
+          // as a still screen's passes do.
+          needsKeyframe = true
+        }
       }
     }
+    // A frame the encoder doesn't take reports nothing back.
+    if taken != noErr {
+      encoding -= 1
+      needsKeyframe = needsKeyframe || keyframe
+      owe(now)
+      letGo(ofEncoder: number, because: "The encoder took no frame: \(taken)")
+    }
     // `hevc.gva` holds two frames before it emits the first, so each frame is flushed through it to come out now.
-    if self.encoder?.flushesPerFrame == true { VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: pts) }
+    if self.encoder?.flushesPerFrame == true { VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: pts) }
+  }
+
+  /// The frame given to the encoder at `time` gave the phone no picture, so the phone is still owed it, unless a newer
+  /// one has taken its place.
+  private func owe(_ time: ContinuousClock.Instant) {
+    guard last?.time == time else { return }
+    last?.owed = true
+    wake()
+  }
+
+  /// Encoder `number` dropped the frame it was given, to keep to `DataRateLimits`, and would drop it each time it came
+  /// again: the frame builds on the last one that came out, so it gets no smaller. The next try may take twice as long
+  /// to cross, and so on until one fits, so a picture too large for its share comes late rather than never. One dropped
+  /// with a second to cross wasn't dropped for its size, and its encoder is let go of.
+  private func widenLimit(ofEncoder number: Int) {
+    guard number == encodersMade, let encoder else { return }
+    leeway *= 2
+    guard Double(options.frameSpread) * leeway <= Double(quality.fps) else {
+      return letGo(ofEncoder: number, because: "The encoder drops every picture")
+    }
+    followQuality(encoder.session)
+  }
+
+  /// Lets go of encoder `number`, which failed at a frame: the next frame, the one still owed, gets a new one, which
+  /// starts from a keyframe. A second one failing before any gave a picture ends the stream, which the phone is told
+  /// of, where every later picture would fail in silence.
+  private func letGo(ofEncoder number: Int, because reason: String) {
+    log.error("\(reason, privacy: .public)")
+    guard number == encodersMade, encoder != nil else { return }
+    failedEncoders += 1
+    leeway = 1
+    guard failedEncoders < 2 else {
+      link.fail(failure: .other(detail: "The Mac's video encoder keeps failing"))
+      return stop()
+    }
+    encoder = nil
   }
 
   /// The encoder for frames like `frame`, made anew when their size, format or range changes. Its first frame is a
@@ -632,6 +697,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     log.info(
       "Encoder \(id ?? "?", privacy: .public) \(format.width)x\(format.height) \(fullChroma ? "4:4:4" : "4:2:0", privacy: .public) \(format.hdr ? "HDR" : "SDR", privacy: .public) at \(self.quality.bitrate) bps, frames over \(self.options.frameSpread) intervals\(self.options.fitsContent ? ", fitting content" : "", privacy: .public)"
     )
+    encodersMade += 1
     encoder = (session, format, id == Self.intelGPUEncoder)
     return session
   }
@@ -688,9 +754,10 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// Normal rate control only learns of a fast fling from the frame that overshoots: at the full share a fling of 250 px
   /// a frame opened at twice it, and Safari and Music at up to 4.4 times; at half, test flings stayed within 1.5 times.
   /// It doesn't cap a keyframe or a stream declared HLG; low-latency rate control ignores `DataRateLimits` altogether,
-  /// and opens a fast scroll with frames of 3 to 4 intervals at 90 Mbps.
+  /// and opens a fast scroll with frames of 3 to 4 intervals at 90 Mbps. A frame it can't make small enough it drops, so
+  /// after each drop the intervals are `leeway` times as many, for the frame to fit when it comes again (`widenLimit`).
   private func followQuality(_ session: VTCompressionSession) {
-    let window = Double(options.frameSpread) / Double(quality.fps)
+    let window = Double(options.frameSpread) * leeway / Double(quality.fps)
     session.set([
       kVTCompressionPropertyKey_ExpectedFrameRate: quality.fps,
       kVTCompressionPropertyKey_AverageBitRate: quality.bitrate,
