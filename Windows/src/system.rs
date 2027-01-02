@@ -23,7 +23,7 @@ use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname,
 use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
 use windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
 use windows::Win32::System::WindowsProgramming::GetUserNameW;
-use windows::core::{HSTRING, Owned, PCWSTR, PWSTR};
+use windows::core::{BSTR, HSTRING, Interface, Owned, PCWSTR, PWSTR};
 
 /// `%APPDATA%\Pinnace`, made if missing.
 static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -343,29 +343,32 @@ fn session_account() -> Option<(String, String)> {
     Some((query(WTSDomainName)?, query(WTSUserName)?))
 }
 
-/// Opens `target` (an app, a page or a file, as Explorer opens them) for the user. The system service's process opens
-/// it as the user signed in at the console, never as `SYSTEM`, by having Explorer open it in their name.
+/// Opens `target` (an app, a page or a file) for the user, by asking the shell to. Explorer runs as the person signed
+/// in, whoever this process runs as, so what it opens is theirs also when the host is the system service's, which is
+/// `SYSTEM`. The shell's own object is asked, the one behind the desktop, as Microsoft's "Execute in Explorer" sample
+/// does: starting `explorer.exe` with `target` opens it too, but only the first 259 characters of it, a path's length.
 pub fn open_for_user(target: &str) -> Result<(), String> {
-    if target.contains('"') || target.contains('\0') {
-        return Err("not a path".into());
-    }
-    if !is_agent() {
-        use windows::Win32::UI::Shell::ShellExecuteW;
-        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        // SAFETY: the strings outlive the call.
-        let file = HSTRING::from(target);
-        let opened = unsafe { ShellExecuteW(None, windows::core::w!("open"), &file, None, None, SW_SHOWNORMAL) };
-        // ShellExecuteW returns a value above 32 when it succeeds.
-        return if opened.0 as isize > 32 { Ok(()) } else { Err(format!("ShellExecute said {}", opened.0 as isize)) };
-    }
-    open_as_console_user(target).map_err(|error| error.message())
-}
-
-fn open_as_console_user(target: &str) -> windows::core::Result<()> {
-    let explorer = windows_folder().join("explorer.exe");
-    let command = format!("\"{}\" \"{target}\"", explorer.display());
-    start_as(*console_user()?, &explorer, &command, PROCESS_CREATION_FLAGS(0), None)?;
-    Ok(())
+    use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch, IServiceProvider};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Shell::{
+        IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser, SVGIO_BACKGROUND,
+        SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+    };
+    let _com = crate::hardware::Com::new();
+    let none = VARIANT::default();
+    let open = || -> windows::core::Result<()> {
+        // SAFETY: COM calls, each on the object the one before it gave; all are released before COM is.
+        unsafe {
+            let shell_windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+            let mut window = 0;
+            let desktop = shell_windows.FindWindowSW(&none, &none, SWC_DESKTOP, &mut window, SWFO_NEEDDISPATCH)?;
+            let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+            let background: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
+            let shell: IShellDispatch2 = background.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
+            shell.ShellExecute(&BSTR::from(target), &none, &none, &none, &none)
+        }
+    };
+    open().map_err(|error| error.message())
 }
 
 /// The user signed in to this process's session, which only `SYSTEM` may ask for.
