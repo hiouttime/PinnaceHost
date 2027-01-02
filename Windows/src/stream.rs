@@ -395,7 +395,6 @@ fn run(config: Config, shared: &Shared) {
             // The session is gone.
             return;
         }
-        rate.sent(encoded.units.len() as i64);
         tally.bytes += encoded.units.len();
         tally.pictures += 1;
         tally.tell();

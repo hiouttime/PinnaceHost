@@ -193,7 +193,6 @@ async fn send_pictures(
         if let Some(waiting) = &mut queue {
             waiting.left += length;
         }
-        bitrate.sent(length as i64);
         sent.1 += length;
         sent.2 += 1;
         if sent.0.elapsed() >= Duration::from_secs(10) {

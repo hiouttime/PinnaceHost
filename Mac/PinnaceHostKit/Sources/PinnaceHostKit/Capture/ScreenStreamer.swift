@@ -572,7 +572,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
         second.took[.encode, default: []].append(took)
         if packet.keyframe { second.keyframes += 1 }
         sent.bytes += packet.nalUnits.count
-        rate.sent(bytes: Int64(packet.nalUnits.count))
         // Refused while two pictures wait already: the ones after it build on it.
         if !link.sendVideo(keyframe: packet.keyframe, units: packet.nalUnits) { needsKeyframe = true }
       }

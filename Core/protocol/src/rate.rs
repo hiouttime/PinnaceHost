@@ -1,13 +1,15 @@
 //! The video's bitrate, following the phone's reports (`ReceiverReport`, every quarter second), and the pictures' shape,
-//! following the bitrate, the same on every host.
+//! following the bitrate, the same on every host. Each report moves the bitrate by the first of these it shows:
 //!
-//! The network queues only when the video outruns it, and then each report finds frames later than the one before did;
-//! lowering the bitrate drains it again. A delay that stays put, such as Wi-Fi adds while it saves power between sparse
-//! frames, is no queue however long it is, and lowering the bitrate for it would never end.
-//!
-//! A large frame's speed across the link overstates what it carries steadily, as Wi-Fi sends in bursts, so the bitrate
-//! keeps to 70% of it, down as well as up: a bitrate above what the link carries makes every frame of a scroll larger
-//! than it can cross in time, and queues them long before the delay shows it.
+//! - A queue cuts it. The network queues only when the video outruns it, and then each report finds frames later than the
+//!   one before did; lowering the bitrate drains it again. A delay that stays put, such as Wi-Fi adds while it saves
+//!   power between sparse frames, is no queue however long it is, and lowering the bitrate for it would never end.
+//! - The link's speed, which a large frame shows, leads it. One frame's speed overstates what the link carries steadily,
+//!   as Wi-Fi sends in bursts, so the bitrate keeps to 70% of it, down as well as up: a bitrate above what the link
+//!   carries makes every frame of a scroll larger than it can cross in time, and queues them long before the delay
+//!   shows it.
+//! - Video that uses the bitrate without a queue raises it. Frames too small to time, or a link too fast to, show no
+//!   speed, and only trying tells what more there is. Each time that fills the link, the next try waits longer.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,9 +18,11 @@ use crate::codec::ReceiverReport;
 
 pub const MINIMUM_BITRATE: i64 = 400_000;
 
-/// How long the bitrate stays under what the link carried when it filled up. Bursts show more than the link carries, so
-/// following them alone, the bitrate would fill it again every few seconds.
+/// How long the link's speed is remembered, and the longest a bitrate that was cut waits to climb.
 const REMEMBERED: Duration = Duration::from_secs(20);
+
+/// How long the bitrate stays where a cut put it, for the queue to drain, and how long it waits to climb after the first.
+const HOLD: Duration = Duration::from_secs(2);
 
 /// How soon after a full link cleared it fills again when it carries less than the bitrate. Wi-Fi stands still for a
 /// tenth of a second now and then, which fills a link that carries the bitrate well too, but only that once.
@@ -27,21 +31,12 @@ const REFILLS_WITHIN: Duration = Duration::from_secs(1);
 /// The smallest frame whose time across the link tells its speed, as the phones time them.
 const TIMED_BYTES: i64 = 16_000;
 
-/// Below this hardly any frame is large enough to time (`TIMED_BYTES`), so the link's speed never shows again, and a
-/// bitrate that a few slow seconds cut this low has to try for more by itself.
-const UNTIMED_BITRATE: i64 = 4_000_000;
-
-/// How long after a cut the bitrate tries for more, without having seen the link's speed again. It doubles up to
-/// `REMEMBERED` each time trying filled the link, so a link that is that slow isn't filled over and over.
-const TRY_AFTER: Duration = Duration::from_secs(2);
-
 /// How long the bitrate stays low before the pictures get smaller or lose their chroma.
 const LOW_TIME: Duration = Duration::from_secs(5);
 
 /// What a stream starts at while the phone allows `max`: 10 Mbps, climbing from there as the link shows room. A start well
 /// under what a link carries keeps the first picture from queueing on a slow one before the first report can cut it.
-/// Until the link is measured, motion without a queue doubles the bitrate each report, so a LAN reaches its ceiling
-/// within about a second.
+/// Until the link is measured, motion doubles the bitrate each report, so a LAN reaches its ceiling within about a second.
 fn initial_bitrate(max: i64) -> i64 {
     max.min(10_000_000).max(MINIMUM_BITRATE)
 }
@@ -176,12 +171,6 @@ impl RateControl {
         self.rate().set_max(max)
     }
 
-    /// A video packet of `bytes` went out, which the next report weighs a link too fast to time by.
-    pub fn sent(&self, bytes: i64) {
-        let mut rate = self.rate();
-        rate.largest = rate.largest.max(bytes);
-    }
-
     /// The capture started again, whose first frames come late without the network being at fault.
     pub fn restarted(&self) {
         self.rate().restarted = Instant::now();
@@ -210,24 +199,18 @@ impl RateControl {
 struct Rate {
     bitrate: i64,
     max: i64,
-    /// The queue delays of the last two reports that carried video, newest last.
-    delays: (i64, i64),
-    /// The sender's round trips above the path's shortest, of the same two reports.
-    queues: (i64, i64),
-    /// What the link carries steadily, 70% of its speed, as the last twelve reports that showed it did, about three
-    /// seconds of motion, each with when it did, none longer ago than `REMEMBERED`.
+    /// How late the phone found the frames, and the sender's round trip above the path's shortest.
+    delay: Trend,
+    round_trip: Trend,
+    /// What the link carries steadily, 70% of its speed, as the last twelve reports that showed it did since the last
+    /// cut, about three seconds of motion, each with when it did, none longer ago than `REMEMBERED`.
     links: Vec<(i64, Instant)>,
-    /// The largest packet sent since the last report.
-    largest: i64,
     measured: bool,
     last_cut: Option<Instant>,
+    /// How long after the last cut the bitrate may climb again.
+    wait: Duration,
     /// What the link carried when it last cleared after filling up, and when that was.
     cleared: Option<(i64, Instant)>,
-    /// What the link carried when filling up last cut the bitrate, and when that was.
-    filled: Option<(i64, Instant)>,
-    /// When the bitrate last tried for more without having seen the link's speed, and how long after a cut it does.
-    tried: Option<Instant>,
-    try_after: Duration,
     restarted: Instant,
 }
 
@@ -236,16 +219,13 @@ impl Rate {
         Rate {
             bitrate: initial_bitrate(max),
             max: max.max(MINIMUM_BITRATE),
-            delays: (0, 0),
-            queues: (0, 0),
+            delay: Trend::default(),
+            round_trip: Trend::default(),
             links: Vec::new(),
-            largest: 0,
             measured: false,
             last_cut: None,
+            wait: HOLD,
             cleared: None,
-            filled: None,
-            tried: None,
-            try_after: TRY_AFTER,
             restarted: now,
         }
     }
@@ -258,142 +238,102 @@ impl Rate {
 
     fn drained(&mut self, bytes: i64, took: Duration, now: Instant) -> RateStep {
         if bytes < TIMED_BYTES || took < Duration::from_millis(10) {
-            return self.change(self.bitrate, "a queue gone too fast to time".into(), false);
+            return self.stay("a queue gone too fast to time");
         }
         let carried = bytes * 8_000_000 / took.as_micros() as i64;
         let earlier = self
             .cleared
             .replace((carried, now))
             .filter(|(_, at)| now.duration_since(*at).saturating_sub(took) < REFILLS_WITHIN);
-        let Some((earlier, _)) = earlier else {
-            return self.change(self.bitrate, "a link that filled up once".into(), false);
-        };
+        let Some((earlier, _)) = earlier else { return self.stay("a link that filled up once") };
         // The link also stands still halfway through, which makes it look slower than it is, never faster.
         let carried = carried.max(earlier);
         let steady = carried * 7 / 10;
-        let because = format!("a link filled up again carried {} kbps", carried / 1000);
         // One picture far larger than the others fills a link that carries the bitrate well.
         if steady >= self.bitrate {
-            return self.change(self.bitrate, because, false);
+            return self.stay("a link that carries the bitrate filled up again");
         }
-        self.last_cut = Some(now);
-        self.filled = Some((carried, now));
-        self.change(steady.max(self.bitrate / 2), because, true)
+        self.cut(Some(steady), format!("a link filled up again carried {} kbps", carried / 1000), now)
     }
 
     fn report(&mut self, report: &ReceiverReport, path_queue: Option<i64>, now: Instant) -> RateStep {
-        let link = report.capacity.map(|capacity| capacity.0 * 7 / 10);
-        self.links.retain(|(_, at)| now.duration_since(*at) < REMEMBERED);
-        if let Some(link) = link {
-            self.links.push((link, now));
-            self.links.drain(..self.links.len().saturating_sub(12));
-        }
-        let largest = std::mem::take(&mut self.largest);
+        // The Mac's encoder keeps each frame to half of its share of the bitrate, so video in full motion uses less than
+        // that; a still screen uses next to nothing.
+        let used = report.bytes.0 * 8000 / report.milliseconds.0.max(1) >= self.bitrate / 4;
         // The frames a restarted capture held up arrive late without the network being at fault, and a few small
-        // frames held up by a busy phone or host come late without any queue, which would hold more than they do: at a
-        // low bitrate, half of what it sends in a quarter second.
-        let enough = TIMED_BYTES.min(self.bitrate / 64);
-        if now.duration_since(self.restarted) <= Duration::from_secs(1) || report.bytes.0 < enough {
-            return self.change(self.bitrate, "a report without enough video to judge by".into(), false);
+        // frames held up by a busy phone or host come late without any queue, which would hold more than they do.
+        let enough = used || report.bytes.0 >= TIMED_BYTES;
+        if !enough || now.duration_since(self.restarted) <= Duration::from_secs(1) {
+            return self.stay("a report without enough video to judge by");
         }
-        let delay = report.queue_delay.0;
-        let rise = delay - self.delays.1;
+        let link = report.capacity.map(|capacity| capacity.0 * 7 / 10);
+        let (late, rise) = (self.delay.last, report.queue_delay.0 - self.delay.last);
         // A lone late frame is a Wi-Fi hiccup rather than a queue, so a long delay has to hold for two reports.
-        let growing = (delay >= 40 && rise >= 5 && self.delays.1 - self.delays.0 >= 5)
-            || (delay >= 200 && self.delays.1 >= 200 && rise >= 0);
-        self.delays = (self.delays.1, delay);
-        // The round trip above the path's shortest rises with a queue, before the phone's frames come late behind it.
-        // Only a rise counts: the shortest never resets, so a path settled at a longer round trip after a route change
-        // would otherwise cut again every report.
-        let queued = path_queue.is_some_and(|queue| {
-            let step = queue - self.queues.1;
-            let growing = queue >= 40 && step >= 5 && self.queues.1 - self.queues.0 >= 5;
-            self.queues = (self.queues.1, queue);
-            growing
-        });
-        if growing || queued {
-            self.last_cut = Some(now);
-            // The cuts that drain one queue count once.
-            if let Some(tried) = self.tried.take() {
-                let soon = now.duration_since(tried) <= TRY_AFTER;
-                self.try_after = if soon { (self.try_after * 2).min(REMEMBERED) } else { TRY_AFTER };
-            }
-            // Frames queued behind one another arrive at the link's own speed, which the bitrate goes straight to. A
-            // large frame after a pause can also be held back by TCP starting slowly again and seem slower than the
-            // link, so one report never takes more than half. Without a frame large enough to tell, it steps down by a
-            // little.
+        let stuck = late >= 200 && rise >= 0;
+        // The round trip rises with a queue before the phone's frames come late behind it. Only a rise counts: the
+        // shortest never resets, so a path settled at a longer round trip after a route change would otherwise cut again
+        // every report.
+        let queued = path_queue.is_some_and(|queue| self.round_trip.grows(queue));
+        if self.delay.grows(report.queue_delay.0) || stuck || queued {
             let because = format!(
-                "a queue: delay {} then {} ms, round trip {} over its shortest, link {}",
-                self.delays.0,
-                self.delays.1,
+                "a queue: delay {late} then {} ms, round trip {} over its shortest, link {}",
+                late + rise,
                 path_queue.map_or("not shown".into(), |queue| format!("{queue} ms")),
                 link.map_or("not shown".into(), |link| format!("{} kbps", link / 1000))
             );
-            let target = link.unwrap_or(self.bitrate).max(self.bitrate / 2).min(self.bitrate * 85 / 100);
-            return self.change(target, because, true);
+            return self.cut(link, because, now);
         }
-        if rise >= 10 || self.last_cut.is_some_and(|cut| now.duration_since(cut) <= Duration::from_secs(2)) {
-            return self.change(self.bitrate, "holding after a cut or a rising delay".into(), false);
+
+        self.links.extend(link.map(|link| (link, now)));
+        self.links.drain(..self.links.len().saturating_sub(12));
+        self.links.retain(|(_, at)| now.duration_since(*at) < REMEMBERED);
+        let since_cut = self.last_cut.map(|cut| now.duration_since(cut));
+        if rise >= 10 || since_cut.is_some_and(|since| since <= HOLD) {
+            return self.stay("holding after a cut or a rising delay");
         }
-        // A bitrate still above what a full link carried was cut for a link that only stood still a moment.
-        let ceiling = match self.filled {
-            Some((carried, at)) if self.bitrate < carried && now.duration_since(at) < REMEMBERED => {
-                self.bitrate.max(carried * 85 / 100)
+        let steady = lower_third(&self.links);
+        let (target, because) = match (link, steady) {
+            // On Wi-Fi one report's link speed can be eight times the next one's (541 then 62 Mbps); followed as it
+            // came, it moved the bitrate by a quarter or more every other report. So the bitrate follows the lower
+            // third, which keeps most frames within their spread when the link dips, and holds for a move under a tenth.
+            (Some(link), Some(steady)) => {
+                let near = (steady - self.bitrate).abs() < self.bitrate / 10;
+                let because = format!("the link showed {} kbps, steadily {} kbps", link / 1000, steady / 1000);
+                (if near { self.bitrate } else { steady }, because)
             }
-            _ => self.max,
+            // No further than the link showed lately, or the next scroll would only bring it down again.
+            _ if used => (steady.unwrap_or(self.max).max(self.bitrate), "video flowing without a queue".into()),
+            _ => return self.stay("nothing to go by"),
         };
-        // On Wi-Fi one report's link speed can be eight times the next one's (541 then 62 Mbps); followed as it came,
-        // it moved the bitrate by a quarter or more every other report. So the bitrate follows the lower third of
-        // `links`, which keeps most frames within their spread when the link dips, and holds for a move under a
-        // tenth. It goes down by at most half a report, and up by a quarter: a burst can show far more than the link
-        // carries (202 Mbps one second, about 6 Mbps two seconds later).
-        if let (Some(link), Some(steady)) = (link, lower_third(self.links.iter().map(|(link, _)| *link))) {
-            let followed = steady.max(self.bitrate / 2).min(self.bitrate * 5 / 4).min(ceiling);
-            let target = if (followed - self.bitrate).abs() < self.bitrate / 10 { self.bitrate } else { followed };
-            let because = format!("the link showed {} kbps, steadily {} kbps", link / 1000, steady / 1000);
-            return self.change(target, because, true);
-        }
-        // A link too fast for any frame to take measurably long, as on a LAN (where frames finish in < 1.5 ms so
-        // `capacity` is absent), shows room only by what it carried. Before any link speed or queue has been seen,
-        // motion arriving without a queue doubles the bitrate each report, so a fast scroll reaches the ceiling within
-        // half a second. After that it takes a frame that would have shown the link's speed unless the link carries a
-        // quarter more, one taking 1.5 ms at 1.8 times the bitrate, and climbs by a quarter: a still screen's small
-        // frames show nothing, and climbing on them lifted the bitrate a quarter a report until the next scroll's
-        // speed cut it by a third.
-        let delivered = report.bytes.0 * 8000 / report.milliseconds.0.max(1);
-        // At a low bitrate no frame is large enough to time, and the speeds seen last may be from a few seconds in which
-        // the link all but stood still. Only trying tells that it carries more again: moving pictures show the queue at
-        // once if it doesn't, and a still screen tries nothing.
-        let waited = self.last_cut.is_none_or(|cut| now.duration_since(cut) > self.try_after);
-        let most = UNTIMED_BITRATE.min(ceiling);
-        if self.measured && self.bitrate < most && waited && delivered >= self.bitrate / 4 {
-            let target = (self.bitrate * 5 / 4).min(most);
-            self.tried = Some(now);
-            self.links.retain(|(link, _)| *link >= target);
-            return self.change(target, "trying for more, as no queue came since the last cut".into(), false);
-        }
-        // A bitrate cut low makes only frames too small to time, and would stay there. Motion that fills it without a
-        // queue climbs back, as far as the link showed lately.
-        let shown = lower_third(self.links.iter().map(|(link, _)| *link))
-            .filter(|_| largest < TIMED_BYTES && delivered >= self.bitrate * 3 / 4);
-        if let Some(steady) = shown {
-            let target = (self.bitrate * 5 / 4).min(steady).min(ceiling).max(self.bitrate);
-            let because = format!("video filled it without a queue, and the link showed {} kbps", steady / 1000);
-            return self.change(target, because, false);
-        }
-        let room = if self.measured {
-            largest >= self.bitrate / 3000 && largest >= TIMED_BYTES
-        } else {
-            delivered >= self.bitrate / 10
+        // Down by at most half a report, and up by a quarter once the link was measured: a burst can show far more than
+        // the link carries (202 Mbps one second, about 6 Mbps two seconds later).
+        let most = match since_cut {
+            Some(since) if since <= self.wait => self.bitrate,
+            _ if self.measured || link.is_some() => self.bitrate * 5 / 4,
+            _ => self.bitrate * 2,
         };
-        let because = match (room, self.measured) {
-            (false, _) => "nothing to go by".into(),
-            (true, true) => format!("a {} KB frame crossed too fast to time", largest >> 10),
-            (true, false) => "video flowing without a queue".into(),
+        self.change(target.max(self.bitrate / 2).min(most), because, link.is_some())
+    }
+
+    /// Lowers the bitrate for a queue: to what the `link` carries, which frames queued behind one another arrive at, or
+    /// by a little without a frame large enough to tell. A large frame after a pause can also be held back by TCP starting
+    /// slowly again and seem slower than the link, so one cut never takes more than half.
+    fn cut(&mut self, link: Option<i64>, because: String, now: Instant) -> RateStep {
+        let since = self.last_cut.replace(now).map(|cut| now.duration_since(cut));
+        self.wait = match since {
+            // Still the same queue.
+            Some(since) if since <= HOLD => self.wait,
+            // It climbed right into this one.
+            Some(since) if since > self.wait && since <= self.wait + HOLD => (self.wait * 2).min(REMEMBERED),
+            _ => HOLD,
         };
-        let climbed = (self.bitrate * if self.measured { 5 } else { 8 } / 4).min(ceiling);
-        let target = if room { climbed } else { self.bitrate };
-        self.change(target, because, false)
+        // The link isn't what it was when it showed these.
+        self.links.clear();
+        self.change(link.unwrap_or(self.bitrate).clamp(self.bitrate / 2, self.bitrate * 85 / 100), because, true)
+    }
+
+    fn stay(&mut self, because: &str) -> RateStep {
+        self.change(self.bitrate, because.into(), false)
     }
 
     fn change(&mut self, bitrate: i64, because: String, measures: bool) -> RateStep {
@@ -404,11 +344,29 @@ impl Rate {
     }
 }
 
+/// How a delay went over the last reports that carried video, in milliseconds.
+#[derive(Default)]
+struct Trend {
+    last: i64,
+    /// Whether it rose to `last`.
+    rose: bool,
+}
+
+impl Trend {
+    /// Takes the newest delay, and says whether it grows as behind a queue: long, and up twice in a row.
+    fn grows(&mut self, delay: i64) -> bool {
+        let rises = delay - self.last >= 5;
+        let grows = delay >= 40 && rises && self.rose;
+        *self = Trend { last: delay, rose: rises };
+        grows
+    }
+}
+
 /// The highest of the lower third of `links`; `None` without any.
-fn lower_third(links: impl Iterator<Item = i64>) -> Option<i64> {
-    let mut links: Vec<i64> = links.collect();
-    links.sort_unstable();
-    links.get(links.len() / 3).copied()
+fn lower_third(links: &[(i64, Instant)]) -> Option<i64> {
+    let mut speeds: Vec<i64> = links.iter().map(|(link, _)| *link).collect();
+    speeds.sort_unstable();
+    speeds.get(speeds.len() / 3).copied()
 }
 
 #[cfg(test)]
@@ -439,18 +397,19 @@ mod tests {
     }
 
     #[test]
-    fn once_measured_only_a_large_frame_shows_room() {
+    fn once_measured_the_video_climbs_no_further_than_the_link_showed() {
         let start = Instant::now();
         let mut rate = Rate::new(150_000_000, start);
         rate.bitrate = 40_000_000;
-        let now = start + Duration::from_secs(2);
-        rate.report(&report(100_000, 0, Some(40_000_000)), None, now);
+        let shown = start + Duration::from_secs(2);
+        rate.report(&report(100_000, 0, Some(40_000_000)), None, shown);
         assert_eq!(rate.bitrate, 28_000_000);
-        // A still screen's small frames climb nothing.
-        rate.report(&report(100_000, 0, None), None, now + Duration::from_millis(250));
+        rate.report(&report(400_000, 0, None), None, shown + Duration::from_secs(1));
         assert_eq!(rate.bitrate, 28_000_000);
-        rate.largest = 20_000;
-        let step = rate.report(&report(100_000, 0, None), None, now + Duration::from_millis(500));
+        // Once that was too long ago, video that uses the bitrate tries for more, and a still screen doesn't.
+        rate.report(&report(100_000, 0, None), None, shown + REMEMBERED);
+        assert_eq!(rate.bitrate, 28_000_000);
+        let step = rate.report(&report(400_000, 0, None), None, shown + REMEMBERED);
         assert_eq!((step.bitrate, step.measured), (35_000_000, true));
     }
 
@@ -471,24 +430,37 @@ mod tests {
     }
 
     #[test]
-    fn a_link_that_fills_again_cuts_and_is_remembered() {
+    fn a_link_that_climbing_fills_again_is_left_alone_for_longer() {
         let start = Instant::now();
         let mut rate = Rate::new(150_000_000, start);
         rate.bitrate = 25_000_000;
-        let filled = start + Duration::from_secs(2);
-        // 150 KB in 60 ms are 20 Mbps, of which the bitrate keeps to 70%.
+        // 150 KB in 60 ms are 20 Mbps, of which the bitrate keeps to 70%. Bursts show 200 Mbps.
         let took = Duration::from_millis(60);
+        let burst = report(1_000_000, 0, Some(200_000_000));
+        let mut filled = start + Duration::from_secs(2);
         assert_eq!(rate.drained(150_000, took, filled - Duration::from_millis(300)).bitrate, 25_000_000);
         assert_eq!(rate.drained(150_000, took, filled).bitrate, 14_000_000);
-        // Bursts show 200 Mbps, but the bitrate stays under what the link carried.
-        for tick in 1..79 {
-            let now = filled + Duration::from_millis(250 * tick);
-            let step = rate.report(&report(1_000_000, 0, Some(200_000_000)), None, now);
-            assert!(step.bitrate <= 17_000_000, "{} after {tick} reports", step.bitrate);
+        for wait in [2, 4, 8, 16, 20, 20].map(Duration::from_secs) {
+            assert_eq!(rate.report(&burst, None, filled + wait).bitrate, 14_000_000, "{wait:?}");
+            let climbs = filled + wait + Duration::from_millis(250);
+            assert_eq!(rate.report(&burst, None, climbs).bitrate, 17_500_000, "{wait:?}");
+            rate.drained(150_000, took, climbs + Duration::from_millis(250));
+            filled = climbs + Duration::from_millis(500);
+            assert_eq!(rate.drained(150_000, took, filled).bitrate, 14_000_000);
         }
-        assert_eq!(rate.bitrate, 17_000_000);
-        let later = rate.report(&report(1_000_000, 0, Some(200_000_000)), None, filled + REMEMBERED);
-        assert_eq!(later.bitrate, 21_250_000);
+    }
+
+    /// Wi-Fi that carries the video well but stands still now and then.
+    #[test]
+    fn a_queue_now_and_then_keeps_the_bitrate_up() {
+        let start = Instant::now();
+        let mut rate = Rate::new(80_000_000, start);
+        for tick in 8..1200 {
+            let delay = [0, 60, 120].get(tick as usize % 40).copied().unwrap_or(0);
+            let now = start + Duration::from_millis(250) * tick;
+            rate.report(&report(600_000, delay, Some(60_000_000)), None, now);
+            assert!(tick < 40 || rate.bitrate >= 30_000_000, "{} after {tick} reports", rate.bitrate);
+        }
     }
 
     #[test]
@@ -554,17 +526,16 @@ mod tests {
         let mut after = |ticks: std::ops::RangeInclusive<u32>| {
             let mut bitrate = 0;
             for tick in ticks {
-                rate.largest = 5_000;
                 let bytes = rate.bitrate / 64;
                 bitrate = rate.report(&report(bytes, 0, None), Some(0), cut + Duration::from_millis(250) * tick).bitrate;
             }
             bitrate
         };
         assert_eq!(after(1..=8), MINIMUM_BITRATE);
-        assert_eq!(after(9..=24), UNTIMED_BITRATE);
+        assert!(after(9..=24) > 10_000_000);
         // From there a frame is timed, and the slow seconds' speeds don't hold it down.
-        let timed = rate.report(&report(100_000, 0, Some(50_000_000)), Some(0), cut + Duration::from_millis(6_250));
-        assert_eq!(timed.bitrate, UNTIMED_BITRATE * 5 / 4);
+        let timed = rate.report(&report(200_000, 0, Some(50_000_000)), Some(0), cut + Duration::from_millis(6_250));
+        assert!(timed.bitrate > 15_000_000, "{}", timed.bitrate);
     }
 
     #[test]
@@ -586,7 +557,7 @@ mod tests {
             let before = rate.bitrate;
             queued = (queued + before / 32 - 600_000 / 32).max(0);
             let step = rate.report(&report(before.min(600_000) / 32, queued * 8_000 / 600_000, None), None, now);
-            if step.because.starts_with("a queue") && cuts.last().is_none_or(|last| now - *last > TRY_AFTER) {
+            if step.because.starts_with("a queue") && cuts.last().is_none_or(|last| now - *last > HOLD) {
                 cuts.push(now);
             }
         }
