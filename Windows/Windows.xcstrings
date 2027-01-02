@@ -841,48 +841,6 @@
         }
       }
     },
-    "log" : {
-      "comment" : "Menu item in the panel that opens the host’s log.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Log"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "日志"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "記錄"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ログ"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Журнал"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Günlük"
-          }
-        }
-      }
-    },
     "manualGuide" : {
       "comment" : "How to add a device by hand, under the devices in the welcome guide. “Add Device” is a button in the client app. The placeholder is the address to type.",
       "extractionState" : "manual",

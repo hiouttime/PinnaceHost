@@ -144,7 +144,9 @@ fn options() -> anyhow::Result<Options> {
                 );
                 std::process::exit(0);
             }
-            other => anyhow::bail!("unknown argument {other}; see --help"),
+            // Said where there is a console to read it, and the program opens all the same: one that only ended would look
+            // broken to whoever opened it, as from a shortcut, or by an update of a host from before it ran by the service.
+            other => eprintln!("unknown argument {other}; see --help"),
         }
     }
     Ok(options)
@@ -199,7 +201,14 @@ fn open() -> anyhow::Result<()> {
     use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
     // SAFETY: a plain call. The host runs as `SYSTEM`, which may otherwise not bring its panel to the front.
     let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-    if system::set_event(ui::SHOW) || system::set_event(service::START) {
+    if system::set_event(ui::SHOW) {
+        // A host on its way out, as one just quit or one an update takes the place of, hears this and shows nothing.
+        std::thread::sleep(Duration::from_secs(1));
+        if system::has_event(ui::SHOW) {
+            return Ok(());
+        }
+    }
+    if system::set_event(service::START) {
         return Ok(());
     }
     log_to("setup");
